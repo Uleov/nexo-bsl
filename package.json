@@ -1,0 +1,67 @@
+{
+  "name": "nexo-bsl",
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "Nexo BSL — fast open-source desktop IDE for BSL (1C:Enterprise) XML configurations, CFE extensions, Managed Forms, Git & Syntax Assistant",
+  "homepage": "https://github.com/Uleov/nexo-bsl#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Uleov/nexo-bsl.git"
+  },
+  "keywords": [
+    "bsl",
+    "1c",
+    "1c-enterprise",
+    "1c-edt",
+    "bsl-ide",
+    "cfe",
+    "managed-forms",
+    "electron",
+    "monaco-editor",
+    "typescript",
+    "react",
+    "git"
+  ],
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev:vite": "vite",
+    "dev:electron": "tsc -p tsconfig.electron.json && wait-on http://localhost:5173 && electron .",
+    "dev": "concurrently \"npm run dev:vite\" \"npm run dev:electron\"",
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.electron.json && vite build",
+    "start": "npm run build && electron .",
+    "pack": "npm run build && electron-builder --dir"
+  },
+  "dependencies": {
+    "@monaco-editor/react": "^4.6.0",
+    "fast-xml-parser": "^4.5.0",
+    "js-yaml": "^4.1.0",
+    "lucide-react": "^0.460.0",
+    "monaco-editor": "^0.52.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/js-yaml": "^4.0.9",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.3",
+    "concurrently": "^9.1.0",
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "wait-on": "^8.0.1"
+  },
+  "build": {
+    "appId": "com.nexobsl.ide",
+    "productName": "Nexo BSL",
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": "dir"
+    }
+  }
+}

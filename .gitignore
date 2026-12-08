@@ -1,0 +1,15 @@
+node_modules/
+dist/
+dist-electron/
+release/
+build/
+*.log
+*.cf
+*.cfe
+*.epf
+*.erf
+*.dt
+.env
+.env.local
+.DS_Store
+Thumbs.db

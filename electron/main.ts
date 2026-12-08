@@ -1,0 +1,306 @@
+import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import path from 'path';
+import fs from 'fs';
+import {
+  discoverLocalExtensions,
+  indexSourceSet,
+  loadObjectDetails,
+  openProject,
+  readTextFile,
+  saveMetadataAttributeProps,
+  searchCodeInFolder,
+  writeTextFile,
+} from './oneCParser';
+import { loadFormModel, saveFormModel } from './formXml';
+import {
+  exportExtensionToCfe,
+  ExtensionActionKind,
+  launchOneCEnterprise,
+  listInfobaseExtensions,
+  runExtensionAction,
+} from './oneCRunner';
+import { checkBslContent, lintBslFolder } from './bslLinter';
+import {
+  gitCommitChanges,
+  gitDiscardFile,
+  gitGetCommitFileDiff,
+  gitGetCommitFiles,
+  gitGetStatus,
+  gitGetWorkingDiff,
+  gitInitRepo,
+  gitStageFile,
+  gitUnstageFile,
+} from './gitService';
+import { FormModel, IndexedObject, MetadataAttributeProps, OneCSettings, SourceSetInfo } from './types';
+
+let mainWindow: BrowserWindow | null = null;
+let activeWatcher: fs.FSWatcher | null = null;
+const watchDebounceTimers = new Map<string, NodeJS.Timeout>();
+
+function startProjectWatcher(rootPath: string): void {
+  if (activeWatcher) {
+    try {
+      activeWatcher.close();
+    } catch {
+      // ignore
+    }
+    activeWatcher = null;
+  }
+  for (const t of watchDebounceTimers.values()) clearTimeout(t);
+  watchDebounceTimers.clear();
+
+  try {
+    activeWatcher = fs.watch(rootPath, { recursive: true }, (eventType, filename) => {
+      if (!filename || !mainWindow || mainWindow.isDestroyed()) return;
+      const rel = String(filename);
+      if (rel.startsWith('.git') || rel.includes('\\build\\') || rel.startsWith('build\\')) return;
+      if (!rel.endsWith('.bsl') && !rel.endsWith('.xml') && !rel.endsWith('.yaml')) return;
+
+      const fullPath = path.join(rootPath, rel);
+      const prevTimer = watchDebounceTimers.get(fullPath);
+      if (prevTimer) clearTimeout(prevTimer);
+
+      const timer = setTimeout(() => {
+        watchDebounceTimers.delete(fullPath);
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('ide:fileChanged', { filePath: fullPath, eventType });
+        }
+      }, 220);
+      watchDebounceTimers.set(fullPath, timer);
+    });
+  } catch {
+    // ignore watch error
+  }
+}
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    title: 'Nexo BSL',
+    width: 1260,
+    height: 760,
+    minWidth: 900,
+    minHeight: 560,
+    center: true,
+    backgroundColor: '#eae8e0',
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#e6e4dc',
+      symbolColor: '#1f1f1f',
+      height: 32,
+    },
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  const isDev = !app.isPackaged && process.env.NODE_ENV !== 'production';
+  if (isDev && process.env.VITE_DEV_SERVER_URL) {
+    mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
+  } else if (isDev && fs.existsSync(path.join(__dirname, '..', 'dist', 'index.html')) === false) {
+    mainWindow.loadURL('http://localhost:5173');
+  } else {
+    mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+  }
+
+  mainWindow.webContents.on('did-fail-load', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html')).catch(() => {});
+    }
+  });
+
+  if (process.argv.includes('--smoke-test')) {
+    mainWindow.webContents.on('did-finish-load', async () => {
+      try {
+        await new Promise((r) => setTimeout(r, 2500));
+        const len = await mainWindow!.webContents.executeJavaScript(
+          'document.getElementById("root")?.innerHTML?.length || 0'
+        );
+        console.log('[SMOKE] root innerHTML length:', len);
+        app.exit(len > 0 ? 0 : 1);
+      } catch (err) {
+        console.error('[SMOKE ERROR]', err);
+        app.exit(1);
+      }
+    });
+  }
+}
+
+app.whenReady().then(() => {
+  registerIpc();
+  createWindow();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
+
+function registerIpc(): void {
+  ipcMain.handle('ide:pickProjectFolder', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Открыть папку проекта (XML/BSL)',
+      properties: ['openDirectory'],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return res.filePaths[0];
+  });
+
+  ipcMain.handle('ide:getDefaultProjectPath', async () => {
+    // Allow passing a project folder via CLI arg; no hardcoded personal paths
+    const cliDir = process.argv.slice(1).find((a) => !a.startsWith('-') && a !== '.' && fs.existsSync(a) && fs.statSync(a).isDirectory());
+    return cliDir ?? null;
+  });
+
+  ipcMain.handle('ide:openProject', async (_e, rootPath: string) => {
+    const info = await openProject(rootPath);
+    startProjectWatcher(rootPath);
+    return info;
+  });
+
+  ipcMain.handle('ide:indexSourceSet', async (_e, sourceSet: SourceSetInfo) => {
+    return indexSourceSet(sourceSet);
+  });
+
+  ipcMain.handle('ide:loadObjectDetails', async (_e, obj: IndexedObject) => {
+    return loadObjectDetails(obj);
+  });
+
+  ipcMain.handle('ide:readFile', async (_e, filePath: string) => {
+    return readTextFile(filePath);
+  });
+
+  ipcMain.handle('ide:writeFile', async (_e, filePath: string, content: string, addBom = true) => {
+    await writeTextFile(filePath, content, addBom);
+    return true;
+  });
+
+  ipcMain.handle('ide:searchCode', async (_e, rootPath: string, query: string) => {
+    return searchCodeInFolder(rootPath, query);
+  });
+
+  ipcMain.handle('ide:loadForm', async (_e, formXmlPath: string, modulePath: string, baseSourcePath?: string) => {
+    return loadFormModel(formXmlPath, modulePath, baseSourcePath);
+  });
+
+  ipcMain.handle('ide:saveForm', async (_e, model: FormModel) => {
+    return saveFormModel(model);
+  });
+
+  ipcMain.handle('ide:saveMetadataAttribute', async (_e, attr: MetadataAttributeProps) => {
+    await saveMetadataAttributeProps(attr);
+    return true;
+  });
+
+  ipcMain.handle('ide:pickExeFile', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Укажите исполняемый файл платформы 1С (1cv8.exe)',
+      filters: [{ name: 'Исполняемый файл 1С', extensions: ['exe'] }],
+      properties: ['openFile'],
+    });
+    return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
+  });
+
+  ipcMain.handle('ide:pickInfobaseFolder', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Выберите папку файловой информационной базы 1С',
+      properties: ['openDirectory'],
+    });
+    return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
+  });
+
+  ipcMain.handle('ide:pickSaveCfeFile', async (_e, defaultName?: string) => {
+    const res = await dialog.showSaveDialog({
+      title: 'Куда выгружать файл расширения (.cfe)',
+      defaultPath: defaultName ? `${defaultName}.cfe` : 'extension.cfe',
+      filters: [{ name: 'Расширение 1С (.cfe)', extensions: ['cfe'] }],
+    });
+    return res.canceled || !res.filePath ? null : res.filePath;
+  });
+
+  ipcMain.handle('ide:exportCfe', async (_e, settings: OneCSettings) => {
+    return exportExtensionToCfe(settings);
+  });
+
+  ipcMain.handle('ide:launchOneC', async (_e, settings: OneCSettings, mode: 'enterprise' | 'debug' | 'designer') => {
+    return launchOneCEnterprise(settings, mode);
+  });
+
+  ipcMain.handle('ide:lintBslFolder', async (_e, folderPath: string) => {
+    return lintBslFolder(folderPath);
+  });
+
+  ipcMain.handle('ide:checkBslContent', async (_e, filePath: string, relativePath: string, content: string, hasBom: boolean) => {
+    return checkBslContent(filePath, relativePath, content, hasBom);
+  });
+
+  ipcMain.handle('ide:discoverLocalExtensions', async (_e, rootPath: string) => {
+    return discoverLocalExtensions(rootPath);
+  });
+
+  ipcMain.handle('ide:listInfobaseExtensions', async (_e, settings: OneCSettings) => {
+    return listInfobaseExtensions(settings);
+  });
+
+  ipcMain.handle(
+    'ide:runExtensionAction',
+    async (
+      _e,
+      settings: OneCSettings,
+      action: ExtensionActionKind,
+      payload: { extensionName: string; filePath?: string; dirPath?: string }
+    ) => {
+      return runExtensionAction(settings, action, payload);
+    }
+  );
+
+  ipcMain.handle('ide:pickOpenCfeFile', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Выберите файл расширения (.cfe)',
+      filters: [{ name: 'Расширение 1С (.cfe)', extensions: ['cfe'] }],
+      properties: ['openFile'],
+    });
+    return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
+  });
+
+  ipcMain.handle('ide:pickDirectory', async (_e, title?: string) => {
+    const res = await dialog.showOpenDialog({
+      title: title || 'Выберите папку',
+      properties: ['openDirectory'],
+    });
+    return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
+  });
+
+  ipcMain.handle('ide:setTitleBarTheme', async (_e, mode: 'light' | 'dark') => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setTitleBarOverlay(
+        mode === 'light'
+          ? { color: '#e6e4dc', symbolColor: '#1f1f1f', height: 32 }
+          : { color: '#1e2025', symbolColor: '#c8cdd5', height: 32 }
+      );
+    }
+  });
+
+  ipcMain.handle('ide:gitGetStatus', async (_e, rootPath: string) => gitGetStatus(rootPath));
+  ipcMain.handle('ide:gitInit', async (_e, rootPath: string) => gitInitRepo(rootPath));
+  ipcMain.handle('ide:gitStageFile', async (_e, rootPath: string, relPath: string) => gitStageFile(rootPath, relPath));
+  ipcMain.handle('ide:gitUnstageFile', async (_e, rootPath: string, relPath: string) => gitUnstageFile(rootPath, relPath));
+  ipcMain.handle('ide:gitDiscardFile', async (_e, rootPath: string, relPath: string, isUntracked: boolean) =>
+    gitDiscardFile(rootPath, relPath, isUntracked)
+  );
+  ipcMain.handle('ide:gitCommit', async (_e, rootPath: string, message: string) => gitCommitChanges(rootPath, message));
+  ipcMain.handle('ide:gitGetWorkingDiff', async (_e, rootPath: string, relPath: string) =>
+    gitGetWorkingDiff(rootPath, relPath)
+  );
+  ipcMain.handle('ide:gitGetCommitFiles', async (_e, rootPath: string, hash: string) =>
+    gitGetCommitFiles(rootPath, hash)
+  );
+  ipcMain.handle('ide:gitGetCommitFileDiff', async (_e, rootPath: string, hash: string, relPath: string) =>
+    gitGetCommitFileDiff(rootPath, hash, relPath)
+  );
+}

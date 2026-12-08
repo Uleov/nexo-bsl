@@ -1,0 +1,2196 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  BookOpen,
+  Bug,
+  CheckCircle2,
+  Code2,
+  FolderOpen,
+  GitBranch,
+  LayoutTemplate,
+  Lock,
+  Moon,
+  Package,
+  Play,
+  Puzzle,
+  RefreshCw,
+  Save,
+  Search,
+  Settings,
+  Sun,
+  Terminal,
+  Unlock,
+  X,
+} from 'lucide-react';
+import {
+  CategorySummary,
+  CodeSearchMatch,
+  EditorTab,
+  ExtensionActionKind,
+  ExtensionListEntry,
+  FormAttributeNode,
+  FormCommandNode,
+  FormItemNode,
+  FormModel,
+  FormParameterNode,
+  FormSelection,
+  GitChangedFile,
+  GitStatusResult,
+  IdeLogEntry,
+  IndexedObject,
+  MetadataAttributeProps,
+  ObjectDetails,
+  OneCSettings,
+  ProjectInfo,
+  SymbolDocPayload,
+  SyntaxDiagnostic,
+} from './types';
+import { parseBslStructure } from './bsl/bslStructure';
+import {
+  analyzeLocalScope,
+  buildLocalMethodSignature,
+  parseLocalMethods,
+  TYPE_MEMBERS,
+} from './bsl/bslIntelliSense';
+import { findExactSyntaxEntryByWord } from './bsl/syntaxHelperData';
+import { ConfigurationTree } from './components/ConfigurationTree';
+import { BslEditorPane } from './components/BslEditorPane';
+import { StructurePanel } from './components/StructurePanel';
+import { FormEditor } from './components/FormEditor';
+import { QuickSearchModal } from './components/QuickSearchModal';
+import { PropertyPalette, PropertyTarget } from './components/PropertyPalette';
+import { SettingsModal } from './components/SettingsModal';
+import { ExtensionsPanel } from './components/ExtensionsPanel';
+import { SyntaxHelperPanel } from './components/SyntaxHelperPanel';
+import { SymbolDocTab } from './components/SymbolDocTab';
+import { GitPanel } from './components/GitPanel';
+import { DiffViewerPane } from './components/DiffViewerPane';
+
+const SETTINGS_STORAGE_KEY = 'nexo_bsl_settings_v1';
+const LEGACY_SETTINGS_KEY = '1c_studio_settings_v1';
+const LAST_PROJECT_STORAGE_KEY = 'nexo_bsl_last_project';
+
+const DEFAULT_SETTINGS: OneCSettings = {
+  platformExePath: '',
+  connectionType: 'file',
+  infobasePath: '',
+  serverName: 'localhost',
+  refName: '',
+  customConnString: '',
+  userName: '',
+  password: '',
+  extensionName: '',
+  extensionSourcePath: '',
+  cfeOutputPath: '',
+  autoBuildCfeOnSave: false,
+  autoLoadToDbBeforeRun: true,
+  extraArgs: '',
+};
+
+function loadSavedSettings(): OneCSettings {
+  try {
+    const raw =
+      localStorage.getItem(SETTINGS_STORAGE_KEY) || localStorage.getItem(LEGACY_SETTINGS_KEY);
+    if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+  } catch {
+    // ignore
+  }
+  return DEFAULT_SETTINGS;
+}
+
+function updateFormItemByUid(
+  items: FormItemNode[],
+  uid: string,
+  updater: (it: FormItemNode) => FormItemNode
+): FormItemNode[] {
+  return items.map((it) => {
+    if (it.uid === uid) return updater(it);
+    if (it.children.length > 0) {
+      return { ...it, children: updateFormItemByUid(it.children, uid, updater) };
+    }
+    return it;
+  });
+}
+
+export const App: React.FC = () => {
+  const [themeMode, setThemeMode] = useState<'dark' | 'light'>('light');
+  const [project, setProject] = useState<ProjectInfo | null>(null);
+  const [categoriesBySet, setCategoriesBySet] = useState<Record<string, CategorySummary[]>>({});
+  const [detailsCache, setDetailsCache] = useState<Record<string, ObjectDetails>>({});
+  const detailsCacheRef = useRef<Record<string, ObjectDetails>>({});
+  detailsCacheRef.current = detailsCache;
+  const inFlightLoadsRef = useRef<Map<string, Promise<ObjectDetails>>>(new Map());
+  const [loadingObjectIds, setLoadingObjectIds] = useState<Record<string, boolean>>({});
+  const [indexing, setIndexing] = useState(false);
+
+  const [leftActivity, setLeftActivity] = useState<'tree' | 'codeSearch' | 'git'>('tree');
+  const [rightTab, setRightTab] = useState<'structure' | 'properties' | 'syntax'>('structure');
+  const [leftWidth, setLeftWidth] = useState<number>(() => {
+    const v = Number(localStorage.getItem('nexo_bsl_left_w'));
+    return Number.isFinite(v) && v >= 200 && v <= 700 ? v : 310;
+  });
+  const [rightWidth, setRightWidth] = useState<number>(() => {
+    const v = Number(localStorage.getItem('nexo_bsl_right_w'));
+    return Number.isFinite(v) && v >= 220 && v <= 640 ? v : 300;
+  });
+  const [bottomHeight, setBottomHeight] = useState<number>(210);
+  const [gitStatus, setGitStatus] = useState<GitStatusResult | null>(null);
+  const [gitLoading, setGitLoading] = useState(false);
+  const [gitNotice, setGitNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [syntaxLookup, setSyntaxLookup] = useState<{ word: string; seq: number } | null>(null);
+  const [insertRequest, setInsertRequest] = useState<{ text: string; seq: number } | null>(null);
+  const [bottomTab, setBottomTab] = useState<'problems' | 'logs' | 'search'>('logs');
+  const [bottomOpen, setBottomOpen] = useState(false);
+
+  const [tabs, setTabs] = useState<EditorTab[]>([]);
+  const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const [cursorPos, setCursorPos] = useState({ line: 1, column: 1 });
+
+  const [formSubViews, setFormSubViews] = useState<Record<string, 'design' | 'module' | 'xml'>>({});
+  const [formSelections, setFormSelections] = useState<Record<string, FormSelection>>({});
+
+  const [selectedMetaAttr, setSelectedMetaAttr] = useState<MetadataAttributeProps | null>(null);
+  const [savedMetaAttrJson, setSavedMetaAttrJson] = useState<string>('');
+
+  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [oneCSettings, setOneCSettings] = useState<OneCSettings>(loadSavedSettings);
+  const [busyTask, setBusyTask] = useState<string | null>(null);
+
+  const [folderDiagnostics, setFolderDiagnostics] = useState<SyntaxDiagnostic[]>([]);
+  const [extensionsList, setExtensionsList] = useState<ExtensionListEntry[]>([]);
+  const [codeQuery, setCodeQuery] = useState('');
+  const [codeResults, setCodeResults] = useState<CodeSearchMatch[]>([]);
+  const [searchingCode, setSearchingCode] = useState(false);
+
+  const [logs, setLogs] = useState<IdeLogEntry[]>([]);
+
+  const recentSelfWritesRef = useRef<Map<string, number>>(new Map());
+  const tabsRef = useRef<EditorTab[]>(tabs);
+  tabsRef.current = tabs;
+  const projectRef = useRef<ProjectInfo | null>(project);
+  projectRef.current = project;
+
+  const markSelfWrite = useCallback((filePath?: string) => {
+    if (!filePath) return;
+    recentSelfWritesRef.current.set(filePath.toLowerCase(), Date.now());
+  }, []);
+
+  const addLog = useCallback((level: IdeLogEntry['level'], message: string) => {
+    const time = new Date().toLocaleTimeString('ru-RU');
+    setLogs((prev) => [{ id: `${Date.now()}_${Math.random()}`, time, level, message }, ...prev].slice(0, 200));
+  }, []);
+
+  const saveSettings = useCallback((next: OneCSettings) => {
+    setOneCSettings(next);
+    try {
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const loadProjectPath = useCallback(
+    async (rootPath: string) => {
+      setIndexing(true);
+      addLog('info', `Открытие проекта: ${rootPath}`);
+      try {
+        const info = await window.ideApi.openProject(rootPath);
+        setProject(info);
+        try {
+          localStorage.setItem(LAST_PROJECT_STORAGE_KEY, rootPath);
+        } catch {
+          // ignore
+        }
+        setDetailsCache({});
+
+        // Auto-populate extension name & source path in settings if not yet set
+        const extSet = info.sourceSets.find((s) => s.type === 'EXTENSION');
+        if (extSet) {
+          setOneCSettings((prev) => {
+            const updated: OneCSettings = {
+              ...prev,
+              extensionName: prev.extensionName || extSet.configName || extSet.name,
+              extensionSourcePath: prev.extensionSourcePath || extSet.absPath,
+            };
+            try {
+              localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(updated));
+            } catch {
+              // ignore
+            }
+            return updated;
+          });
+        }
+
+        const map: Record<string, CategorySummary[]> = {};
+        let total = 0;
+        for (const ss of info.sourceSets) {
+          const cats = await window.ideApi.indexSourceSet(ss);
+          map[ss.name] = cats;
+          total += cats.reduce((acc, c) => acc + c.objects.length, 0);
+        }
+        setCategoriesBySet(map);
+        const discoveredExts = await window.ideApi.discoverLocalExtensions(rootPath);
+        setExtensionsList(discoveredExts);
+        window.ideApi.gitGetStatus(rootPath).then(setGitStatus).catch(() => setGitStatus(null));
+
+        // Preload details for extension objects in background so tree expansion is instant (0 jitter)
+        const extObjects: IndexedObject[] = [];
+        for (const ss of info.sourceSets) {
+          if (ss.type === 'EXTENSION') {
+            for (const c of map[ss.name] ?? []) {
+              extObjects.push(...c.objects);
+            }
+          }
+        }
+        if (extObjects.length > 0 && extObjects.length <= 300) {
+          Promise.all(
+            extObjects.map((o) =>
+              window.ideApi.loadObjectDetails(o).catch(() => null)
+            )
+          ).then((loaded) => {
+            const batch: Record<string, ObjectDetails> = {};
+            for (const d of loaded) {
+              if (d) batch[d.objectId] = d;
+            }
+            setDetailsCache((prev) => ({ ...prev, ...batch }));
+          });
+        }
+
+        addLog(
+          'info',
+          `Индексация завершена: ${total} объектов метаданных, найдено расширений XML: ${discoveredExts.length}.`
+        );
+      } catch (err) {
+        addLog('error', `Ошибка открытия проекта: ${String(err)}`);
+      } finally {
+        setIndexing(false);
+      }
+    },
+    [addLog]
+  );
+
+  useEffect(() => {
+    window.ideApi.setTitleBarTheme(themeMode);
+  }, [themeMode]);
+
+  useEffect(() => {
+    (async () => {
+      const cliPath = await window.ideApi.getDefaultProjectPath();
+      if (cliPath) {
+        await loadProjectPath(cliPath);
+        return;
+      }
+      try {
+        const savedPath = localStorage.getItem(LAST_PROJECT_STORAGE_KEY);
+        if (savedPath) await loadProjectPath(savedPath);
+      } catch {
+        // ignore
+      }
+    })();
+  }, [loadProjectPath]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'p' || e.key.toLowerCase() === 'k')) {
+        e.preventDefault();
+        setQuickSearchOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+  return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Live file watcher: dynamically reload files modified by external agents or scripts
+  useEffect(() => {
+    let reindexTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const unsubscribe = window.ideApi.onFileChanged(async ({ filePath, eventType }) => {
+      const norm = filePath.toLowerCase();
+      const lastSelf = recentSelfWritesRef.current.get(norm);
+      if (lastSelf && Date.now() - lastSelf < 1200) {
+        return;
+      }
+
+      // 1. Update any matching open editor tabs
+      const currentTabs = tabsRef.current;
+      for (const tab of currentTabs) {
+        const matchesMain = tab.filePath.toLowerCase() === norm;
+        const matchesModule = tab.modulePath?.toLowerCase() === norm;
+        if (!matchesMain && !matchesModule) continue;
+
+        const dirty =
+          tab.content !== tab.savedContent ||
+          (tab.kind === 'form' &&
+            Boolean(tab.formModel && tab.savedFormJson && JSON.stringify(tab.formModel) !== tab.savedFormJson));
+
+        if (dirty) {
+          addLog('warn', `Файл изменён извне, но вкладка «${tab.title}» содержит несохранённые правки.`);
+          continue;
+        }
+
+        try {
+          if (tab.kind === 'bsl' || tab.kind === 'text') {
+            const { content, hasBom } = await window.ideApi.readFile(tab.filePath);
+            setTabs((prev) =>
+              prev.map((t) =>
+                t.id === tab.id ? { ...t, content, savedContent: content, hasBom } : t
+              )
+            );
+            addLog('info', `Автообновлён файл: ${tab.title}`);
+          } else if (tab.kind === 'form') {
+            if (matchesMain) {
+              const baseSourcePath = projectRef.current?.sourceSets.find((s) => s.type === 'CONFIGURATION')?.absPath;
+              const nextModel = await window.ideApi.loadForm(tab.filePath, tab.modulePath ?? '', baseSourcePath);
+              setTabs((prev) =>
+                prev.map((t) =>
+                  t.id === tab.id
+                    ? { ...t, formModel: nextModel, savedFormJson: JSON.stringify(nextModel) }
+                    : t
+                )
+              );
+              addLog('info', `Автообновлена форма: ${tab.title}`);
+            } else if (matchesModule && tab.modulePath) {
+              const { content, hasBom } = await window.ideApi.readFile(tab.modulePath);
+              setTabs((prev) =>
+                prev.map((t) =>
+                  t.id === tab.id ? { ...t, content, savedContent: content, hasBom } : t
+                )
+              );
+              addLog('info', `Автообновлён модуль формы: ${tab.title}`);
+            }
+          }
+        } catch {
+          // file might have been deleted or temporarily locked during atomic write
+        }
+      }
+
+      // 2. Invalidate detailsCache for modified metadata object/form XML
+      setDetailsCache((prev) => {
+        let changed = false;
+        const next: Record<string, ObjectDetails> = {};
+        for (const [objId, det] of Object.entries(prev)) {
+          const hit =
+            det.attributes.some((a) => a.objectXmlPath.toLowerCase() === norm) ||
+            det.modules.some((m) => m.filePath.toLowerCase() === norm) ||
+            det.forms.some((f) => f.formXmlPath.toLowerCase() === norm || f.modulePath.toLowerCase() === norm);
+          if (hit) {
+            changed = true;
+          } else {
+            next[objId] = det;
+          }
+        }
+        return changed ? next : prev;
+      });
+
+      // 3. Reindex tree if an object XML file was created/renamed/deleted
+      if (eventType === 'rename' && filePath.endsWith('.xml') && projectRef.current) {
+        if (reindexTimer) clearTimeout(reindexTimer);
+        reindexTimer = setTimeout(async () => {
+          const proj = projectRef.current;
+          if (!proj) return;
+          const map: Record<string, CategorySummary[]> = {};
+          for (const ss of proj.sourceSets) {
+            map[ss.name] = await window.ideApi.indexSourceSet(ss);
+          }
+          setCategoriesBySet(map);
+        }, 500);
+      }
+    });
+
+  return () => {
+      if (reindexTimer) clearTimeout(reindexTimer);
+      unsubscribe();
+    };
+  }, [addLog]);
+
+  const allObjects = useMemo(() => {
+    const out: IndexedObject[] = [];
+    for (const cats of Object.values(categoriesBySet)) {
+      for (const c of cats) out.push(...c.objects);
+    }
+    return out;
+  }, [categoriesBySet]);
+
+  const handleExpandObject = useCallback(
+    async (obj: IndexedObject): Promise<ObjectDetails> => {
+      const cached = detailsCacheRef.current[obj.id];
+      if (cached) return cached;
+      const existingPromise = inFlightLoadsRef.current.get(obj.id);
+      if (existingPromise) return existingPromise;
+
+      setLoadingObjectIds((p) => ({ ...p, [obj.id]: true }));
+      const req = window.ideApi
+        .loadObjectDetails(obj)
+        .then((det) => {
+          setDetailsCache((p) => ({ ...p, [obj.id]: det }));
+          return det;
+        })
+        .finally(() => {
+          inFlightLoadsRef.current.delete(obj.id);
+          setLoadingObjectIds((p) => {
+            if (!p[obj.id]) return p;
+            const next = { ...p };
+            delete next[obj.id];
+            return next;
+          });
+        });
+      inFlightLoadsRef.current.set(obj.id, req);
+      return req;
+    },
+    []
+  );
+
+  const openBslFile = useCallback(
+    async (filePath: string, title: string, subtitle: string, isLocked: boolean, line?: number) => {
+      const existing = tabs.find((t) => t.id === `bsl:${filePath}`);
+      setRightTab('structure');
+      if (existing) {
+        setActiveTabId(existing.id);
+        if (line) {
+          setTabs((prev) =>
+            prev.map((t) => (t.id === existing.id ? { ...t, scrollToLine: line + Math.random() * 0.0001 } : t))
+          );
+        }
+        return;
+      }
+      try {
+        const { content, hasBom } = await window.ideApi.readFile(filePath);
+        const newTab: EditorTab = {
+          id: `bsl:${filePath}`,
+          kind: 'bsl',
+          title,
+          subtitle,
+          filePath,
+          content,
+          savedContent: content,
+          isLocked,
+          editUnlocked: !isLocked,
+          hasBom,
+          scrollToLine: line,
+        };
+        setTabs((prev) => [...prev, newTab]);
+        setActiveTabId(newTab.id);
+      } catch (err) {
+        addLog('error', `Не удалось открыть модуль ${filePath}: ${String(err)}`);
+      }
+    },
+    [tabs, addLog]
+  );
+
+  const openFormTab = useCallback(
+    async (
+      formXmlPath: string,
+      modulePath: string,
+      title: string,
+      subtitle: string,
+      isLocked: boolean
+    ) => {
+      const tabId = `form:${formXmlPath}`;
+      setRightTab('properties');
+      const existing = tabs.find((t) => t.id === tabId);
+      if (existing) {
+        setActiveTabId(existing.id);
+        return;
+      }
+      try {
+        const baseSourcePath = project?.sourceSets.find((s) => s.type === 'CONFIGURATION')?.absPath;
+        const formModel = await window.ideApi.loadForm(formXmlPath, modulePath, baseSourcePath);
+        let moduleContent = '';
+        let hasBom = true;
+        if (formModel.hasModule) {
+          const res = await window.ideApi.readFile(modulePath);
+          moduleContent = res.content;
+          hasBom = res.hasBom;
+        }
+        const newTab: EditorTab = {
+          id: tabId,
+          kind: 'form',
+          title,
+          subtitle,
+          filePath: formXmlPath,
+          modulePath,
+          content: moduleContent,
+          savedContent: moduleContent,
+          formModel,
+          savedFormJson: JSON.stringify(formModel),
+          isLocked,
+          editUnlocked: !isLocked,
+          hasBom,
+        };
+        setTabs((prev) => [...prev, newTab]);
+        setFormSubViews((p) => ({ ...p, [tabId]: 'design' }));
+        setFormSelections((p) => ({ ...p, [tabId]: { kind: 'form' } }));
+        setActiveTabId(tabId);
+      } catch (err) {
+        addLog('error', `Не удалось открыть форму ${formXmlPath}: ${String(err)}`);
+      }
+    },
+    [tabs, addLog, project]
+  );
+
+  const openTextFile = useCallback(
+    async (filePath: string, title: string) => {
+      const tabId = `text:${filePath}`;
+      const existing = tabs.find((t) => t.id === tabId);
+      if (existing) {
+        setActiveTabId(existing.id);
+        return;
+      }
+      try {
+        const { content, hasBom } = await window.ideApi.readFile(filePath);
+        const newTab: EditorTab = {
+          id: tabId,
+          kind: 'text',
+          title,
+          filePath,
+          content,
+          savedContent: content,
+          isLocked: false,
+          editUnlocked: true,
+          hasBom,
+        };
+        setTabs((prev) => [...prev, newTab]);
+        setActiveTabId(tabId);
+      } catch (err) {
+        addLog('error', `Ошибка чтения файла ${filePath}: ${String(err)}`);
+      }
+    },
+    [tabs, addLog]
+  );
+
+  const activeTab = useMemo(
+    () => tabs.find((t) => t.id === activeTabId) ?? null,
+    [tabs, activeTabId]
+  );
+
+  const isTabDirty = (t: EditorTab): boolean => {
+    if (t.content !== t.savedContent) return true;
+    if (t.kind === 'form' && t.formModel && t.savedFormJson) {
+      return JSON.stringify(t.formModel) !== t.savedFormJson;
+    }
+    return false;
+  };
+
+  const handleExportCfe = useCallback(async () => {
+    if (!oneCSettings.platformExePath || !oneCSettings.cfeOutputPath) {
+      setSettingsOpen(true);
+      addLog('warn', 'Укажите путь к 1cv8.exe, информационную базу и выходной файл .cfe в настройках.');
+      return;
+    }
+    setBusyTask('Выгрузка .cfe...');
+    setBottomOpen(true);
+    setBottomTab('logs');
+    addLog('info', `Запуск выгрузки расширения «${oneCSettings.extensionName}» в ${oneCSettings.cfeOutputPath}...`);
+    try {
+      const res = await window.ideApi.exportCfe(oneCSettings);
+      if (res.ok) {
+        addLog('info', `${res.message} (${res.durationMs} мс)`);
+      } else {
+        addLog('error', `${res.message}${res.log ? `\n${res.log}` : ''}`);
+      }
+    } finally {
+      setBusyTask(null);
+    }
+  }, [oneCSettings, addLog]);
+
+  const handleLaunchOneC = useCallback(
+    async (mode: 'enterprise' | 'debug' | 'designer') => {
+      if (!oneCSettings.platformExePath) {
+        setSettingsOpen(true);
+        addLog('warn', 'Сначала укажите путь к 1cv8.exe и информационной базе в настройках 1С.');
+        return;
+      }
+      setBusyTask(mode === 'debug' ? 'Запуск отладки...' : 'Запуск 1С...');
+      try {
+        const res = await window.ideApi.launchOneC(oneCSettings, mode);
+        if (res.ok) {
+          addLog('info', res.message);
+        } else {
+          setBottomOpen(true);
+          setBottomTab('logs');
+          addLog('error', `${res.message}${res.log ? `\n${res.log}` : ''}`);
+        }
+      } finally {
+        setBusyTask(null);
+      }
+    },
+    [oneCSettings, addLog]
+  );
+
+  const handleSyntaxCheck = useCallback(async () => {
+    const targetDir =
+      oneCSettings.extensionSourcePath.trim() ||
+      project?.sourceSets.find((s) => s.type === 'EXTENSION')?.absPath ||
+      project?.sourceSets[0]?.absPath;
+
+    if (!targetDir) {
+      addLog('warn', 'Нет открытой папки конфигурации для проверки синтаксиса.');
+      return;
+    }
+    setBusyTask('Проверка синтаксиса...');
+    setBottomOpen(true);
+    setBottomTab('problems');
+    try {
+      const res = await window.ideApi.lintBslFolder(targetDir);
+      setFolderDiagnostics(res.diagnostics);
+      addLog(
+        res.diagnostics.length === 0 ? 'info' : 'warn',
+        `Проверка синтаксиса BSL (${res.checkedFiles} файлов): найдено замечаний — ${res.diagnostics.length}`
+      );
+    } finally {
+      setBusyTask(null);
+    }
+  }, [oneCSettings.extensionSourcePath, project, addLog]);
+
+  const maybeAutoExportCfe = useCallback(
+    async (savedFilePath: string) => {
+      if (!oneCSettings.autoBuildCfeOnSave) return;
+      const extRoot = oneCSettings.extensionSourcePath.trim().toLowerCase();
+      if (!extRoot || !savedFilePath.toLowerCase().startsWith(extRoot)) return;
+      await handleExportCfe();
+    },
+    [oneCSettings.autoBuildCfeOnSave, oneCSettings.extensionSourcePath, handleExportCfe]
+  );
+
+  const handleSaveTab = useCallback(
+    async (tab: EditorTab) => {
+      if (tab.isLocked && !tab.editUnlocked) {
+        addLog('warn', 'Сначала разрешите изменение модуля на поддержке.');
+        return;
+      }
+      try {
+        if (tab.kind === 'bsl' || tab.kind === 'text') {
+          markSelfWrite(tab.filePath);
+          await window.ideApi.writeFile(tab.filePath, tab.content, tab.kind === 'bsl');
+          setTabs((prev) =>
+            prev.map((t) => (t.id === tab.id ? { ...t, savedContent: t.content } : t))
+          );
+          addLog('info', `Сохранено: ${tab.title}`);
+          await maybeAutoExportCfe(tab.filePath);
+        } else if (tab.kind === 'form' && tab.formModel) {
+          markSelfWrite(tab.filePath);
+          const updatedXml = await window.ideApi.saveForm(tab.formModel);
+          if (tab.modulePath && tab.content !== tab.savedContent) {
+            markSelfWrite(tab.modulePath);
+            await window.ideApi.writeFile(tab.modulePath, tab.content, true);
+          }
+          const nextModel: FormModel = { ...tab.formModel, rawXml: updatedXml };
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.id === tab.id
+                ? {
+                    ...t,
+                    savedContent: t.content,
+                    formModel: nextModel,
+                    savedFormJson: JSON.stringify(nextModel),
+                  }
+                : t
+            )
+          );
+          addLog('info', `Сохранена форма и модуль: ${tab.title}`);
+          await maybeAutoExportCfe(tab.filePath);
+        }
+      } catch (err) {
+        addLog('error', `Ошибка сохранения ${tab.title}: ${String(err)}`);
+      }
+    },
+    [addLog, maybeAutoExportCfe]
+  );
+
+  const bslAnalysis = useMemo(() => {
+    if (!activeTab) return { nodes: [], problems: [] };
+    if (activeTab.kind === 'bsl' || activeTab.kind === 'form') {
+      return parseBslStructure(activeTab.content);
+    }
+    return { nodes: [], problems: [] };
+  }, [activeTab]);
+
+  const propertyTarget: PropertyTarget = useMemo(() => {
+    if (activeTab?.kind === 'form' && activeTab.formModel && formSubViews[activeTab.id] === 'design') {
+      const model = activeTab.formModel;
+      const readOnly = activeTab.isLocked && !activeTab.editUnlocked;
+      const selection = formSelections[activeTab.id] ?? { kind: 'form' };
+      return {
+        source: 'form',
+        selection,
+        model,
+        readOnly,
+        onUpdateItem: (uid: string, patch: Partial<FormItemNode>) => {
+          if (readOnly) return;
+          const updatedAcb =
+            model.autoCommandBar?.uid === uid
+              ? { ...model.autoCommandBar, ...patch }
+              : model.autoCommandBar
+                ? {
+                    ...model.autoCommandBar,
+                    children: updateFormItemByUid(model.autoCommandBar.children, uid, (it) => ({
+                      ...it,
+                      ...patch,
+                    })),
+                  }
+                : null;
+          const nextModel: FormModel = {
+            ...model,
+            autoCommandBar: updatedAcb,
+            childItems: updateFormItemByUid(model.childItems, uid, (it) => ({ ...it, ...patch })),
+          };
+          setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, formModel: nextModel } : t)));
+        },
+        onUpdateAttr: (uid: string, patch: Partial<FormAttributeNode>) => {
+          if (readOnly) return;
+          const nextModel: FormModel = {
+            ...model,
+            attributes: model.attributes.map((a) => (a.uid === uid ? { ...a, ...patch } : a)),
+          };
+          setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, formModel: nextModel } : t)));
+        },
+        onUpdateCmd: (uid: string, patch: Partial<FormCommandNode>) => {
+          if (readOnly) return;
+          const nextModel: FormModel = {
+            ...model,
+            commands: model.commands.map((c) => (c.uid === uid ? { ...c, ...patch } : c)),
+          };
+          setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, formModel: nextModel } : t)));
+        },
+        onUpdateParam: (uid: string, patch: Partial<FormParameterNode>) => {
+          if (readOnly) return;
+          const nextModel: FormModel = {
+            ...model,
+            parameters: model.parameters.map((p) => (p.uid === uid ? { ...p, ...patch } : p)),
+          };
+          setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, formModel: nextModel } : t)));
+        },
+        onJumpHandler: (handlerName: string, isServer: boolean, paramSig: string, regionName: string) => {
+          const lines = activeTab.content.split(/\r?\n/);
+          const rx = new RegExp(`(?:Процедура|Функция)\\s+${handlerName}\\s*\\(`, 'i');
+          const existingIdx = lines.findIndex((l) => rx.test(l));
+          if (existingIdx !== -1) {
+            setFormSubViews((p) => ({ ...p, [activeTab.id]: 'module' }));
+            setRightTab('structure');
+            setTimeout(() => {
+              setTabs((prev) =>
+                prev.map((t) =>
+                  t.id === activeTab.id ? { ...t, scrollToLine: existingIdx + 1 + Math.random() * 0.0001 } : t
+                )
+              );
+            }, 80);
+            return;
+          }
+          if (readOnly) {
+            setFormSubViews((p) => ({ ...p, [activeTab.id]: 'module' }));
+            setRightTab('structure');
+            return;
+          }
+          const directive = isServer ? '&НаСервере' : '&НаКлиенте';
+          const stub = `\n${directive}\nПроцедура ${handlerName}(${paramSig})\n\t// TODO: реализовать обработчик\nКонецПроцедуры\n`;
+          const regIdx = lines.findIndex((l) => /#Область\s+/i.test(l) && l.includes(regionName));
+          let nextCode = activeTab.content;
+          let targetLine = lines.length + 2;
+          if (regIdx !== -1) {
+            const closeIdx = lines.findIndex((l, idx) => idx > regIdx && /^#КонецОбласти(?:\s|$)/i.test(l.trim()));
+            if (closeIdx !== -1) {
+              lines.splice(closeIdx, 0, stub);
+              nextCode = lines.join('\n');
+              targetLine = closeIdx + 2;
+            }
+          } else {
+            nextCode = activeTab.content.trimEnd() + `\n\n#Область ${regionName}\n${stub}\n#КонецОбласти\n`;
+            targetLine = lines.length + 4;
+          }
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.id === activeTab.id
+                ? { ...t, content: nextCode, scrollToLine: targetLine + Math.random() * 0.0001 }
+                : t
+            )
+          );
+          setFormSubViews((p) => ({ ...p, [activeTab.id]: 'module' }));
+          setRightTab('structure');
+        },
+      };
+    }
+
+    if (selectedMetaAttr) {
+      return {
+        source: 'metadata-attr',
+        attr: selectedMetaAttr,
+        dirty: JSON.stringify(selectedMetaAttr) !== savedMetaAttrJson,
+      };
+    }
+
+    return null;
+  }, [activeTab, formSubViews, formSelections, selectedMetaAttr, savedMetaAttrJson]);
+
+  const handleSaveMetaAttr = async () => {
+    if (!selectedMetaAttr) return;
+    try {
+      markSelfWrite(selectedMetaAttr.objectXmlPath);
+      await window.ideApi.saveMetadataAttribute(selectedMetaAttr);
+      setSavedMetaAttrJson(JSON.stringify(selectedMetaAttr));
+      addLog('info', `Сохранён реквизит «${selectedMetaAttr.name}»`);
+      await maybeAutoExportCfe(selectedMetaAttr.objectXmlPath);
+    } catch (err) {
+      addLog('error', `Ошибка сохранения реквизита: ${String(err)}`);
+    }
+  };
+
+  const handlePickProject = async () => {
+    const dir = await window.ideApi.pickProjectFolder();
+    if (dir) await loadProjectPath(dir);
+  };
+
+  const handleCodeSearch = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!project || !codeQuery.trim()) return;
+    setSearchingCode(true);
+    setBottomTab('search');
+    setBottomOpen(true);
+    try {
+      const targetRoot = project.sourceSets[0]?.absPath ?? project.rootPath;
+      const res = await window.ideApi.searchCode(targetRoot, codeQuery);
+      setCodeResults(res);
+      addLog('info', `Поиск по коду «${codeQuery}»: найдено ${res.length} совпадений.`);
+    } finally {
+      setSearchingCode(false);
+    }
+  };
+
+  const closeTab = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const idx = tabs.findIndex((t) => t.id === id);
+    const next = tabs.filter((t) => t.id !== id);
+    setTabs(next);
+    if (activeTabId === id) {
+      const fallback = next[Math.min(idx, next.length - 1)] ?? null;
+      setActiveTabId(fallback?.id ?? null);
+    }
+  };
+
+  const textLanguage = (filePath: string) => {
+    if (filePath.endsWith('.yaml') || filePath.endsWith('.yml')) return 'yaml';
+    if (filePath.endsWith('.xml')) return 'xml';
+    if (filePath.endsWith('.json')) return 'json';
+    if (filePath.endsWith('.bsl') || filePath.endsWith('.os')) return 'bsl';
+    return 'plaintext';
+  };
+
+  const totalProblemsCount = bslAnalysis.problems.length + folderDiagnostics.length;
+
+  const openExtensionsTab = useCallback(() => {
+    const tabId = 'extensions:manager';
+    setTabs((prev) => {
+      if (prev.some((t) => t.id === tabId)) return prev;
+      return [
+        ...prev,
+        {
+          id: tabId,
+          kind: 'extensions',
+          title: 'Расширения конфигурации',
+          filePath: project?.rootPath ?? '',
+          content: '',
+          savedContent: '',
+          isLocked: false,
+          editUnlocked: true,
+          hasBom: false,
+        },
+      ];
+    });
+    setActiveTabId(tabId);
+  }, [project?.rootPath]);
+
+  const handleRefreshLocalExtensions = useCallback(async () => {
+    if (!project) return;
+    const list = await window.ideApi.discoverLocalExtensions(project.rootPath);
+    setExtensionsList((prev) => {
+      const dbOnly = prev.filter((e) => e.inDatabase && !list.some((l) => l.name.toLowerCase() === e.name.toLowerCase()));
+      const merged = list.map((l) => {
+        const dbMatch = prev.find((p) => p.inDatabase && p.name.toLowerCase() === l.name.toLowerCase());
+        return dbMatch ? { ...l, inDatabase: true, active: dbMatch.active, safeMode: dbMatch.safeMode } : l;
+      });
+      return [...merged, ...dbOnly];
+    });
+    addLog('info', `Найдено локальных расширений (XML): ${list.length}`);
+  }, [project, addLog]);
+
+  const handleLoadExtensionsFromDb = useCallback(async () => {
+    if (!oneCSettings.platformExePath) {
+      setSettingsOpen(true);
+      addLog('warn', 'Укажите путь к 1cv8.exe и базе в Настройках 1С.');
+      return;
+    }
+    setBusyTask('Чтение расширений из базы...');
+    try {
+      const res = await window.ideApi.listInfobaseExtensions(oneCSettings);
+      if (!res.ok) {
+        setBottomOpen(true);
+        setBottomTab('logs');
+        addLog('error', res.message);
+        return;
+      }
+      setExtensionsList((prev) => {
+        const byName = new Map<string, ExtensionListEntry>();
+        for (const loc of prev) {
+          byName.set(loc.name.toLowerCase(), { ...loc, inDatabase: false });
+        }
+        for (const dbExt of res.extensions) {
+          const k = dbExt.name.toLowerCase();
+          const existing = byName.get(k);
+          if (existing) {
+            byName.set(k, {
+              ...existing,
+              inDatabase: true,
+              version: dbExt.version || existing.version,
+              purpose: dbExt.purpose || existing.purpose,
+              active: dbExt.active,
+              safeMode: dbExt.safeMode,
+            });
+          } else {
+            byName.set(k, dbExt);
+          }
+        }
+        return Array.from(byName.values()).sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+      });
+      addLog('info', res.message);
+    } finally {
+      setBusyTask(null);
+    }
+  }, [oneCSettings, addLog]);
+
+  const handleOpenExtensionInTree = useCallback(
+    async (ext: ExtensionListEntry) => {
+      if (!project || !ext.xmlPath) return;
+      const existingSet = project.sourceSets.find(
+        (s) => s.absPath.toLowerCase() === ext.xmlPath.toLowerCase()
+      );
+      if (!existingSet) {
+        const newSet = {
+          name: ext.relPath || ext.name,
+          type: 'EXTENSION' as const,
+          path: ext.relPath || ext.xmlPath,
+          absPath: ext.xmlPath,
+          configName: ext.name,
+          configSynonym: ext.synonym,
+          vendor: '',
+          version: ext.version,
+          isSupportLocked: false,
+        };
+        const cats = await window.ideApi.indexSourceSet(newSet);
+        setProject((prev) => (prev ? { ...prev, sourceSets: [...prev.sourceSets, newSet] } : prev));
+        setCategoriesBySet((prev) => ({ ...prev, [newSet.name]: cats }));
+        addLog('info', `Расширение «${ext.name}» добавлено в дерево конфигурации.`);
+      }
+      setLeftActivity('tree');
+    },
+    [project, addLog]
+  );
+
+  const handleAddExtensionFolder = useCallback(async () => {
+    const dir = await window.ideApi.pickDirectory('Выберите папку XML исходников расширения');
+    if (!dir) return;
+    const found = await window.ideApi.discoverLocalExtensions(dir);
+    if (found.length > 0) {
+      setExtensionsList((prev) => {
+        const ids = new Set(prev.map((x) => x.xmlPath.toLowerCase()));
+        return [...prev, ...found.filter((f) => !ids.has(f.xmlPath.toLowerCase()))];
+      });
+    } else {
+      const name = dir.split(/[\\/]/).pop() || 'Расширение';
+      setExtensionsList((prev) => [
+        ...prev,
+        {
+          id: `manual:${dir}`,
+          name,
+          synonym: name,
+          version: '',
+          purpose: 'Дополнение',
+          namePrefix: '',
+          xmlPath: dir,
+          relPath: dir,
+          inDatabase: false,
+          active: true,
+          safeMode: false,
+          unsafeActionProtection: false,
+          scope: 'Информационная база',
+        },
+      ]);
+    }
+  }, []);
+
+  const handleCheckExtensionModules = useCallback(
+    async (ext: ExtensionListEntry) => {
+      if (!ext.xmlPath) {
+        addLog('warn', `У расширения «${ext.name}» нет локальной папки XML для проверки модулей.`);
+        return;
+      }
+      setBusyTask(`Проверка «${ext.name}»...`);
+      setBottomOpen(true);
+      setBottomTab('problems');
+      try {
+        const res = await window.ideApi.lintBslFolder(ext.xmlPath);
+        setFolderDiagnostics(res.diagnostics);
+        addLog(
+          res.diagnostics.length === 0 ? 'info' : 'warn',
+          `Проверка модулей «${ext.name}» (${res.checkedFiles} файлов): замечаний — ${res.diagnostics.length}`
+        );
+      } finally {
+        setBusyTask(null);
+      }
+    },
+    [addLog]
+  );
+
+  const handleRunExtensionAction = useCallback(
+    async (ext: ExtensionListEntry, action: ExtensionActionKind) => {
+      if (!oneCSettings.platformExePath) {
+        setSettingsOpen(true);
+        addLog('warn', 'Сначала укажите путь к 1cv8.exe и базе в Настройках 1С.');
+        return;
+      }
+
+      let filePath: string | undefined;
+      let dirPath: string | undefined = ext.xmlPath || undefined;
+
+      if (action === 'dump-cfe' || action === 'load-and-dump-cfe') {
+        const picked = await window.ideApi.pickSaveCfeFile(ext.name);
+        if (!picked) return;
+        filePath = picked;
+      } else if (action === 'load-cfe') {
+        const picked = await window.ideApi.pickOpenCfeFile();
+        if (!picked) return;
+        filePath = picked;
+      } else if (action === 'dump-xml') {
+        const picked = await window.ideApi.pickDirectory(`Куда выгрузить XML расширения «${ext.name}»`);
+        if (!picked) return;
+        dirPath = picked;
+      } else if (action === 'load-xml' && !dirPath) {
+        const picked = await window.ideApi.pickDirectory(`Выберите папку XML для загрузки в «${ext.name}»`);
+        if (!picked) return;
+        dirPath = picked;
+      } else if (action === 'delete-ext') {
+        if (!window.confirm(`Удалить расширение «${ext.name}» из информационной базы?`)) return;
+      }
+
+      setBusyTask(`Операция «${ext.name}»...`);
+      setBottomOpen(true);
+      setBottomTab('logs');
+      try {
+        const res = await window.ideApi.runExtensionAction(oneCSettings, action, {
+          extensionName: ext.name,
+          filePath,
+          dirPath,
+        });
+        addLog(
+          res.ok ? 'info' : 'error',
+          `${res.message}${res.durationMs ? ` (${res.durationMs} мс)` : ''}${res.log ? `\n${res.log}` : ''}`
+        );
+      } finally {
+        setBusyTask(null);
+      }
+    },
+    [oneCSettings, addLog]
+  );
+
+  const openDocTab = useCallback((payload: SymbolDocPayload) => {
+    const id = `doc:${payload.ownerName ? `${payload.ownerName}.` : ''}${payload.symbolName.toLowerCase()}`;
+    const title = `Справка: ${payload.ownerName ? `${payload.ownerName}.` : ''}${payload.symbolName}`;
+    setTabs((prev) => {
+      const exists = prev.find((t) => t.id === id);
+      if (exists) {
+        return prev.map((t) => (t.id === id ? { ...t, title, docPayload: payload } : t));
+      }
+      return [
+        ...prev,
+        {
+          id,
+          kind: 'doc',
+          title,
+          subtitle: payload.categoryLabel,
+          filePath: payload.sourceFilePath || id,
+          content: '',
+          savedContent: '',
+          docPayload: payload,
+          isLocked: false,
+          editUnlocked: true,
+          hasBom: false,
+        },
+      ];
+    });
+    setActiveTabId(id);
+  }, []);
+
+  const handleOpenSymbolDocTab = useCallback(
+    async (symbolName: string, ownerName?: string) => {
+      const cleanName = symbolName.trim();
+      if (!cleanName) return;
+
+      const sourceTab =
+        activeTab && (activeTab.kind === 'bsl' || activeTab.kind === 'form') ? activeTab : null;
+      const sourceCode = sourceTab?.content ?? '';
+      const sourceFile = sourceTab?.kind === 'form' ? sourceTab.modulePath || sourceTab.filePath : sourceTab?.filePath;
+
+      // 1. Check member of a known type or inferred variable (e.g. `Запрос.УстановитьПараметр`, `ПолеЗаглушка.Видимость`)
+      if (ownerName) {
+        const scope = analyzeLocalScope(sourceCode, cursorPos.line);
+        let ownerType: string | undefined;
+        const lowOwner = ownerName.toLowerCase();
+        if (lowOwner === 'элементы') ownerType = 'ЭлементыФормы';
+        else if (lowOwner === 'этаформа' || lowOwner === 'этотобъект') ownerType = 'УправляемаяФорма';
+        else {
+          for (const tk of Object.keys(TYPE_MEMBERS)) {
+            if (tk.toLowerCase() === lowOwner) ownerType = tk;
+          }
+          if (!ownerType) {
+            const v = scope.variables.find((item) => item.name.toLowerCase() === lowOwner);
+            if (v?.inferredType) {
+              for (const tk of Object.keys(TYPE_MEMBERS)) {
+                if (tk.toLowerCase() === v.inferredType.toLowerCase()) ownerType = tk;
+              }
+            }
+          }
+        }
+        if (ownerType) {
+          const member = (TYPE_MEMBERS[ownerType] ?? []).find(
+            (m) => m.name.toLowerCase() === cleanName.toLowerCase()
+          );
+          if (member) {
+            openDocTab({
+              symbolName: member.name,
+              ownerName: ownerType,
+              sourceKind: 'member',
+              categoryLabel: `Член типа «${ownerType}»`,
+              kindLabel: member.kind === 'method' ? 'Метод' : member.kind === 'enum' ? 'Значение перечисления' : 'Свойство',
+              syntax: member.signature || `${ownerType}.${member.name}`,
+              summary: member.description,
+              params: (member.params ?? []).map((p) => ({
+                name: p.name,
+                type: p.type,
+                required: p.required,
+                description: p.description,
+              })),
+              returns: member.returns,
+              availability: 'Платформа 1С:Предприятие',
+            });
+            return;
+          }
+        }
+      }
+
+      // 2. Check local procedure / function in current module
+      if (sourceCode) {
+        const localMethods = parseLocalMethods(sourceCode);
+        const lm = localMethods.find((m) => m.name.toLowerCase() === cleanName.toLowerCase());
+        if (lm) {
+          const autoSummaryParts: string[] = [];
+          if (lm.summary) autoSummaryParts.push(lm.summary);
+          const ctxInfo = lm.directives.length > 0 ? lm.directives.join(', ') : 'Контекст модуля';
+          if (!lm.summary) {
+            autoSummaryParts.push(
+              `${lm.kind === 'function' ? 'Функция' : 'Процедура'} определена в текущем модуле (${sourceTab?.title || 'модуль'}), строка ${lm.startLine}.`
+            );
+          }
+          openDocTab({
+            symbolName: lm.name,
+            sourceKind: 'local',
+            categoryLabel: sourceTab?.title || 'Текущий модуль',
+            kindLabel: `${lm.kind === 'function' ? 'Функция' : 'Процедура'}${lm.isExport ? ' (Экспорт)' : ''}`,
+            syntax: buildLocalMethodSignature(lm),
+            directives: lm.directives,
+            summary: autoSummaryParts.join('\n\n'),
+            params: lm.params.map((p) => ({
+              name: p.name,
+              type: p.typeHint || 'Произвольный',
+              byVal: p.byVal,
+              required: p.defaultValue === undefined,
+              defaultValue: p.defaultValue,
+              description: p.description,
+            })),
+            returns: lm.returnsHint,
+            availability: ctxInfo,
+            calledMethods: lm.calledMethods,
+            sourceCode: lm.bodyCode,
+            sourceFilePath: sourceFile,
+            sourceTabId: sourceTab?.id,
+            sourceLine: lm.startLine,
+          });
+          return;
+        }
+      }
+
+      // 3. Check built-in platform syntax reference
+      const builtin = findExactSyntaxEntryByWord(cleanName);
+      if (builtin) {
+        openDocTab({
+          symbolName: builtin.title,
+          sourceKind: 'builtin',
+          categoryLabel: builtin.category,
+          kindLabel:
+            builtin.kind === 'function'
+              ? 'Встроенная функция'
+              : builtin.kind === 'procedure'
+                ? 'Встроенная процедура'
+                : builtin.kind === 'type'
+                  ? 'Тип / Объект 1С'
+                  : builtin.kind === 'directive'
+                    ? 'Директива компиляции'
+                    : 'Язык запросов',
+          syntax: builtin.syntax,
+          summary: builtin.summary,
+          params: (builtin.params ?? []).map((p) => ({
+            name: p.name,
+            type: p.type,
+            required: p.required,
+            description: p.description,
+          })),
+          returns: builtin.returns,
+          availability: builtin.availability,
+          example: builtin.example,
+        });
+        return;
+      }
+
+      // 4. Search across project BSL modules for procedure/function definition
+      if (project?.rootPath) {
+        try {
+          const matches = await window.ideApi.searchCode(project.rootPath, cleanName);
+          const defRe = new RegExp(
+            `(?:Процедура|Procedure|Функция|Function)\\s+${cleanName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\(`,
+            'i'
+          );
+          const bestMatch =
+            matches.find((m) => defRe.test(m.preview) && (!ownerName || m.relativePath.toLowerCase().includes(ownerName.toLowerCase()))) ??
+            matches.find((m) => defRe.test(m.preview));
+
+          if (bestMatch) {
+            const fileData = await window.ideApi.readFile(bestMatch.filePath);
+            const methods = parseLocalMethods(fileData.content);
+            const found = methods.find((m) => m.name.toLowerCase() === cleanName.toLowerCase());
+            if (found) {
+              openDocTab({
+                symbolName: found.name,
+                ownerName,
+                sourceKind: 'project',
+                categoryLabel: bestMatch.relativePath,
+                kindLabel: `${found.kind === 'function' ? 'Функция проекта' : 'Процедура проекта'}${found.isExport ? ' (Экспорт)' : ''}`,
+                syntax: buildLocalMethodSignature(found),
+                directives: found.directives,
+                summary:
+                  found.summary ||
+                  `${found.kind === 'function' ? 'Функция' : 'Процедура'} определена в модуле ${bestMatch.relativePath} (строка ${found.startLine}).`,
+                params: found.params.map((p) => ({
+                  name: p.name,
+                  type: p.typeHint || 'Произвольный',
+                  byVal: p.byVal,
+                  required: p.defaultValue === undefined,
+                  defaultValue: p.defaultValue,
+                  description: p.description,
+                })),
+                returns: found.returnsHint,
+                availability: found.directives.length > 0 ? found.directives.join(', ') : 'Модуль конфигурации/расширения',
+                calledMethods: found.calledMethods,
+                sourceCode: found.bodyCode,
+                sourceFilePath: bestMatch.filePath,
+                sourceLine: found.startLine,
+              });
+              return;
+            }
+          }
+        } catch {
+          // ignore search failure
+        }
+      }
+
+      // 5. Fallback card
+      openDocTab({
+        symbolName: cleanName,
+        ownerName,
+        sourceKind: 'not-found',
+        categoryLabel: 'Справка по символу',
+        kindLabel: 'Символ BSL',
+        syntax: ownerName ? `${ownerName}.${cleanName}(...)` : `${cleanName}(...)`,
+        summary: `Определение «${cleanName}» не найдено в текущем модуле, встроенном справочнике и открытых исходниках проекта.`,
+        params: [],
+        availability: 'Не определено',
+      });
+    },
+    [activeTab, cursorPos.line, project, openDocTab]
+  );
+
+  const refreshGitStatus = useCallback(async () => {
+    const root = projectRef.current?.rootPath;
+    if (!root) return;
+    setGitLoading(true);
+    try {
+      const st = await window.ideApi.gitGetStatus(root);
+      setGitStatus(st);
+    } catch {
+      // ignore
+    } finally {
+      setGitLoading(false);
+    }
+  }, []);
+
+  const handleGitInit = useCallback(async () => {
+    const root = projectRef.current?.rootPath;
+    if (!root) return;
+    const res = await window.ideApi.gitInit(root);
+    addLog(res.ok ? 'info' : 'error', res.message);
+    await refreshGitStatus();
+  }, [addLog, refreshGitStatus]);
+
+  const handleGitStage = useCallback(
+    async (relPath: string) => {
+      const root = projectRef.current?.rootPath;
+      if (!root) return;
+      setGitNotice(null);
+      const res = await window.ideApi.gitStageFile(root, relPath);
+      if (!res.ok) {
+        const msg = res.message || `Не удалось проиндексировать ${relPath}`;
+        setGitNotice({ ok: false, text: msg });
+        addLog('error', msg);
+      }
+      await refreshGitStatus();
+    },
+    [addLog, refreshGitStatus]
+  );
+
+  const handleGitUnstage = useCallback(
+    async (relPath: string) => {
+      const root = projectRef.current?.rootPath;
+      if (!root) return;
+      setGitNotice(null);
+      const res = await window.ideApi.gitUnstageFile(root, relPath);
+      if (!res.ok) {
+        const msg = res.message || `Не удалось убрать из индекса ${relPath}`;
+        setGitNotice({ ok: false, text: msg });
+        addLog('error', msg);
+      }
+      await refreshGitStatus();
+    },
+    [addLog, refreshGitStatus]
+  );
+
+  const handleGitDiscard = useCallback(
+    async (file: GitChangedFile) => {
+      const root = projectRef.current?.rootPath;
+      if (!root) return;
+      if (!window.confirm(`Откатить изменения в файле «${file.relPath}»?`)) return;
+      setGitNotice(null);
+      const res = await window.ideApi.gitDiscardFile(root, file.relPath, file.status === 'U');
+      if (res.ok) {
+        setGitNotice({ ok: true, text: `Откачено: ${file.relPath}` });
+        addLog('info', `Откачены изменения: ${file.relPath}`);
+      } else {
+        const msg = res.message || `Ошибка отката ${file.relPath}`;
+        setGitNotice({ ok: false, text: msg });
+        addLog('error', msg);
+      }
+      await refreshGitStatus();
+    },
+    [addLog, refreshGitStatus]
+  );
+
+  const handleGitCommit = useCallback(
+    async (message: string): Promise<boolean> => {
+      const root = projectRef.current?.rootPath;
+      if (!root) return false;
+      setGitNotice(null);
+      const res = await window.ideApi.gitCommit(root, message);
+      setGitNotice({ ok: res.ok, text: res.ok ? `Коммит создан: ${message}` : res.message });
+      addLog(res.ok ? 'info' : 'error', res.message);
+      await refreshGitStatus();
+      return res.ok;
+    },
+    [addLog, refreshGitStatus]
+  );
+
+  const handleOpenWorkingDiff = useCallback(async (file: GitChangedFile) => {
+    const root = projectRef.current?.rootPath;
+    if (!root) return;
+    const diff = await window.ideApi.gitGetWorkingDiff(root, file.relPath);
+    const id = `diff:work:${file.relPath}`;
+    const shortName = file.relPath.split('/').pop() || file.relPath;
+    setTabs((prev) => {
+      const exists = prev.find((t) => t.id === id);
+      if (exists) return prev.map((t) => (t.id === id ? { ...t, diffPayload: diff } : t));
+      return [
+        ...prev,
+        {
+          id,
+          kind: 'diff',
+          title: `Diff: ${shortName}`,
+          subtitle: file.relPath,
+          filePath: file.absPath,
+          content: '',
+          savedContent: '',
+          diffPayload: diff,
+          isLocked: false,
+          editUnlocked: true,
+          hasBom: false,
+        },
+      ];
+    });
+    setActiveTabId(id);
+  }, []);
+
+  const handleOpenCommitFileDiff = useCallback(async (hash: string, relPath: string) => {
+    const root = projectRef.current?.rootPath;
+    if (!root) return;
+    const diff = await window.ideApi.gitGetCommitFileDiff(root, hash, relPath);
+    const id = `diff:${hash.slice(0, 7)}:${relPath}`;
+    const shortName = relPath.split('/').pop() || relPath;
+    setTabs((prev) => {
+      const exists = prev.find((t) => t.id === id);
+      if (exists) return prev.map((t) => (t.id === id ? { ...t, diffPayload: diff } : t));
+      return [
+        ...prev,
+        {
+          id,
+          kind: 'diff',
+          title: `${hash.slice(0, 7)}: ${shortName}`,
+          subtitle: relPath,
+          filePath: relPath,
+          content: '',
+          savedContent: '',
+          diffPayload: diff,
+          isLocked: false,
+          editUnlocked: true,
+          hasBom: false,
+        },
+      ];
+    });
+    setActiveTabId(id);
+  }, []);
+
+  const startResizeLeft = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = leftWidth;
+    document.body.style.cursor = 'col-resize';
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.min(700, Math.max(200, startW + (ev.clientX - startX)));
+      setLeftWidth(next);
+    };
+    const onUp = (ev: MouseEvent) => {
+      document.body.style.cursor = '';
+      const finalW = Math.min(700, Math.max(200, startW + (ev.clientX - startX)));
+      try {
+        localStorage.setItem('nexo_bsl_left_w', String(finalW));
+      } catch {
+        // ignore
+      }
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  }, [leftWidth]);
+
+  const startResizeRight = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = rightWidth;
+    document.body.style.cursor = 'col-resize';
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.min(640, Math.max(220, startW - (ev.clientX - startX)));
+      setRightWidth(next);
+    };
+    const onUp = (ev: MouseEvent) => {
+      document.body.style.cursor = '';
+      const finalW = Math.min(640, Math.max(220, startW - (ev.clientX - startX)));
+      try {
+        localStorage.setItem('nexo_bsl_right_w', String(finalW));
+      } catch {
+        // ignore
+      }
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  }, [rightWidth]);
+
+  const startResizeBottom = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = bottomHeight;
+    document.body.style.cursor = 'row-resize';
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.min(480, Math.max(110, startH - (ev.clientY - startY)));
+      setBottomHeight(next);
+    };
+    const onUp = () => {
+      document.body.style.cursor = '';
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  }, [bottomHeight]);
+
+  return (
+    <div className={`ide-shell ${themeMode === 'light' ? 'theme-light' : 'theme-dark'}`}>
+      <div className="top-menubar">
+        <div className="app-logo" title="Nexo BSL">NX</div>
+        <div className="menu-items">
+          <button onClick={handlePickProject}>Файл</button>
+          <button onClick={() => activeTab && handleSaveTab(activeTab)}>Сохранить</button>
+          <button onClick={() => setQuickSearchOpen(true)}>Конфигурация</button>
+          <button onClick={() => handleLaunchOneC('debug')}>Отладка</button>
+          <button onClick={() => setSettingsOpen(true)}>Настройки 1С</button>
+          <button onClick={() => setBottomOpen((o) => !o)}>Окна</button>
+        </div>
+        <div className="top-title-center">
+          {project?.sourceSets[0]?.configSynonym ? `${project.sourceSets[0].configSynonym} — Nexo BSL` : 'Nexo BSL'}
+        </div>
+      </div>
+
+      <div className="top-toolbar">
+        <div className="toolbar-left">
+          <button className="tb-btn" onClick={handlePickProject} title="Открыть папку проекта">
+            <FolderOpen size={14} /> Открыть
+          </button>
+          <button
+            className="tb-btn"
+            disabled={!activeTab || !isTabDirty(activeTab)}
+            onClick={() => activeTab && handleSaveTab(activeTab)}
+            title="Сохранить (Ctrl+S)"
+          >
+            <Save size={14} />
+          </button>
+          <button
+            className="tb-btn"
+            disabled={!project || indexing}
+            onClick={() => project && loadProjectPath(project.rootPath)}
+            title="Обновить дерево"
+          >
+            <RefreshCw size={14} className={indexing ? 'spin' : ''} />
+          </button>
+
+          <div className="tb-sep" />
+
+          <button
+            className="tb-btn tb-run"
+            disabled={Boolean(busyTask)}
+            onClick={() => handleLaunchOneC('enterprise')}
+            title="Запустить 1С:Предприятие"
+          >
+            <Play size={13} /> Запустить
+          </button>
+          <button
+            className="tb-btn"
+            disabled={Boolean(busyTask)}
+            onClick={() => handleLaunchOneC('debug')}
+            title="Запустить 1С:Предприятие в режиме отладки (/Debug)"
+          >
+            <Bug size={13} className="accent-yellow" /> Отладка
+          </button>
+          <button
+            className="tb-btn"
+            onClick={openExtensionsTab}
+            title="Список всех расширений конфигурации"
+          >
+            <Puzzle size={13} className="accent-yellow" /> Расширения ({extensionsList.length})
+          </button>
+          <button
+            className="tb-btn"
+            disabled={Boolean(busyTask)}
+            onClick={handleExportCfe}
+            title="Загрузить расширение в базу и выгрузить .cfe"
+          >
+            <Package size={13} className="accent-blue" /> Выгрузить .cfe
+          </button>
+          <button
+            className="tb-btn"
+            disabled={Boolean(busyTask)}
+            onClick={handleSyntaxCheck}
+            title="Проверить синтаксис BSL модулей"
+          >
+            <CheckCircle2 size={13} className="accent-green" /> Синтаксис
+          </button>
+          <button
+            className={`tb-btn ${rightTab === 'syntax' ? 'active' : ''}`}
+            onClick={() => setRightTab('syntax')}
+            title="Открыть Синтаксис-помощник BSL (F1 в редакторе)"
+          >
+            <BookOpen size={13} className="accent-blue" /> Помощник
+          </button>
+        </div>
+
+        <button className="global-search-trigger" onClick={() => setQuickSearchOpen(true)}>
+          <Search size={13} />
+          <span>Найти объект по имени или синониму</span>
+          <kbd>Ctrl+P</kbd>
+        </button>
+
+        <div className="toolbar-right">
+          {busyTask && <span className="busy-pill">{busyTask}</span>}
+          <button
+            className="tb-btn"
+            onClick={() => setSettingsOpen(true)}
+            title="Настройки платформы 1С, базы и выгрузки .cfe"
+          >
+            <Settings size={14} />
+          </button>
+          <button
+            className="tb-btn"
+            onClick={() => setThemeMode((t) => (t === 'dark' ? 'light' : 'dark'))}
+            title="Переключить тему"
+          >
+            {themeMode === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+          </button>
+        </div>
+      </div>
+
+      <div className="ide-main">
+        <div className="activity-bar">
+          <button
+            className={`act-btn ${leftActivity === 'tree' ? 'active' : ''}`}
+            onClick={() => setLeftActivity('tree')}
+            title="Дерево конфигурации"
+          >
+            <LayoutTemplate size={18} />
+          </button>
+          <button
+            className={`act-btn ${leftActivity === 'codeSearch' ? 'active' : ''}`}
+            onClick={() => setLeftActivity('codeSearch')}
+            title="Поиск по коду BSL"
+          >
+            <Search size={18} />
+          </button>
+          <button
+            className={`act-btn ${leftActivity === 'git' ? 'active' : ''}`}
+            onClick={() => {
+              setLeftActivity('git');
+              refreshGitStatus();
+            }}
+            title="Git — изменения и история версий"
+          >
+            <GitBranch size={18} />
+            {(gitStatus?.changes.length ?? 0) > 0 && (
+              <span className="act-badge">{gitStatus!.changes.length}</span>
+            )}
+          </button>
+          <button
+            className={`act-btn ${activeTab?.kind === 'extensions' ? 'active' : ''}`}
+            onClick={openExtensionsTab}
+            title="Расширения конфигурации"
+          >
+            <Puzzle size={18} />
+          </button>
+        </div>
+
+        <div className="left-sidebar" style={{ width: leftWidth }}>
+          {leftActivity === 'tree' ? (
+            <ConfigurationTree
+              project={project}
+              categoriesBySet={categoriesBySet}
+              detailsCache={detailsCache}
+              loadingObjectIds={loadingObjectIds}
+              onExpandObject={handleExpandObject}
+              onSelectMetadataAttr={(attr) => {
+                setSelectedMetaAttr(attr);
+                setSavedMetaAttrJson(JSON.stringify(attr));
+                setRightTab('properties');
+              }}
+              onOpenBslFile={(fp, t, sub, locked) => openBslFile(fp, t, sub, locked)}
+              onOpenForm={(fxml, mod, t, sub, locked) => openFormTab(fxml, mod, t, sub, locked)}
+              onOpenTextFile={openTextFile}
+            />
+          ) : leftActivity === 'git' ? (
+            <GitPanel
+              rootPath={project?.rootPath ?? null}
+              status={gitStatus}
+              loading={gitLoading}
+              notice={gitNotice}
+              onRefresh={refreshGitStatus}
+              onInitRepo={handleGitInit}
+              onStageFile={handleGitStage}
+              onUnstageFile={handleGitUnstage}
+              onDiscardFile={handleGitDiscard}
+              onCommit={handleGitCommit}
+              onOpenWorkingDiff={handleOpenWorkingDiff}
+              onOpenCommitFileDiff={handleOpenCommitFileDiff}
+            />
+          ) : (
+            <div className="sidebar-column">
+              <div className="sidebar-header">
+                <span>ПОИСК ПО КОДУ</span>
+              </div>
+              <form className="code-search-form" onSubmit={handleCodeSearch}>
+                <input
+                  type="text"
+                  value={codeQuery}
+                  onChange={(e) => setCodeQuery(e.target.value)}
+                  placeholder="Строка в BSL модулях..."
+                />
+                <button type="submit" className="btn-primary-sm" disabled={searchingCode}>
+                  {searchingCode ? '...' : 'Найти'}
+                </button>
+              </form>
+              <div className="tree-scroll">
+                {codeResults.map((m, idx) => (
+                  <div
+                    key={`${m.filePath}_${m.line}_${idx}`}
+                    className="code-match-item"
+                    onClick={() =>
+                      openBslFile(
+                        m.filePath,
+                        m.relativePath.split(/[\\/]/).slice(-3).join('/'),
+                        m.relativePath,
+                        false,
+                        m.line
+                      )
+                    }
+                  >
+                    <div className="code-match-file">
+                      {m.relativePath} <span className="struct-line">:{m.line}</span>
+                    </div>
+                    <div className="code-match-preview">{m.preview}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+        <div
+          className="panel-resizer-v"
+          onMouseDown={startResizeLeft}
+          title="Потяните, чтобы изменить ширину панели"
+        />
+
+        <div className="center-area">
+          <div className="editor-tabs-bar">
+            {tabs.map((tab) => {
+              const dirty = isTabDirty(tab);
+              const isAct = tab.id === activeTabId;
+  return (
+                <div
+                  key={tab.id}
+                  className={`editor-tab ${isAct ? 'active' : ''}`}
+                  onClick={() => {
+                    setActiveTabId(tab.id);
+                    if (tab.kind === 'form' && (formSubViews[tab.id] ?? 'design') === 'design') {
+                      setRightTab('properties');
+                    } else if (tab.kind === 'bsl') {
+                      setRightTab('structure');
+                    }
+                  }}
+                  title={tab.filePath}
+                >
+                  {tab.kind === 'form' ? (
+                    <LayoutTemplate size={13} className="accent-blue" />
+                  ) : tab.kind === 'extensions' ? (
+                    <Puzzle size={13} className="accent-yellow" />
+                  ) : (
+                    <Code2 size={13} className="accent-purple" />
+                  )}
+                  <span className="tab-title">
+                    {tab.title}
+                    {dirty && <span className="dirty-dot">●</span>}
+                  </span>
+                  <button className="tab-close" onClick={(e) => closeTab(tab.id, e)}>
+                    <X size={12} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          {activeTab && activeTab.isLocked && !activeTab.editUnlocked && (
+            <div className="support-banner">
+              <div className="support-banner-text">
+                <Lock size={14} />
+                <span>
+                  Модуль на поддержке «{project?.sourceSets[0]?.vendor || 'Фирма "1С"'}»: только чтение.
+                </span>
+              </div>
+              <button
+                className="btn-unlock"
+                onClick={() =>
+                  setTabs((prev) =>
+                    prev.map((t) => (t.id === activeTab.id ? { ...t, editUnlocked: true } : t))
+                  )
+                }
+              >
+                <Unlock size={12} /> Разрешить изменение...
+              </button>
+            </div>
+          )}
+
+          <div className="editor-stage">
+            {!activeTab ? (
+              <div className="welcome-screen">
+                <div className="welcome-card">
+                  <h2>Nexo BSL</h2>
+                  <p className="muted">
+                    Лёгкая независимая IDE для работы с BSL-модулями, XML-конфигурациями и расширениями
+                  </p>
+                  <div className="welcome-shortcuts">
+                    <div><kbd>Ctrl+P</kbd> Быстрый поиск объекта по имени или синониму</div>
+                    <div><kbd>Ctrl+S</kbd> Сохранить модуль BSL (UTF-8 BOM) или Form.xml</div>
+                    <div>Кнопки сверху: <b>Запустить</b>, <b>Отладка</b>, <b>Выгрузить .cfe</b>, <b>Синтаксис</b></div>
+                  </div>
+                  <div className="welcome-btns">
+                    <button className="btn-primary-sm" onClick={() => setQuickSearchOpen(true)}>
+                      <Search size={14} /> Найти объект
+                    </button>
+                    <button className="btn-secondary-sm" onClick={() => setSettingsOpen(true)}>
+                      <Settings size={14} /> Настройки 1С
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : activeTab.kind === 'extensions' ? (
+              <ExtensionsPanel
+                projectRoot={project?.rootPath ?? null}
+                settings={oneCSettings}
+                extensions={extensionsList}
+                onRefreshLocal={handleRefreshLocalExtensions}
+                onLoadFromInfobase={handleLoadExtensionsFromDb}
+                onOpenExtensionInTree={handleOpenExtensionInTree}
+                onSetActiveExtension={(ext) => {
+                  const next = {
+                    ...oneCSettings,
+                    extensionName: ext.name,
+                    extensionSourcePath: ext.xmlPath || oneCSettings.extensionSourcePath,
+                  };
+                  saveSettings(next);
+                  addLog('info', `Активное расширение для .cfe и запуска: «${ext.name}»`);
+                }}
+                onAddExtensionFolder={handleAddExtensionFolder}
+                onCheckModules={handleCheckExtensionModules}
+                onRunExtensionAction={handleRunExtensionAction}
+              />
+            ) : activeTab.kind === 'doc' && activeTab.docPayload ? (
+              <SymbolDocTab
+                doc={activeTab.docPayload}
+                onJumpToSource={(fp, line, sourceTabId) => {
+                  if (sourceTabId && tabs.some((t) => t.id === sourceTabId)) {
+                    setActiveTabId(sourceTabId);
+                    setTabs((prev) =>
+                      prev.map((t) =>
+                        t.id === sourceTabId
+                          ? { ...t, scrollToLine: line + Math.random() * 0.0001 }
+                          : t
+                      )
+                    );
+                    const existing = tabs.find((t) => t.id === sourceTabId);
+                    if (existing?.kind === 'form') {
+                      setFormSubViews((p) => ({ ...p, [sourceTabId]: 'module' }));
+                    }
+                  } else {
+                    openBslFile(fp, fp.split(/[\\/]/).slice(-3).join('/'), fp, false, line);
+                  }
+                }}
+                onOpenRelatedSymbol={(sym) => handleOpenSymbolDocTab(sym)}
+              />
+            ) : activeTab.kind === 'diff' && activeTab.diffPayload ? (
+              <DiffViewerPane diff={activeTab.diffPayload} themeMode={themeMode} />
+            ) : activeTab.kind === 'form' && activeTab.formModel ? (
+              <FormEditor
+                formTitle={activeTab.title}
+                model={activeTab.formModel}
+                moduleContent={activeTab.content}
+                readOnly={activeTab.isLocked && !activeTab.editUnlocked}
+                themeMode={themeMode}
+                problems={bslAnalysis.problems}
+                scrollToLine={activeTab.scrollToLine}
+                insertRequest={insertRequest}
+                selection={formSelections[activeTab.id] ?? { kind: 'form' }}
+                subView={formSubViews[activeTab.id] ?? 'design'}
+                onSelect={(sel) => {
+                  setFormSelections((p) => ({ ...p, [activeTab.id]: sel }));
+                  setRightTab('properties');
+                }}
+                onSubViewChange={(v) => {
+                  setFormSubViews((p) => ({ ...p, [activeTab.id]: v }));
+                  setRightTab(v === 'module' ? 'structure' : 'properties');
+                }}
+                onUpdateModel={(nextModel) =>
+                  setTabs((prev) =>
+                    prev.map((t) => (t.id === activeTab.id ? { ...t, formModel: nextModel } : t))
+                  )
+                }
+                onUpdateModuleContent={(nextCode) =>
+                  setTabs((prev) =>
+                    prev.map((t) => (t.id === activeTab.id ? { ...t, content: nextCode } : t))
+                  )
+                }
+                onCursorChange={(line, column) => setCursorPos({ line, column })}
+                onSaveAll={() => handleSaveTab(activeTab)}
+                onOpenSyntaxHelp={(word) => {
+                  setSyntaxLookup({ word, seq: Date.now() });
+                  setRightTab('syntax');
+                }}
+                onCtrlClickSymbol={(sym, owner) => {
+                  handleOpenSymbolDocTab(sym, owner);
+                }}
+              />
+            ) : (
+              <BslEditorPane
+                value={activeTab.content}
+                language={activeTab.kind === 'bsl' ? 'bsl' : textLanguage(activeTab.filePath)}
+                themeMode={themeMode}
+                readOnly={activeTab.isLocked && !activeTab.editUnlocked}
+                scrollToLine={activeTab.scrollToLine}
+                problems={activeTab.kind === 'bsl' ? bslAnalysis.problems : []}
+                insertRequest={activeTab.kind === 'bsl' ? insertRequest : null}
+                onChange={(val) =>
+                  setTabs((prev) =>
+                    prev.map((t) => (t.id === activeTab.id ? { ...t, content: val } : t))
+                  )
+                }
+                onCursorChange={(line, column) => setCursorPos({ line, column })}
+                onSave={() => handleSaveTab(activeTab)}
+                onOpenSyntaxHelp={(word) => {
+                  setSyntaxLookup({ word, seq: Date.now() });
+                  setRightTab('syntax');
+                }}
+                onCtrlClickSymbol={(sym, owner) => {
+                  handleOpenSymbolDocTab(sym, owner);
+                }}
+              />
+            )}
+          </div>
+
+          {bottomOpen && (
+            <>
+              <div
+                className="panel-resizer-h"
+                onMouseDown={startResizeBottom}
+                title="Потяните, чтобы изменить высоту нижней панели"
+              />
+              <div className="bottom-panel" style={{ height: bottomHeight }}>
+              <div className="bottom-panel-tabs">
+                <button
+                  className={bottomTab === 'problems' ? 'active' : ''}
+                  onClick={() => setBottomTab('problems')}
+                >
+                  Проблемы <span className="pill-count">{totalProblemsCount}</span>
+                </button>
+                <button
+                  className={bottomTab === 'logs' ? 'active' : ''}
+                  onClick={() => setBottomTab('logs')}
+                >
+                  Служебные сообщения <span className="pill-count">{logs.length}</span>
+                </button>
+                <button
+                  className={bottomTab === 'search' ? 'active' : ''}
+                  onClick={() => setBottomTab('search')}
+                >
+                  Результаты поиска <span className="pill-count">{codeResults.length}</span>
+                </button>
+                <button className="bottom-close" onClick={() => setBottomOpen(false)}>
+                  <X size={13} />
+                </button>
+              </div>
+              <div className="bottom-panel-body">
+                {bottomTab === 'problems' && (
+                  <div className="bottom-list">
+                    {bslAnalysis.problems.map((p, i) => (
+                      <div
+                        key={`active_${i}`}
+                        className="bottom-row clickable"
+                        onClick={() =>
+                          activeTab &&
+                          setTabs((prev) =>
+                            prev.map((t) =>
+                              t.id === activeTab.id
+                                ? { ...t, scrollToLine: p.line + Math.random() * 0.0001 }
+                                : t
+                            )
+                          )
+                        }
+                      >
+                        <AlertTriangle
+                          size={13}
+                          className={p.severity === 'error' ? 'accent-red' : 'accent-yellow'}
+                        />
+                        <span>{p.message}</span>
+                        <span className="muted-inline">Текущий модуль • Стр. {p.line}</span>
+                      </div>
+                    ))}
+                    {folderDiagnostics.map((d, i) => (
+                      <div
+                        key={`lint_${i}`}
+                        className="bottom-row clickable"
+                        onClick={() =>
+                          openBslFile(
+                            d.filePath,
+                            d.relativePath.split(/[\\/]/).slice(-3).join('/'),
+                            d.relativePath,
+                            false,
+                            d.line
+                          )
+                        }
+                      >
+                        <AlertTriangle
+                          size={13}
+                          className={d.severity === 'error' ? 'accent-red' : 'accent-yellow'}
+                        />
+                        <span>{d.message}</span>
+                        <span className="muted-inline">
+                          {d.relativePath}:{d.line}
+                        </span>
+                      </div>
+                    ))}
+                    {totalProblemsCount === 0 && (
+                      <div className="muted-inline">Ошибок BSL не обнаружено.</div>
+                    )}
+                  </div>
+                )}
+
+                {bottomTab === 'logs' && (
+                  <div className="bottom-list">
+                    {logs.map((l) => (
+                      <div key={l.id} className="bottom-row">
+                        <Terminal size={12} className="muted-icon" />
+                        <span className="muted-inline">[{l.time}]</span>
+                        <span className={l.level === 'error' ? 'accent-red' : ''} style={{ whiteSpace: 'pre-wrap' }}>
+                          {l.message}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {bottomTab === 'search' && (
+                  <div className="bottom-list">
+                    {codeResults.map((m, i) => (
+                      <div
+                        key={i}
+                        className="bottom-row clickable"
+                        onClick={() =>
+                          openBslFile(
+                            m.filePath,
+                            m.relativePath.split(/[\\/]/).slice(-3).join('/'),
+                            m.relativePath,
+                            false,
+                            m.line
+                          )
+                        }
+                      >
+                        <Code2 size={12} className="accent-blue" />
+                        <span>{m.relativePath}:{m.line}</span>
+                        <span className="muted-inline">{m.preview}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+            </>
+          )}
+        </div>
+
+        <div
+          className="panel-resizer-v"
+          onMouseDown={startResizeRight}
+          title="Потяните, чтобы изменить ширину правой панели"
+        />
+        <div className="right-sidebar" style={{ width: rightWidth }}>
+          <div className="right-switcher">
+            <button
+              className={rightTab === 'properties' ? 'active' : ''}
+              onClick={() => setRightTab('properties')}
+            >
+              Свойства
+            </button>
+            <button
+              className={rightTab === 'structure' ? 'active' : ''}
+              onClick={() => setRightTab('structure')}
+            >
+              Структура
+            </button>
+            <button
+              className={rightTab === 'syntax' ? 'active' : ''}
+              onClick={() => setRightTab('syntax')}
+              title="Синтаксис-помощник BSL (F1)"
+            >
+              Синтаксис
+            </button>
+          </div>
+          <div className="right-sidebar-content">
+            {rightTab === 'properties' ? (
+              <PropertyPalette
+                target={propertyTarget}
+                onChangeMetadataAttr={setSelectedMetaAttr}
+                onSaveMetadataAttr={handleSaveMetaAttr}
+              />
+            ) : rightTab === 'syntax' ? (
+              <SyntaxHelperPanel
+                lookupWord={syntaxLookup}
+                canInsert={Boolean(
+                  activeTab &&
+                    (!activeTab.isLocked || activeTab.editUnlocked) &&
+                    (activeTab.kind === 'bsl' ||
+                      (activeTab.kind === 'form' && (formSubViews[activeTab.id] ?? 'design') === 'module'))
+                )}
+                onInsertSnippet={(snippet) => setInsertRequest({ text: snippet, seq: Date.now() })}
+              />
+            ) : (
+              <StructurePanel
+                nodes={bslAnalysis.nodes}
+                onNavigateLine={(line) => {
+                  if (!activeTab) return;
+                  setTabs((prev) =>
+                    prev.map((t) =>
+                      t.id === activeTab.id
+                        ? { ...t, scrollToLine: line + Math.random() * 0.0001 }
+                        : t
+                    )
+                  );
+                }}
+              />
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="status-bar">
+        <div className="status-left">
+          <span>{project?.sourceSets[0]?.configSynonym || 'Нет проекта'}</span>
+          {project?.gitBranch && (
+            <span className="status-item">
+              <GitBranch size={12} /> {project.gitBranch}
+            </span>
+          )}
+          <span className="status-item">Объектов: {allObjects.length}</span>
+          {oneCSettings.autoBuildCfeOnSave && oneCSettings.cfeOutputPath && (
+            <span className="status-item accent-green">Авто-.cfe: ВКЛ</span>
+          )}
+        </div>
+        <div className="status-right">
+          {activeTab && (
+            <>
+              <span>
+                Стр {cursorPos.line}, Кол {cursorPos.column}
+              </span>
+              <span>{activeTab.hasBom ? 'UTF-8 BOM' : 'UTF-8'}</span>
+            </>
+          )}
+          <button className="status-btn" onClick={() => setBottomOpen((o) => !o)}>
+            Консоль ({logs.length})
+          </button>
+        </div>
+      </div>
+
+      <QuickSearchModal
+        open={quickSearchOpen}
+        objects={allObjects}
+        onClose={() => setQuickSearchOpen(false)}
+        onSelectObject={handleExpandObject}
+        onOpenBsl={(fp, t, s, l) => openBslFile(fp, t, s, l)}
+        onOpenForm={(fxml, mod, t, s, l) => openFormTab(fxml, mod, t, s, l)}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        settings={oneCSettings}
+        onClose={() => setSettingsOpen(false)}
+        onSave={saveSettings}
+      />
+    </div>
+  );
+};

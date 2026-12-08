@@ -1,0 +1,442 @@
+import fs from 'fs';
+import fsp from 'fs/promises';
+import os from 'os';
+import path from 'path';
+import { execFile, spawn } from 'child_process';
+import { ExtensionListEntry, OneCSettings, RunnerResult } from './types';
+
+function buildConnectionArgs(settings: OneCSettings): string[] {
+  const args: string[] = [];
+  if (settings.connectionType === 'file') {
+    if (!settings.infobasePath.trim()) {
+      throw new Error('Не указан путь к файловой информационной базе.');
+    }
+    args.push('/F', settings.infobasePath.trim());
+  } else if (settings.connectionType === 'server') {
+    if (!settings.serverName.trim() || !settings.refName.trim()) {
+      throw new Error('Не указаны сервер и имя информационной базы.');
+    }
+    args.push('/S', `${settings.serverName.trim()}\\${settings.refName.trim()}`);
+  } else {
+    if (!settings.customConnString.trim()) {
+      throw new Error('Не указана строка подключения к информационной базе.');
+    }
+    args.push('/IBConnectionString', settings.customConnString.trim());
+  }
+
+  if (settings.userName.trim()) {
+    args.push('/N', settings.userName.trim());
+  }
+  if (settings.password) {
+    args.push('/P', settings.password);
+  }
+  return args;
+}
+
+function validatePlatformExe(settings: OneCSettings): string {
+  const exe = settings.platformExePath.trim();
+  if (!exe) {
+    throw new Error('Не указан путь к 1cv8.exe в настройках 1С.');
+  }
+  if (!fs.existsSync(exe)) {
+    throw new Error(`Файл платформы 1С не найден: ${exe}`);
+  }
+  return exe;
+}
+
+function run1Cv8Batch(exe: string, args: string[], timeoutMs = 180000): Promise<{ code: number; logText: string }> {
+  return new Promise((resolve) => {
+    const logFile = path.join(os.tmpdir(), `1c_ide_log_${Date.now()}_${Math.random().toString(36).slice(2)}.txt`);
+    const fullArgs = [...args, '/DisableStartupDialogs', '/Out', logFile];
+    execFile(exe, fullArgs, { timeout: timeoutMs, windowsHide: true }, async (err) => {
+      let logText = '';
+      try {
+        const buf = await fsp.readFile(logFile);
+        // Handle UTF-8 BOM or UTF-8
+        logText = buf.toString('utf8').replace(/^\uFEFF/, '').trim();
+        await fsp.unlink(logFile).catch(() => {});
+      } catch {
+        // ignore missing log
+      }
+      const code = err && typeof (err as NodeJS.ErrnoException).code === 'number'
+        ? Number((err as NodeJS.ErrnoException).code)
+        : err
+          ? 1
+          : 0;
+      resolve({ code, logText });
+    });
+  });
+}
+
+export async function exportExtensionToCfe(settings: OneCSettings): Promise<RunnerResult> {
+  const t0 = Date.now();
+  try {
+    const exe = validatePlatformExe(settings);
+    const connArgs = buildConnectionArgs(settings);
+    const extName = settings.extensionName.trim();
+    const extSrc = settings.extensionSourcePath.trim();
+    const cfeOut = settings.cfeOutputPath.trim();
+
+    if (!extName) throw new Error('Не указано имя расширения в настройках 1С.');
+    if (!extSrc || !fs.existsSync(extSrc)) {
+      throw new Error(`Не найдена папка исходников расширения: ${extSrc}`);
+    }
+    if (!cfeOut) throw new Error('Не указан путь выходного файла .cfe.');
+
+    await fsp.mkdir(path.dirname(cfeOut), { recursive: true });
+
+    // 1. Load extension XML files into infobase
+    const loadRes = await run1Cv8Batch(exe, [
+      'DESIGNER',
+      ...connArgs,
+      '/LoadConfigFromFiles',
+      extSrc,
+      '-Extension',
+      extName,
+    ]);
+
+    if (loadRes.code !== 0) {
+      return {
+        ok: false,
+        message: `Ошибка загрузки расширения «${extName}» из XML в базу`,
+        log: loadRes.logText,
+        durationMs: Date.now() - t0,
+      };
+    }
+
+    // 2. Dump extension to .cfe file
+    const dumpRes = await run1Cv8Batch(exe, [
+      'DESIGNER',
+      ...connArgs,
+      '/DumpCfg',
+      cfeOut,
+      '-Extension',
+      extName,
+    ]);
+
+    if (dumpRes.code !== 0) {
+      return {
+        ok: false,
+        message: `Ошибка выгрузки расширения «${extName}» в файл ${cfeOut}`,
+        log: dumpRes.logText || loadRes.logText,
+        durationMs: Date.now() - t0,
+      };
+    }
+
+    return {
+      ok: true,
+      message: `Расширение «${extName}» загружено в базу и выгружено в ${cfeOut}`,
+      log: [loadRes.logText, dumpRes.logText].filter(Boolean).join('\n'),
+      durationMs: Date.now() - t0,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : String(err),
+      durationMs: Date.now() - t0,
+    };
+  }
+}
+
+export async function launchOneCEnterprise(
+  settings: OneCSettings,
+  mode: 'enterprise' | 'debug' | 'designer'
+): Promise<RunnerResult> {
+  const t0 = Date.now();
+  try {
+    const exe = validatePlatformExe(settings);
+    const connArgs = buildConnectionArgs(settings);
+
+    let preLog = '';
+    if (
+      (mode === 'enterprise' || mode === 'debug') &&
+      settings.autoLoadToDbBeforeRun &&
+      settings.extensionName.trim() &&
+      settings.extensionSourcePath.trim() &&
+      fs.existsSync(settings.extensionSourcePath.trim())
+    ) {
+      const loadRes = await run1Cv8Batch(exe, [
+        'DESIGNER',
+        ...connArgs,
+        '/LoadConfigFromFiles',
+        settings.extensionSourcePath.trim(),
+        '-Extension',
+        settings.extensionName.trim(),
+      ]);
+      preLog = loadRes.logText;
+      if (loadRes.code !== 0) {
+        return {
+          ok: false,
+          message: `Ошибка загрузки расширения перед запуском 1С`,
+          log: loadRes.logText,
+          durationMs: Date.now() - t0,
+        };
+      }
+    }
+
+    const launchMode = mode === 'designer' ? 'DESIGNER' : 'ENTERPRISE';
+    const launchArgs = [launchMode, ...connArgs];
+    if (mode === 'debug') {
+      launchArgs.push('/Debug');
+    }
+    if (settings.extraArgs.trim()) {
+      const extra = settings.extraArgs.trim().split(/\s+/).filter(Boolean);
+      launchArgs.push(...extra);
+    }
+
+    const child = spawn(exe, launchArgs, {
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+
+    const modeLabel =
+      mode === 'debug'
+        ? '1С:Предприятие (Отладка)'
+        : mode === 'designer'
+          ? 'Конфигуратор 1С'
+          : '1С:Предприятие';
+
+    return {
+      ok: true,
+      message: `Запущено: ${modeLabel}`,
+      log: preLog || undefined,
+      durationMs: Date.now() - t0,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : String(err),
+      durationMs: Date.now() - t0,
+    };
+  }
+}
+
+export async function listInfobaseExtensions(settings: OneCSettings): Promise<{
+  ok: boolean;
+  message: string;
+  extensions: ExtensionListEntry[];
+}> {
+  try {
+    const exe = validatePlatformExe(settings);
+    const ibcmd = path.join(path.dirname(exe), 'ibcmd.exe');
+    if (!fs.existsSync(ibcmd)) {
+      return {
+        ok: false,
+        message: `Не найден ibcmd.exe рядом с ${exe}`,
+        extensions: [],
+      };
+    }
+
+    const args = ['infobase', 'config', 'extension', 'list'];
+    if (settings.connectionType === 'file') {
+      if (!settings.infobasePath.trim()) {
+        return { ok: false, message: 'Не указан путь к файловой базе', extensions: [] };
+      }
+      args.push(`--db-path=${settings.infobasePath.trim()}`);
+    } else if (settings.connectionType === 'server') {
+      args.push(`--db-server=${settings.serverName.trim()}`, `--db-name=${settings.refName.trim()}`);
+    } else {
+      return {
+        ok: false,
+        message: 'Чтение списка расширений через ibcmd поддерживается для файловой или серверной базы.',
+        extensions: [],
+      };
+    }
+
+    if (settings.userName.trim()) args.push(`--user=${settings.userName.trim()}`);
+    if (settings.password) args.push(`--password=${settings.password}`);
+
+    const stdout = await new Promise<string>((resolve, reject) => {
+      execFile(ibcmd, args, { timeout: 30000, windowsHide: true }, (err, out, errOut) => {
+        if (err) {
+          reject(new Error((errOut || out || err.message).trim()));
+        } else {
+          resolve(out);
+        }
+      });
+    });
+
+    // Parse ibcmd extension list blocks (key: value lines separated by blank lines or "name:")
+    const blocks = stdout.trim().split(/\r?\n\s*\r?\n/);
+    const extensions: ExtensionListEntry[] = [];
+    for (const block of blocks) {
+      const lines = block.split(/\r?\n/);
+      const map: Record<string, string> = {};
+      for (const l of lines) {
+        const idx = l.indexOf(':');
+        if (idx > 0) {
+          map[l.slice(0, idx).trim().toLowerCase()] = l.slice(idx + 1).trim();
+        }
+      }
+      const name = map['name'] || map['имя'] || lines[0]?.trim();
+      if (!name) continue;
+      const purposeRaw = map['purpose'] || map['назначение'] || '';
+      const purpose =
+        purposeRaw === 'Customization'
+          ? 'Адаптация'
+          : purposeRaw === 'Patch'
+            ? 'Исправление'
+            : purposeRaw === 'AddOn' || !purposeRaw
+              ? 'Дополнение'
+              : purposeRaw;
+      extensions.push({
+        id: `db:${name}`,
+        name,
+        synonym: map['synonym'] || map['синоним'] || name,
+        version: map['version'] || map['версия'] || '',
+        purpose,
+        namePrefix: map['name-prefix'] || map['префикс'] || '',
+        xmlPath: '',
+        relPath: '',
+        inDatabase: true,
+        active: (map['active'] ?? map['активно'] ?? 'yes') !== 'no' && map['active'] !== 'false',
+        safeMode: map['safe-mode'] === 'yes' || map['safe-mode'] === 'true',
+        unsafeActionProtection: map['unsafe-action-protection'] === 'yes',
+        scope: 'Информационная база',
+      });
+    }
+
+    return {
+      ok: true,
+      message: `Прочитано расширений из базы: ${extensions.length}`,
+      extensions,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : String(err),
+      extensions: [],
+    };
+  }
+}
+
+export type ExtensionActionKind =
+  | 'dump-cfe'
+  | 'load-and-dump-cfe'
+  | 'load-cfe'
+  | 'dump-xml'
+  | 'load-xml'
+  | 'check-config'
+  | 'delete-ext';
+
+export async function runExtensionAction(
+  settings: OneCSettings,
+  action: ExtensionActionKind,
+  payload: { extensionName: string; filePath?: string; dirPath?: string }
+): Promise<RunnerResult> {
+  const t0 = Date.now();
+  try {
+    const exe = validatePlatformExe(settings);
+    const connArgs = buildConnectionArgs(settings);
+    const extName = payload.extensionName.trim();
+    if (!extName) throw new Error('Не указано имя расширения.');
+
+    if (action === 'load-and-dump-cfe') {
+      if (!payload.dirPath || !fs.existsSync(payload.dirPath)) {
+        throw new Error('Не найдена папка XML исходников расширения.');
+      }
+      if (!payload.filePath) throw new Error('Не указан выходной файл .cfe.');
+      await fsp.mkdir(path.dirname(payload.filePath), { recursive: true });
+      const loadRes = await run1Cv8Batch(exe, [
+        'DESIGNER',
+        ...connArgs,
+        '/LoadConfigFromFiles',
+        payload.dirPath,
+        '-Extension',
+        extName,
+      ]);
+      if (loadRes.code !== 0) {
+        return { ok: false, message: `Ошибка загрузки XML для «${extName}»`, log: loadRes.logText, durationMs: Date.now() - t0 };
+      }
+      const dumpRes = await run1Cv8Batch(exe, [
+        'DESIGNER',
+        ...connArgs,
+        '/DumpCfg',
+        payload.filePath,
+        '-Extension',
+        extName,
+      ]);
+      return {
+        ok: dumpRes.code === 0,
+        message: dumpRes.code === 0 ? `Расширение «${extName}» выгружено в ${payload.filePath}` : `Ошибка выгрузки «${extName}»`,
+        log: [loadRes.logText, dumpRes.logText].filter(Boolean).join('\n'),
+        durationMs: Date.now() - t0,
+      };
+    }
+
+    if (action === 'dump-cfe') {
+      if (!payload.filePath) throw new Error('Не указан путь для сохранения .cfe.');
+      await fsp.mkdir(path.dirname(payload.filePath), { recursive: true });
+      const res = await run1Cv8Batch(exe, ['DESIGNER', ...connArgs, '/DumpCfg', payload.filePath, '-Extension', extName]);
+      return {
+        ok: res.code === 0,
+        message: res.code === 0 ? `Сохранено расширение «${extName}» в ${payload.filePath}` : `Ошибка сохранения «${extName}» в .cfe`,
+        log: res.logText,
+        durationMs: Date.now() - t0,
+      };
+    }
+
+    if (action === 'load-cfe') {
+      if (!payload.filePath || !fs.existsSync(payload.filePath)) throw new Error('Файл .cfe не найден.');
+      const res = await run1Cv8Batch(exe, ['DESIGNER', ...connArgs, '/LoadCfg', payload.filePath, '-Extension', extName]);
+      return {
+        ok: res.code === 0,
+        message: res.code === 0 ? `Расширение «${extName}» загружено из ${payload.filePath}` : `Ошибка загрузки .cfe в «${extName}»`,
+        log: res.logText,
+        durationMs: Date.now() - t0,
+      };
+    }
+
+    if (action === 'dump-xml') {
+      if (!payload.dirPath) throw new Error('Не выбрана папка для выгрузки XML.');
+      await fsp.mkdir(payload.dirPath, { recursive: true });
+      const res = await run1Cv8Batch(exe, ['DESIGNER', ...connArgs, '/DumpConfigToFiles', payload.dirPath, '-Extension', extName]);
+      return {
+        ok: res.code === 0,
+        message: res.code === 0 ? `XML расширения «${extName}» выгружены в ${payload.dirPath}` : `Ошибка выгрузки XML «${extName}»`,
+        log: res.logText,
+        durationMs: Date.now() - t0,
+      };
+    }
+
+    if (action === 'load-xml') {
+      if (!payload.dirPath || !fs.existsSync(payload.dirPath)) throw new Error('Папка XML исходников не найдена.');
+      const res = await run1Cv8Batch(exe, ['DESIGNER', ...connArgs, '/LoadConfigFromFiles', payload.dirPath, '-Extension', extName]);
+      return {
+        ok: res.code === 0,
+        message: res.code === 0 ? `XML загружены в расширение «${extName}»` : `Ошибка загрузки XML в «${extName}»`,
+        log: res.logText,
+        durationMs: Date.now() - t0,
+      };
+    }
+
+    if (action === 'check-config') {
+      const res = await run1Cv8Batch(exe, ['DESIGNER', ...connArgs, '/CheckConfig', '-Extension', extName]);
+      return {
+        ok: res.code === 0,
+        message: res.code === 0 ? `Проверка конфигурации «${extName}» завершена без ошибок` : `Проверка «${extName}» выявила ошибки`,
+        log: res.logText,
+        durationMs: Date.now() - t0,
+      };
+    }
+
+    if (action === 'delete-ext') {
+      const res = await run1Cv8Batch(exe, ['DESIGNER', ...connArgs, '/DeleteCfg', '-Extension', extName]);
+      return {
+        ok: res.code === 0,
+        message: res.code === 0 ? `Расширение «${extName}» удалено из базы` : `Ошибка удаления «${extName}»`,
+        log: res.logText,
+        durationMs: Date.now() - t0,
+      };
+    }
+
+    return { ok: false, message: 'Неизвестная операция' };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : String(err),
+      durationMs: Date.now() - t0,
+    };
+  }
+}

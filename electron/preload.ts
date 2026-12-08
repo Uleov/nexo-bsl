@@ -1,0 +1,63 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import { FormModel, IndexedObject, MetadataAttributeProps, OneCSettings, SourceSetInfo } from './types';
+import { ExtensionActionKind } from './oneCRunner';
+
+export const ideApi = {
+  pickProjectFolder: (): Promise<string | null> => ipcRenderer.invoke('ide:pickProjectFolder'),
+  getDefaultProjectPath: (): Promise<string | null> => ipcRenderer.invoke('ide:getDefaultProjectPath'),
+  openProject: (rootPath: string) => ipcRenderer.invoke('ide:openProject', rootPath),
+  indexSourceSet: (sourceSet: SourceSetInfo) => ipcRenderer.invoke('ide:indexSourceSet', sourceSet),
+  loadObjectDetails: (obj: IndexedObject) => ipcRenderer.invoke('ide:loadObjectDetails', obj),
+  readFile: (filePath: string) => ipcRenderer.invoke('ide:readFile', filePath),
+  writeFile: (filePath: string, content: string, addBom?: boolean) =>
+    ipcRenderer.invoke('ide:writeFile', filePath, content, addBom),
+  searchCode: (rootPath: string, query: string) => ipcRenderer.invoke('ide:searchCode', rootPath, query),
+  loadForm: (formXmlPath: string, modulePath: string, baseSourcePath?: string) =>
+    ipcRenderer.invoke('ide:loadForm', formXmlPath, modulePath, baseSourcePath),
+  saveForm: (model: FormModel) => ipcRenderer.invoke('ide:saveForm', model),
+  saveMetadataAttribute: (attr: MetadataAttributeProps) =>
+    ipcRenderer.invoke('ide:saveMetadataAttribute', attr),
+  pickExeFile: (): Promise<string | null> => ipcRenderer.invoke('ide:pickExeFile'),
+  pickInfobaseFolder: (): Promise<string | null> => ipcRenderer.invoke('ide:pickInfobaseFolder'),
+  pickSaveCfeFile: (defaultName?: string): Promise<string | null> =>
+    ipcRenderer.invoke('ide:pickSaveCfeFile', defaultName),
+  pickOpenCfeFile: (): Promise<string | null> => ipcRenderer.invoke('ide:pickOpenCfeFile'),
+  pickDirectory: (title?: string): Promise<string | null> => ipcRenderer.invoke('ide:pickDirectory', title),
+  setTitleBarTheme: (mode: 'light' | 'dark'): Promise<void> =>
+    ipcRenderer.invoke('ide:setTitleBarTheme', mode),
+  exportCfe: (settings: OneCSettings) => ipcRenderer.invoke('ide:exportCfe', settings),
+  launchOneC: (settings: OneCSettings, mode: 'enterprise' | 'debug' | 'designer') =>
+    ipcRenderer.invoke('ide:launchOneC', settings, mode),
+  lintBslFolder: (folderPath: string) => ipcRenderer.invoke('ide:lintBslFolder', folderPath),
+  checkBslContent: (filePath: string, relativePath: string, content: string, hasBom: boolean) =>
+    ipcRenderer.invoke('ide:checkBslContent', filePath, relativePath, content, hasBom),
+  discoverLocalExtensions: (rootPath: string) => ipcRenderer.invoke('ide:discoverLocalExtensions', rootPath),
+  listInfobaseExtensions: (settings: OneCSettings) => ipcRenderer.invoke('ide:listInfobaseExtensions', settings),
+  runExtensionAction: (
+    settings: OneCSettings,
+    action: ExtensionActionKind,
+    payload: { extensionName: string; filePath?: string; dirPath?: string }
+  ) => ipcRenderer.invoke('ide:runExtensionAction', settings, action, payload),
+  gitGetStatus: (rootPath: string) => ipcRenderer.invoke('ide:gitGetStatus', rootPath),
+  gitInit: (rootPath: string) => ipcRenderer.invoke('ide:gitInit', rootPath),
+  gitStageFile: (rootPath: string, relPath: string) => ipcRenderer.invoke('ide:gitStageFile', rootPath, relPath),
+  gitUnstageFile: (rootPath: string, relPath: string) => ipcRenderer.invoke('ide:gitUnstageFile', rootPath, relPath),
+  gitDiscardFile: (rootPath: string, relPath: string, isUntracked: boolean) =>
+    ipcRenderer.invoke('ide:gitDiscardFile', rootPath, relPath, isUntracked),
+  gitCommit: (rootPath: string, message: string) => ipcRenderer.invoke('ide:gitCommit', rootPath, message),
+  gitGetWorkingDiff: (rootPath: string, relPath: string) =>
+    ipcRenderer.invoke('ide:gitGetWorkingDiff', rootPath, relPath),
+  gitGetCommitFiles: (rootPath: string, hash: string) => ipcRenderer.invoke('ide:gitGetCommitFiles', rootPath, hash),
+  gitGetCommitFileDiff: (rootPath: string, hash: string, relPath: string) =>
+    ipcRenderer.invoke('ide:gitGetCommitFileDiff', rootPath, hash, relPath),
+  onFileChanged: (cb: (payload: { filePath: string; eventType: string }) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, payload: { filePath: string; eventType: string }) =>
+      cb(payload);
+    ipcRenderer.on('ide:fileChanged', listener);
+    return () => {
+      ipcRenderer.removeListener('ide:fileChanged', listener);
+    };
+  },
+};
+
+contextBridge.exposeInMainWorld('ideApi', ideApi);

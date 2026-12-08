@@ -1,0 +1,292 @@
+import React, { useState } from 'react';
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  FileCode2,
+  GitBranch,
+  GitCommit,
+  Minus,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+} from 'lucide-react';
+import { GitChangedFile, GitStatusResult } from '../types';
+
+interface GitPanelProps {
+  rootPath: string | null;
+  status: GitStatusResult | null;
+  loading: boolean;
+  notice?: { ok: boolean; text: string } | null;
+  onRefresh: () => void;
+  onInitRepo: () => void;
+  onStageFile: (relPath: string) => void;
+  onUnstageFile: (relPath: string) => void;
+  onDiscardFile: (file: GitChangedFile) => void;
+  onCommit: (message: string) => Promise<boolean>;
+  onOpenWorkingDiff: (file: GitChangedFile) => void;
+  onOpenCommitFileDiff: (hash: string, relPath: string) => void;
+}
+
+export const GitPanel: React.FC<GitPanelProps> = ({
+  rootPath,
+  status,
+  loading,
+  notice,
+  onRefresh,
+  onInitRepo,
+  onStageFile,
+  onUnstageFile,
+  onDiscardFile,
+  onCommit,
+  onOpenWorkingDiff,
+  onOpenCommitFileDiff,
+}) => {
+  const [commitMsg, setCommitMsg] = useState('');
+  const [committing, setCommitting] = useState(false);
+  const [localHint, setLocalHint] = useState<string | null>(null);
+  const msgInputRef = React.useRef<HTMLInputElement | null>(null);
+  const [expandedCommits, setExpandedCommits] = useState<Record<string, { relPath: string; status: string }[]>>({});
+  const [loadingCommit, setLoadingCommit] = useState<Record<string, boolean>>({});
+
+  if (!rootPath) {
+    return (
+      <div className="sidebar-column">
+        <div className="sidebar-header">
+          <span>GIT • ВЕРСИИ</span>
+        </div>
+        <div className="panel-empty muted">Откройте папку проекта для работы с Git.</div>
+      </div>
+    );
+  }
+
+  if (status && !status.isRepo) {
+    return (
+      <div className="sidebar-column">
+        <div className="sidebar-header">
+          <span>GIT • ВЕРСИИ</span>
+          <button className="icon-mini-btn" onClick={onRefresh} title="Обновить">
+            <RefreshCw size={12} className={loading ? 'spin' : ''} />
+          </button>
+        </div>
+        <div className="panel-empty">
+          <p>В этой папке ещё не инициализирован Git-репозиторий.</p>
+          <button className="btn-primary-sm" onClick={onInitRepo}>
+            <GitBranch size={13} /> Инициализировать Git
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const staged = (status?.changes ?? []).filter((c) => c.staged);
+  const unstaged = (status?.changes ?? []).filter((c) => !c.staged);
+
+  const handleCommitSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (committing) return;
+    if (!commitMsg.trim()) {
+      setLocalHint('Сначала введите сообщение коммита в поле слева (например: «Начальная версия»).');
+      msgInputRef.current?.focus();
+      return;
+    }
+    setLocalHint(null);
+    setCommitting(true);
+    try {
+      const ok = await onCommit(commitMsg);
+      if (ok) setCommitMsg('');
+    } finally {
+      setCommitting(false);
+    }
+  };
+
+  const toggleCommit = async (hash: string) => {
+    if (expandedCommits[hash]) {
+      setExpandedCommits((p) => {
+        const next = { ...p };
+        delete next[hash];
+        return next;
+      });
+      return;
+    }
+    setLoadingCommit((p) => ({ ...p, [hash]: true }));
+    try {
+      const files = await window.ideApi.gitGetCommitFiles(rootPath, hash);
+      setExpandedCommits((p) => ({ ...p, [hash]: files }));
+    } finally {
+      setLoadingCommit((p) => ({ ...p, [hash]: false }));
+    }
+  };
+
+  const shortName = (rel: string) => rel.split('/').pop() || rel;
+  const dirPart = (rel: string) => {
+    const idx = rel.lastIndexOf('/');
+    return idx > 0 ? rel.slice(0, idx) : '';
+  };
+
+  return (
+    <div className="sidebar-column">
+      <div className="sidebar-header">
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <GitBranch size={12} /> {status?.branch || 'git'}
+        </span>
+        <button className="icon-mini-btn" onClick={onRefresh} title="Обновить статус Git">
+          <RefreshCw size={12} className={loading ? 'spin' : ''} />
+        </button>
+      </div>
+
+      <form className="git-commit-box" onSubmit={handleCommitSubmit}>
+        <input
+          ref={msgInputRef}
+          type="text"
+          value={commitMsg}
+          onChange={(e) => {
+            setCommitMsg(e.target.value);
+            if (localHint) setLocalHint(null);
+          }}
+          placeholder="Сообщение коммита..."
+        />
+        <button
+          type="submit"
+          className="btn-primary-sm"
+          disabled={committing || (staged.length === 0 && unstaged.length === 0)}
+          title={staged.length > 0 ? 'Зафиксировать индексированные файлы' : 'Проиндексировать все изменения и зафиксировать'}
+        >
+          <Check size={12} /> {committing ? '...' : 'Коммит'}
+        </button>
+      </form>
+
+      {(localHint || notice) && (
+        <div
+          style={{
+            padding: '5px 8px',
+            fontSize: 11,
+            borderBottom: '1px solid var(--border)',
+            background: localHint
+              ? 'rgba(217, 119, 6, 0.14)'
+              : notice?.ok
+                ? 'rgba(22, 163, 74, 0.12)'
+                : 'rgba(220, 38, 38, 0.12)',
+            color: localHint ? '#b45309' : notice?.ok ? '#15803d' : '#b91c1c',
+            wordBreak: 'break-word',
+          }}
+        >
+          {localHint || notice?.text}
+        </div>
+      )}
+
+      <div className="tree-scroll">
+        {/* Staged changes */}
+        {staged.length > 0 && (
+          <div className="git-sec">
+            <div className="git-sec-head">ИНДЕКСИРОВАННЫЕ ({staged.length})</div>
+            {staged.map((f) => (
+              <div
+                key={`st_${f.relPath}`}
+                className="git-file-row"
+                onClick={() => onOpenWorkingDiff(f)}
+                title={`${f.relPath} (клик — сравнить версии)`}
+              >
+                <span className={`git-badge st-${f.status}`}>{f.status}</span>
+                <span className="git-file-name">{shortName(f.relPath)}</span>
+                <span className="git-file-dir">{dirPart(f.relPath)}</span>
+                <button
+                  className="git-act-btn"
+                  title="Убрать из индекса"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onUnstageFile(f.relPath);
+                  }}
+                >
+                  <Minus size={11} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Unstaged changes */}
+        <div className="git-sec">
+          <div className="git-sec-head">ИЗМЕНЕНИЯ ({unstaged.length})</div>
+          {unstaged.length === 0 && staged.length === 0 && (
+            <div className="git-empty-note">Нет изменённых файлов</div>
+          )}
+          {unstaged.map((f) => (
+            <div
+              key={`un_${f.relPath}`}
+              className="git-file-row"
+              onClick={() => onOpenWorkingDiff(f)}
+              title={`${f.relPath} (клик — сравнить версии)`}
+            >
+              <span className={`git-badge st-${f.status}`}>{f.status}</span>
+              <span className="git-file-name">{shortName(f.relPath)}</span>
+              <span className="git-file-dir">{dirPart(f.relPath)}</span>
+              <button
+                className="git-act-btn"
+                title="Добавить в индекс (Stage)"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onStageFile(f.relPath);
+                }}
+              >
+                <Plus size={11} />
+              </button>
+              <button
+                className="git-act-btn"
+                title="Откатить изменения"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDiscardFile(f);
+                }}
+              >
+                <RotateCcw size={11} />
+              </button>
+            </div>
+          ))}
+        </div>
+
+        {/* Commit history */}
+        <div className="git-sec">
+          <div className="git-sec-head">ИСТОРИЯ КОММИТОВ ({status?.commits.length ?? 0})</div>
+          {(status?.commits ?? []).length === 0 && (
+            <div className="git-empty-note">Коммитов пока нет</div>
+          )}
+          {(status?.commits ?? []).map((c) => {
+            const files = expandedCommits[c.hash];
+            const isOpen = Boolean(files);
+            return (
+              <div key={c.hash} className="git-commit-item">
+                <div className="git-commit-row" onClick={() => toggleCommit(c.hash)}>
+                  {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                  <GitCommit size={12} className="accent-blue" />
+                  <span className="git-commit-msg" title={`${c.message}\n${c.author} • ${c.date}`}>
+                    {c.message}
+                  </span>
+                </div>
+                <div className="git-commit-meta">
+                  <span>{c.shortHash}</span>
+                  <span>{c.author}</span>
+                  <span>{c.date}</span>
+                </div>
+                {loadingCommit[c.hash] && <div className="git-empty-note">Загрузка файлов...</div>}
+                {isOpen &&
+                  files.map((cf) => (
+                    <div
+                      key={`${c.hash}_${cf.relPath}`}
+                      className="git-file-row git-commit-file"
+                      onClick={() => onOpenCommitFileDiff(c.hash, cf.relPath)}
+                      title={`Сравнить ${cf.relPath} в коммите ${c.shortHash}`}
+                    >
+                      <span className={`git-badge st-${cf.status}`}>{cf.status}</span>
+                      <FileCode2 size={11} className="muted-icon" />
+                      <span className="git-file-name">{shortName(cf.relPath)}</span>
+                    </div>
+                  ))}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};

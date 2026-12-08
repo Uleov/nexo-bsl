@@ -1,0 +1,66 @@
+import React, { useState } from 'react';
+import { DiffEditor } from '@monaco-editor/react';
+import { Columns, FileDiff, Rows } from 'lucide-react';
+import { ensureBslLanguageRegistered } from '../bsl/bslLanguage';
+import { GitDiffResult } from '../types';
+
+ensureBslLanguageRegistered();
+
+interface DiffViewerPaneProps {
+  diff: GitDiffResult;
+  themeMode: 'dark' | 'light';
+}
+
+function detectDiffLang(relPath: string): string {
+  const low = relPath.toLowerCase();
+  if (low.endsWith('.bsl') || low.endsWith('.os')) return 'bsl';
+  if (low.endsWith('.xml')) return 'xml';
+  if (low.endsWith('.json')) return 'json';
+  if (low.endsWith('.yaml') || low.endsWith('.yml')) return 'yaml';
+  if (low.endsWith('.md')) return 'markdown';
+  return 'plaintext';
+}
+
+export const DiffViewerPane: React.FC<DiffViewerPaneProps> = ({ diff, themeMode }) => {
+  const [sideBySide, setSideBySide] = useState(true);
+  const lang = detectDiffLang(diff.relPath);
+
+  return (
+    <div className="diff-pane-root">
+      <div className="diff-pane-header">
+        <FileDiff size={14} className="accent-blue" />
+        <span className="diff-label">{diff.originalLabel}</span>
+        <span className="muted-inline">→</span>
+        <span className="diff-label">{diff.modifiedLabel}</span>
+        <button
+          className="tb-btn"
+          style={{ marginLeft: 'auto' }}
+          onClick={() => setSideBySide((s) => !s)}
+          title="Переключить режим отображения Diff"
+        >
+          {sideBySide ? <Rows size={13} /> : <Columns size={13} />}
+          {sideBySide ? 'В одну колонку' : 'Бок о бок'}
+        </button>
+      </div>
+      <div className="diff-editor-stage">
+        <DiffEditor
+          height="100%"
+          width="100%"
+          language={lang}
+          theme={themeMode === 'dark' ? '1c-dark' : '1c-light'}
+          original={diff.original}
+          modified={diff.modified}
+          options={{
+            readOnly: true,
+            renderSideBySide: sideBySide,
+            fontSize: 13,
+            lineHeight: 19,
+            fontFamily: "'Cascadia Code', 'JetBrains Mono', 'Consolas', monospace",
+            automaticLayout: true,
+            scrollBeyondLastLine: false,
+          }}
+        />
+      </div>
+    </div>
+  );
+};
