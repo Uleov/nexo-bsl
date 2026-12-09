@@ -75,8 +75,10 @@ function startProjectWatcher(rootPath: string): void {
 }
 
 function createWindow(): void {
+  const iconPath = path.join(__dirname, '..', 'build-assets', 'icon.ico');
   mainWindow = new BrowserWindow({
     title: 'Nexo BSL',
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
     width: 1260,
     height: 760,
     minWidth: 900,

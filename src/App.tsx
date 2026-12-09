@@ -1140,7 +1140,7 @@ export const App: React.FC = () => {
   );
 
   const handleRunExtensionAction = useCallback(
-    async (ext: ExtensionListEntry, action: ExtensionActionKind) => {
+    async (ext: ExtensionListEntry, action: ExtensionActionKind, forcePickDir = false) => {
       if (!oneCSettings.platformExePath) {
         setSettingsOpen(true);
         addLog('warn', 'Сначала укажите путь к 1cv8.exe и базе в Настройках 1С.');
@@ -1162,7 +1162,7 @@ export const App: React.FC = () => {
         const picked = await window.ideApi.pickDirectory(`Куда выгрузить XML расширения «${ext.name}»`);
         if (!picked) return;
         dirPath = picked;
-      } else if (action === 'load-xml' && !dirPath) {
+      } else if (action === 'load-xml' && (forcePickDir || !dirPath)) {
         const picked = await window.ideApi.pickDirectory(`Выберите папку XML для загрузки в «${ext.name}»`);
         if (!picked) return;
         dirPath = picked;
@@ -1672,7 +1672,7 @@ export const App: React.FC = () => {
   return (
     <div className={`ide-shell ${themeMode === 'light' ? 'theme-light' : 'theme-dark'}`}>
       <div className="top-menubar">
-        <div className="app-logo" title="Nexo BSL">NX</div>
+        <img src="./icon.png" alt="Nexo BSL" className="app-logo-img" title="Nexo BSL" />
         <div className="menu-items">
           <button onClick={handlePickProject}>Файл</button>
           <button onClick={() => activeTab && handleSaveTab(activeTab)}>Сохранить</button>
@@ -1837,6 +1837,28 @@ export const App: React.FC = () => {
               onOpenBslFile={(fp, t, sub, locked) => openBslFile(fp, t, sub, locked)}
               onOpenForm={(fxml, mod, t, sub, locked) => openFormTab(fxml, mod, t, sub, locked)}
               onOpenTextFile={openTextFile}
+              onOpenExtensionsPanel={openExtensionsTab}
+              onRunSourceSetExtAction={(ss, action, forcePickDir) => {
+                handleRunExtensionAction(
+                  {
+                    id: ss.absPath,
+                    name: ss.configName || ss.name,
+                    synonym: ss.configSynonym,
+                    version: ss.version,
+                    purpose: 'Дополнение',
+                    namePrefix: '',
+                    xmlPath: ss.absPath,
+                    relPath: ss.path,
+                    inDatabase: false,
+                    active: true,
+                    safeMode: false,
+                    unsafeActionProtection: false,
+                    scope: 'Информационная база',
+                  },
+                  action,
+                  forcePickDir
+                );
+              }}
             />
           ) : leftActivity === 'git' ? (
             <GitPanel

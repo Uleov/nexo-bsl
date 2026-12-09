@@ -1,14 +1,20 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
   Code2,
+  FileDown,
   FileText,
+  FileUp,
+  FolderDown,
+  FolderUp,
   Lock,
+  Puzzle,
   Search,
 } from 'lucide-react';
 import {
   CategorySummary,
+  ExtensionActionKind,
   IndexedObject,
   MetadataAttributeProps,
   ObjectDetails,
@@ -44,6 +50,8 @@ interface ConfigurationTreeProps {
     isLocked: boolean
   ) => void;
   onOpenTextFile: (filePath: string, title: string) => void;
+  onRunSourceSetExtAction?: (ss: SourceSetInfo, action: ExtensionActionKind, forcePickDir?: boolean) => void;
+  onOpenExtensionsPanel?: () => void;
 }
 
 export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
@@ -56,8 +64,17 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
   onOpenBslFile,
   onOpenForm,
   onOpenTextFile,
+  onRunSourceSetExtAction,
+  onOpenExtensionsPanel,
 }) => {
   const [filter, setFilter] = useState('');
+  const [extCtxMenu, setExtCtxMenu] = useState<{ x: number; y: number; ss: SourceSetInfo } | null>(null);
+
+  useEffect(() => {
+    const close = () => setExtCtxMenu(null);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, []);
   const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({
     'set:main': true,
     'files:root': false,
@@ -177,7 +194,21 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
 
           return (
             <div key={ss.name} className="tree-group">
-              <div className="tree-row tree-row-root" onClick={() => toggle(setKey)}>
+              <div
+                className="tree-row tree-row-root"
+                onClick={() => toggle(setKey)}
+                onContextMenu={(e) => {
+                  if (!isExt || !onRunSourceSetExtAction) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setExtCtxMenu({
+                    x: Math.min(e.clientX, window.innerWidth - 310),
+                    y: Math.min(e.clientY, window.innerHeight - 250),
+                    ss,
+                  });
+                }}
+                title={isExt ? `${ss.configSynonym} (ПКМ — загрузить/выгрузить расширение)` : ss.configSynonym}
+              >
                 {isSetOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                 <IconConfigRoot isExtension={isExt} />
                 <span className="tree-label" title={ss.configSynonym}>
@@ -556,6 +587,80 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
           </div>
         )}
       </div>
+
+      {extCtxMenu && onRunSourceSetExtAction && (
+        <div
+          className="onec-ctx-menu"
+          style={{ left: extCtxMenu.x, top: extCtxMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div
+            className="onec-ctx-item"
+            onClick={() => {
+              const target = extCtxMenu.ss;
+              setExtCtxMenu(null);
+              onRunSourceSetExtAction(target, 'load-xml', false);
+            }}
+          >
+            <FolderUp size={13} color="#2563eb" /> Загрузить расширение в базу
+          </div>
+          <div
+            className="onec-ctx-item"
+            onClick={() => {
+              const target = extCtxMenu.ss;
+              setExtCtxMenu(null);
+              onRunSourceSetExtAction(target, 'load-xml', true);
+            }}
+          >
+            <FolderUp size={13} /> Загрузить расширение из файлов...
+          </div>
+          <div
+            className="onec-ctx-item"
+            onClick={() => {
+              const target = extCtxMenu.ss;
+              setExtCtxMenu(null);
+              onRunSourceSetExtAction(target, 'dump-xml');
+            }}
+          >
+            <FolderDown size={13} /> Выгрузить расширение в файлы...
+          </div>
+          <div className="onec-ctx-sep" />
+          <div
+            className="onec-ctx-item"
+            onClick={() => {
+              const target = extCtxMenu.ss;
+              setExtCtxMenu(null);
+              onRunSourceSetExtAction(target, 'load-cfe');
+            }}
+          >
+            <FileUp size={13} /> Загрузить расширение из файла (.cfe)...
+          </div>
+          <div
+            className="onec-ctx-item"
+            onClick={() => {
+              const target = extCtxMenu.ss;
+              setExtCtxMenu(null);
+              onRunSourceSetExtAction(target, 'dump-cfe');
+            }}
+          >
+            <FileDown size={13} /> Сохранить расширение в файл (.cfe)...
+          </div>
+          {onOpenExtensionsPanel && (
+            <>
+              <div className="onec-ctx-sep" />
+              <div
+                className="onec-ctx-item"
+                onClick={() => {
+                  setExtCtxMenu(null);
+                  onOpenExtensionsPanel();
+                }}
+              >
+                <Puzzle size={13} color="#ca8a04" /> Все расширения конфигурации...
+              </div>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 });

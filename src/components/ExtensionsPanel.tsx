@@ -28,7 +28,8 @@ interface ExtensionsPanelProps {
   onCheckModules: (ext: ExtensionListEntry) => void;
   onRunExtensionAction: (
     ext: ExtensionListEntry,
-    action: ExtensionActionKind
+    action: ExtensionActionKind,
+    forcePickDir?: boolean
   ) => void;
 }
 
@@ -139,16 +140,25 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                   onRunExtensionAction(selectedExt, 'dump-xml');
                 }}
               >
-                <FolderDown size={13} /> Выгрузить расширение из базы в XML...
+                <FolderDown size={13} /> Выгрузить расширение в файлы (XML)...
               </div>
               <div
                 className="onec-ctx-item"
                 onClick={() => {
                   setCfgToolbarOpen(false);
-                  onRunExtensionAction(selectedExt, 'load-xml');
+                  onRunExtensionAction(selectedExt, 'load-xml', false);
                 }}
               >
-                <FolderUp size={13} color="#2563eb" /> Загрузить расширение в базу (из XML)...
+                <FolderUp size={13} color="#2563eb" /> Загрузить расширение в базу (из текущей папки)
+              </div>
+              <div
+                className="onec-ctx-item"
+                onClick={() => {
+                  setCfgToolbarOpen(false);
+                  onRunExtensionAction(selectedExt, 'load-xml', true);
+                }}
+              >
+                <FolderUp size={13} /> Загрузить расширение из файлов (выбрать папку)...
               </div>
               <div className="onec-ctx-sep" />
               <div
@@ -367,17 +377,27 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                     onRunExtensionAction(target, 'dump-xml');
                   }}
                 >
-                  <FolderDown size={13} /> Выгрузить расширение из базы в XML...
+                  <FolderDown size={13} /> Выгрузить расширение в файлы (XML)...
                 </div>
                 <div
                   className="onec-ctx-item"
                   onClick={() => {
                     const target = ctxMenu.ext;
                     setCtxMenu(null);
-                    onRunExtensionAction(target, 'load-xml');
+                    onRunExtensionAction(target, 'load-xml', false);
                   }}
                 >
-                  <FolderUp size={13} color="#2563eb" /> Загрузить расширение в базу (из XML)...
+                  <FolderUp size={13} color="#2563eb" /> Загрузить расширение в базу (из текущей папки)
+                </div>
+                <div
+                  className="onec-ctx-item"
+                  onClick={() => {
+                    const target = ctxMenu.ext;
+                    setCtxMenu(null);
+                    onRunExtensionAction(target, 'load-xml', true);
+                  }}
+                >
+                  <FolderUp size={13} /> Загрузить расширение из файлов (выбрать папку)...
                 </div>
                 <div className="onec-ctx-sep" />
                 <div

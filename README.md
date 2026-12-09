@@ -1,10 +1,16 @@
-# Nexo BSL
+<p align="center">
+  <img src="build-assets/icon.png" alt="Nexo BSL" width="112" height="112" />
+</p>
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Electron](https://img.shields.io/badge/Electron-33-47848F?logo=electron&logoColor=white)](https://www.electronjs.org/)
-[![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)](https://react.dev/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![Monaco Editor](https://img.shields.io/badge/Editor-Monaco-007ACC)](https://microsoft.github.io/monaco-editor/)
+<h1 align="center">Nexo BSL</h1>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+  <a href="https://www.electronjs.org/"><img src="https://img.shields.io/badge/Electron-33-47848F?logo=electron&logoColor=white" alt="Electron" /></a>
+  <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black" alt="React" /></a>
+  <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white" alt="TypeScript" /></a>
+  <a href="https://microsoft.github.io/monaco-editor/"><img src="https://img.shields.io/badge/Editor-Monaco-007ACC" alt="Monaco Editor" /></a>
+</p>
 
 > **Лёгкая, быстрая open-source IDE для разработки на BSL (1С:Предприятие)** — работа с XML-выгрузками конфигураций, расширениями (`.cfe`), управляемыми формами, встроенным Git и Синтаксис-помощником. Быстрая альтернатива тяжёлому EDT для повседневной правки кода, форм и работы в связке с AI-агентами.
 >
