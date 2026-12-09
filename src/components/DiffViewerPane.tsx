@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { DiffEditor } from '@monaco-editor/react';
-import { Columns, FileDiff, Rows } from 'lucide-react';
+import { Columns, FileDiff, RotateCcw, Rows } from 'lucide-react';
 import { ensureBslLanguageRegistered } from '../bsl/bslLanguage';
 import { GitDiffResult } from '../types';
 
@@ -9,6 +9,7 @@ ensureBslLanguageRegistered();
 interface DiffViewerPaneProps {
   diff: GitDiffResult;
   themeMode: 'dark' | 'light';
+  onRestoreVersion?: (hash: string, relPath: string) => void;
 }
 
 function detectDiffLang(relPath: string): string {
@@ -21,7 +22,11 @@ function detectDiffLang(relPath: string): string {
   return 'plaintext';
 }
 
-export const DiffViewerPane: React.FC<DiffViewerPaneProps> = ({ diff, themeMode }) => {
+export const DiffViewerPane: React.FC<DiffViewerPaneProps> = ({
+  diff,
+  themeMode,
+  onRestoreVersion,
+}) => {
   const [sideBySide, setSideBySide] = useState(true);
   const lang = detectDiffLang(diff.relPath);
 
@@ -32,9 +37,19 @@ export const DiffViewerPane: React.FC<DiffViewerPaneProps> = ({ diff, themeMode 
         <span className="diff-label">{diff.originalLabel}</span>
         <span className="muted-inline">→</span>
         <span className="diff-label">{diff.modifiedLabel}</span>
+        {diff.commitHash && onRestoreVersion && (
+          <button
+            className="btn-primary-xs"
+            style={{ marginLeft: 'auto' }}
+            onClick={() => onRestoreVersion(diff.commitHash!, diff.relPath)}
+            title="Заменить файл в рабочей папке версией из этого коммита"
+          >
+            <RotateCcw size={11} /> Восстановить эту версию
+          </button>
+        )}
         <button
           className="tb-btn"
-          style={{ marginLeft: 'auto' }}
+          style={diff.commitHash && onRestoreVersion ? undefined : { marginLeft: 'auto' }}
           onClick={() => setSideBySide((s) => !s)}
           title="Переключить режим отображения Diff"
         >

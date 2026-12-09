@@ -44,12 +44,15 @@ export const ideApi = {
   gitUnstageFile: (rootPath: string, relPath: string) => ipcRenderer.invoke('ide:gitUnstageFile', rootPath, relPath),
   gitDiscardFile: (rootPath: string, relPath: string, isUntracked: boolean) =>
     ipcRenderer.invoke('ide:gitDiscardFile', rootPath, relPath, isUntracked),
-  gitCommit: (rootPath: string, message: string) => ipcRenderer.invoke('ide:gitCommit', rootPath, message),
+  gitCommit: (rootPath: string, message: string, stageAll?: boolean) =>
+    ipcRenderer.invoke('ide:gitCommit', rootPath, message, stageAll),
   gitGetWorkingDiff: (rootPath: string, relPath: string) =>
     ipcRenderer.invoke('ide:gitGetWorkingDiff', rootPath, relPath),
   gitGetCommitFiles: (rootPath: string, hash: string) => ipcRenderer.invoke('ide:gitGetCommitFiles', rootPath, hash),
   gitGetCommitFileDiff: (rootPath: string, hash: string, relPath: string) =>
     ipcRenderer.invoke('ide:gitGetCommitFileDiff', rootPath, hash, relPath),
+  gitRestoreFileFromCommit: (rootPath: string, hash: string, relPath: string) =>
+    ipcRenderer.invoke('ide:gitRestoreFileFromCommit', rootPath, hash, relPath),
   onFileChanged: (cb: (payload: { filePath: string; eventType: string }) => void) => {
     const listener = (_e: Electron.IpcRendererEvent, payload: { filePath: string; eventType: string }) =>
       cb(payload);

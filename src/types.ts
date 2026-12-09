@@ -298,6 +298,7 @@ export interface GitDiffResult {
   modified: string;
   originalLabel: string;
   modifiedLabel: string;
+  commitHash?: string;
 }
 
 export interface EditorTab {
@@ -433,10 +434,15 @@ declare global {
         relPath: string,
         isUntracked: boolean
       ) => Promise<{ ok: boolean; message?: string }>;
-      gitCommit: (rootPath: string, message: string) => Promise<{ ok: boolean; message: string }>;
+      gitCommit: (rootPath: string, message: string, stageAll?: boolean) => Promise<{ ok: boolean; message: string }>;
       gitGetWorkingDiff: (rootPath: string, relPath: string) => Promise<GitDiffResult>;
       gitGetCommitFiles: (rootPath: string, hash: string) => Promise<{ relPath: string; status: string }[]>;
       gitGetCommitFileDiff: (rootPath: string, hash: string, relPath: string) => Promise<GitDiffResult>;
+      gitRestoreFileFromCommit: (
+        rootPath: string,
+        hash: string,
+        relPath: string
+      ) => Promise<{ ok: boolean; message: string }>;
       onFileChanged: (cb: (payload: { filePath: string; eventType: string }) => void) => () => void;
     };
   }

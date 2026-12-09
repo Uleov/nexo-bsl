@@ -2734,6 +2734,96 @@ input:focus, select:focus, textarea:focus {
   min-height: 0;
 }
 
+/* ===== TASK PROGRESS BAR ===== */
+.task-progress-strip {
+  flex-shrink: 0;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border);
+  padding: 5px 12px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.task-progress-strip.done-ok {
+  background: rgba(22, 163, 74, 0.1);
+  border-top-color: rgba(22, 163, 74, 0.35);
+}
+
+.task-progress-strip.done-err {
+  background: rgba(220, 38, 38, 0.1);
+  border-top-color: rgba(220, 38, 38, 0.35);
+}
+
+.task-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.08);
+  overflow: hidden;
+}
+
+.theme-dark .task-progress-track {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.task-progress-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+  transition: width 0.15s linear;
+}
+
+.task-progress-strip.done-ok .task-progress-fill {
+  background: #16a34a;
+}
+
+.task-progress-strip.done-err .task-progress-fill {
+  background: #dc2626;
+}
+
+.task-progress-fill.anim {
+  background-image: linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.22) 25%,
+    transparent 25%,
+    transparent 50%,
+    rgba(255, 255, 255, 0.22) 50%,
+    rgba(255, 255, 255, 0.22) 75%,
+    transparent 75%,
+    transparent
+  );
+  background-size: 24px 24px;
+  animation: progressStripe 0.9s linear infinite;
+}
+
+@keyframes progressStripe {
+  from { background-position: 0 0; }
+  to { background-position: 24px 0; }
+}
+
+.task-progress-info {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11.5px;
+}
+
+.task-progress-label {
+  font-weight: 600;
+  color: var(--text-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-progress-meta {
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .spin {
   animation: spin 1s linear infinite;
 }

@@ -23,9 +23,10 @@ interface GitPanelProps {
   onStageFile: (relPath: string) => void;
   onUnstageFile: (relPath: string) => void;
   onDiscardFile: (file: GitChangedFile) => void;
-  onCommit: (message: string) => Promise<boolean>;
+  onCommit: (message: string, stageAll?: boolean) => Promise<boolean>;
   onOpenWorkingDiff: (file: GitChangedFile) => void;
   onOpenCommitFileDiff: (hash: string, relPath: string) => void;
+  onRestoreCommitFile: (hash: string, relPath: string) => void;
 }
 
 export const GitPanel: React.FC<GitPanelProps> = ({
@@ -41,6 +42,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
   onCommit,
   onOpenWorkingDiff,
   onOpenCommitFileDiff,
+  onRestoreCommitFile,
 }) => {
   const [commitMsg, setCommitMsg] = useState('');
   const [committing, setCommitting] = useState(false);
@@ -82,22 +84,26 @@ export const GitPanel: React.FC<GitPanelProps> = ({
   const staged = (status?.changes ?? []).filter((c) => c.staged);
   const unstaged = (status?.changes ?? []).filter((c) => !c.staged);
 
-  const handleCommitSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const runCommit = async (stageAll: boolean) => {
     if (committing) return;
     if (!commitMsg.trim()) {
-      setLocalHint('Сначала введите сообщение коммита в поле слева (например: «Начальная версия»).');
+      setLocalHint('Сначала введите сообщение коммита в поле выше (например: «Начальная версия»).');
       msgInputRef.current?.focus();
       return;
     }
     setLocalHint(null);
     setCommitting(true);
     try {
-      const ok = await onCommit(commitMsg);
+      const ok = await onCommit(commitMsg, stageAll);
       if (ok) setCommitMsg('');
     } finally {
       setCommitting(false);
     }
+  };
+
+  const handleCommitSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runCommit(false);
   };
 
   const toggleCommit = async (hash: string) => {
@@ -135,7 +141,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
         </button>
       </div>
 
-      <form className="git-commit-box" onSubmit={handleCommitSubmit}>
+      <form className="git-commit-box" onSubmit={handleCommitSubmit} style={{ flexDirection: 'column', gap: 5 }}>
         <input
           ref={msgInputRef}
           type="text"
@@ -146,14 +152,27 @@ export const GitPanel: React.FC<GitPanelProps> = ({
           }}
           placeholder="Сообщение коммита..."
         />
-        <button
-          type="submit"
-          className="btn-primary-sm"
-          disabled={committing || (staged.length === 0 && unstaged.length === 0)}
-          title={staged.length > 0 ? 'Зафиксировать индексированные файлы' : 'Проиндексировать все изменения и зафиксировать'}
-        >
-          <Check size={12} /> {committing ? '...' : 'Коммит'}
-        </button>
+        <div style={{ display: 'flex', gap: 5 }}>
+          <button
+            type="submit"
+            className="btn-primary-sm"
+            style={{ flex: 1, justifyContent: 'center' }}
+            disabled={committing || (staged.length === 0 && unstaged.length === 0)}
+            title={staged.length > 0 ? 'Зафиксировать только индексированные файлы' : 'Проиндексировать все и зафиксировать'}
+          >
+            <Check size={12} /> {committing ? '...' : 'Коммит'}
+          </button>
+          <button
+            type="button"
+            className="btn-secondary-sm"
+            style={{ flex: 1, justifyContent: 'center', fontSize: 11.5, padding: '4px 8px' }}
+            disabled={committing || (staged.length === 0 && unstaged.length === 0)}
+            onClick={() => runCommit(true)}
+            title="Добавить ВСЕ изменения (включая неиндексированные) и сразу закоммитить"
+          >
+            <Plus size={12} /> Закоммитить всё
+          </button>
+        </div>
       </form>
 
       {(localHint || notice) && (
@@ -280,8 +299,22 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                       <span className={`git-badge st-${cf.status}`}>{cf.status}</span>
                       <FileCode2 size={11} className="muted-icon" />
                       <span className="git-file-name">{shortName(cf.relPath)}</span>
+                      <span className="git-file-dir">{dirPart(cf.relPath)}</span>
+                      <button
+                        className="git-act-btn"
+                        title={`Восстановить версию файла из коммита ${c.shortHash}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRestoreCommitFile(c.hash, cf.relPath);
+                        }}
+                      >
+                        <RotateCcw size={11} />
+                      </button>
                     </div>
                   ))}
+                {isOpen && files.length === 0 && (
+                  <div className="git-empty-note">В этом коммите нет изменённых файлов</div>
+                )}
               </div>
             );
           })}

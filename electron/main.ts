@@ -28,6 +28,7 @@ import {
   gitGetStatus,
   gitGetWorkingDiff,
   gitInitRepo,
+  gitRestoreFileFromCommit,
   gitStageFile,
   gitUnstageFile,
 } from './gitService';
@@ -293,7 +294,9 @@ function registerIpc(): void {
   ipcMain.handle('ide:gitDiscardFile', async (_e, rootPath: string, relPath: string, isUntracked: boolean) =>
     gitDiscardFile(rootPath, relPath, isUntracked)
   );
-  ipcMain.handle('ide:gitCommit', async (_e, rootPath: string, message: string) => gitCommitChanges(rootPath, message));
+  ipcMain.handle('ide:gitCommit', async (_e, rootPath: string, message: string, stageAll?: boolean) =>
+    gitCommitChanges(rootPath, message, Boolean(stageAll))
+  );
   ipcMain.handle('ide:gitGetWorkingDiff', async (_e, rootPath: string, relPath: string) =>
     gitGetWorkingDiff(rootPath, relPath)
   );
@@ -302,5 +305,8 @@ function registerIpc(): void {
   );
   ipcMain.handle('ide:gitGetCommitFileDiff', async (_e, rootPath: string, hash: string, relPath: string) =>
     gitGetCommitFileDiff(rootPath, hash, relPath)
+  );
+  ipcMain.handle('ide:gitRestoreFileFromCommit', async (_e, rootPath: string, hash: string, relPath: string) =>
+    gitRestoreFileFromCommit(rootPath, hash, relPath)
   );
 }

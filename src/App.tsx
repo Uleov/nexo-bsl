@@ -156,6 +156,15 @@ export const App: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [oneCSettings, setOneCSettings] = useState<OneCSettings>(loadSavedSettings);
   const [busyTask, setBusyTask] = useState<string | null>(null);
+  const [taskProgress, setTaskProgress] = useState<{
+    key: string;
+    label: string;
+    startedAt: number;
+    estMs: number;
+    done?: { ok: boolean; text: string; durationMs: number };
+  } | null>(null);
+  const [progressNow, setProgressNow] = useState<number>(Date.now());
+  const taskClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [folderDiagnostics, setFolderDiagnostics] = useState<SyntaxDiagnostic[]>([]);
   const [extensionsList, setExtensionsList] = useState<ExtensionListEntry[]>([]);
@@ -572,27 +581,104 @@ export const App: React.FC = () => {
     return false;
   };
 
+  useEffect(() => {
+    if (!taskProgress || taskProgress.done) return;
+    setProgressNow(Date.now());
+    const id = setInterval(() => setProgressNow(Date.now()), 150);
+    return () => clearInterval(id);
+  }, [taskProgress]);
+
+  const DEFAULT_TASK_EST_MS: Record<string, number> = {
+    'load-xml': 8500,
+    'dump-xml': 10000,
+    'dump-cfe': 7000,
+    'load-and-dump-cfe': 14000,
+    'load-cfe': 8000,
+    'check-config': 12000,
+    'delete-ext': 6000,
+    'launch-enterprise': 5000,
+    'launch-debug': 5000,
+    'lint': 2500,
+    'list-ext': 5000,
+  };
+
+  const beginTask = useCallback((key: string, label: string) => {
+    if (taskClearTimerRef.current) {
+      clearTimeout(taskClearTimerRef.current);
+      taskClearTimerRef.current = null;
+    }
+    let estMs = DEFAULT_TASK_EST_MS[key] ?? 8000;
+    try {
+      const raw = localStorage.getItem('nexo_bsl_task_timings');
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, number>;
+        if (typeof parsed[key] === 'number' && parsed[key] > 500) {
+          estMs = parsed[key];
+        }
+      }
+    } catch {
+      // ignore
+    }
+    const now = Date.now();
+    setBusyTask(label);
+    setProgressNow(now);
+    setTaskProgress({ key, label, startedAt: now, estMs });
+  }, []);
+
+  const endTask = useCallback((key: string, ok: boolean, summaryText: string) => {
+    setBusyTask(null);
+    setTaskProgress((prev) => {
+      const started = prev?.startedAt ?? Date.now();
+      const durationMs = Math.max(100, Date.now() - started);
+      if (ok) {
+        try {
+          const raw = localStorage.getItem('nexo_bsl_task_timings');
+          const map: Record<string, number> = raw ? JSON.parse(raw) : {};
+          const prevEst = map[key];
+          map[key] = prevEst ? Math.round(prevEst * 0.4 + durationMs * 0.6) : durationMs;
+          localStorage.setItem('nexo_bsl_task_timings', JSON.stringify(map));
+        } catch {
+          // ignore
+        }
+      }
+      return {
+        key,
+        label: prev?.label || summaryText,
+        startedAt: started,
+        estMs: prev?.estMs ?? durationMs,
+        done: { ok, text: summaryText, durationMs },
+      };
+    });
+    taskClearTimerRef.current = setTimeout(() => {
+      setTaskProgress((cur) => (cur?.done ? null : cur));
+    }, 4000);
+  }, []);
+
   const handleExportCfe = useCallback(async () => {
     if (!oneCSettings.platformExePath || !oneCSettings.cfeOutputPath) {
       setSettingsOpen(true);
       addLog('warn', 'Укажите путь к 1cv8.exe, информационную базу и выходной файл .cfe в настройках.');
       return;
     }
-    setBusyTask('Выгрузка .cfe...');
+    beginTask('load-and-dump-cfe', `Сборка .cfe для «${oneCSettings.extensionName}»`);
     setBottomOpen(true);
     setBottomTab('logs');
     addLog('info', `Запуск выгрузки расширения «${oneCSettings.extensionName}» в ${oneCSettings.cfeOutputPath}...`);
+    let ok = false;
+    let msg = 'Выгрузка .cfe завершена';
     try {
       const res = await window.ideApi.exportCfe(oneCSettings);
+      ok = res.ok;
+      msg = res.message;
       if (res.ok) {
         addLog('info', `${res.message} (${res.durationMs} мс)`);
       } else {
         addLog('error', `${res.message}${res.log ? `\n${res.log}` : ''}`);
       }
     } finally {
-      setBusyTask(null);
+      endTask('load-and-dump-cfe', ok, msg);
     }
-  }, [oneCSettings, addLog]);
+  }, [oneCSettings, addLog, beginTask, endTask]);
 
   const handleLaunchOneC = useCallback(
     async (mode: 'enterprise' | 'debug' | 'designer') => {
@@ -601,9 +687,14 @@ export const App: React.FC = () => {
         addLog('warn', 'Сначала укажите путь к 1cv8.exe и информационной базе в настройках 1С.');
         return;
       }
-      setBusyTask(mode === 'debug' ? 'Запуск отладки...' : 'Запуск 1С...');
+      const key = mode === 'debug' ? 'launch-debug' : 'launch-enterprise';
+      beginTask(key, mode === 'debug' ? 'Запуск отладки 1С...' : 'Запуск 1С:Предприятие...');
+      let ok = false;
+      let msg = 'Запущено';
       try {
         const res = await window.ideApi.launchOneC(oneCSettings, mode);
+        ok = res.ok;
+        msg = res.message;
         if (res.ok) {
           addLog('info', res.message);
         } else {
@@ -612,10 +703,10 @@ export const App: React.FC = () => {
           addLog('error', `${res.message}${res.log ? `\n${res.log}` : ''}`);
         }
       } finally {
-        setBusyTask(null);
+        endTask(key, ok, msg);
       }
     },
-    [oneCSettings, addLog]
+    [oneCSettings, addLog, beginTask, endTask]
   );
 
   const handleSyntaxCheck = useCallback(async () => {
@@ -628,20 +719,24 @@ export const App: React.FC = () => {
       addLog('warn', 'Нет открытой папки конфигурации для проверки синтаксиса.');
       return;
     }
-    setBusyTask('Проверка синтаксиса...');
+    beginTask('lint', 'Проверка синтаксиса BSL модулей...');
     setBottomOpen(true);
     setBottomTab('problems');
+    let ok = false;
+    let msg = 'Проверка завершена';
     try {
       const res = await window.ideApi.lintBslFolder(targetDir);
       setFolderDiagnostics(res.diagnostics);
+      ok = res.diagnostics.filter((d) => d.severity === 'error').length === 0;
+      msg = `Проверено файлов: ${res.checkedFiles}, замечаний: ${res.diagnostics.length}`;
       addLog(
         res.diagnostics.length === 0 ? 'info' : 'warn',
         `Проверка синтаксиса BSL (${res.checkedFiles} файлов): найдено замечаний — ${res.diagnostics.length}`
       );
     } finally {
-      setBusyTask(null);
+      endTask('lint', ok, msg);
     }
-  }, [oneCSettings.extensionSourcePath, project, addLog]);
+  }, [oneCSettings.extensionSourcePath, project, addLog, beginTask, endTask]);
 
   const maybeAutoExportCfe = useCallback(
     async (savedFilePath: string) => {
@@ -919,9 +1014,13 @@ export const App: React.FC = () => {
       addLog('warn', 'Укажите путь к 1cv8.exe и базе в Настройках 1С.');
       return;
     }
-    setBusyTask('Чтение расширений из базы...');
+    beginTask('list-ext', 'Чтение списка расширений из базы...');
+    let ok = false;
+    let msg = 'Чтение расширений завершено';
     try {
       const res = await window.ideApi.listInfobaseExtensions(oneCSettings);
+      ok = res.ok;
+      msg = res.message;
       if (!res.ok) {
         setBottomOpen(true);
         setBottomTab('logs');
@@ -953,9 +1052,9 @@ export const App: React.FC = () => {
       });
       addLog('info', res.message);
     } finally {
-      setBusyTask(null);
+      endTask('list-ext', ok, msg);
     }
-  }, [oneCSettings, addLog]);
+  }, [oneCSettings, addLog, beginTask, endTask]);
 
   const handleOpenExtensionInTree = useCallback(
     async (ext: ExtensionListEntry) => {
@@ -1071,24 +1170,37 @@ export const App: React.FC = () => {
         if (!window.confirm(`Удалить расширение «${ext.name}» из информационной базы?`)) return;
       }
 
-      setBusyTask(`Операция «${ext.name}»...`);
+      const actionLabels: Record<ExtensionActionKind, string> = {
+        'load-xml': `Загрузка расширения «${ext.name}» в базу (из XML)...`,
+        'dump-xml': `Выгрузка расширения «${ext.name}» из базы в XML...`,
+        'load-and-dump-cfe': `Загрузка XML в базу и сборка .cfe для «${ext.name}»...`,
+        'dump-cfe': `Сохранение «${ext.name}» в .cfe...`,
+        'load-cfe': `Загрузка .cfe в расширение «${ext.name}»...`,
+        'check-config': `Проверка конфигурации «${ext.name}» (1cv8)...`,
+        'delete-ext': `Удаление расширения «${ext.name}» из базы...`,
+      };
+      beginTask(action, actionLabels[action] || `Операция «${ext.name}»...`);
       setBottomOpen(true);
       setBottomTab('logs');
+      let ok = false;
+      let msg = `Операция «${ext.name}» завершена`;
       try {
         const res = await window.ideApi.runExtensionAction(oneCSettings, action, {
           extensionName: ext.name,
           filePath,
           dirPath,
         });
+        ok = res.ok;
+        msg = res.message;
         addLog(
           res.ok ? 'info' : 'error',
           `${res.message}${res.durationMs ? ` (${res.durationMs} мс)` : ''}${res.log ? `\n${res.log}` : ''}`
         );
       } finally {
-        setBusyTask(null);
+        endTask(action, ok, msg);
       }
     },
-    [oneCSettings, addLog]
+    [oneCSettings, addLog, beginTask, endTask]
   );
 
   const openDocTab = useCallback((payload: SymbolDocPayload) => {
@@ -1391,15 +1503,44 @@ export const App: React.FC = () => {
   );
 
   const handleGitCommit = useCallback(
-    async (message: string): Promise<boolean> => {
+    async (message: string, stageAll?: boolean): Promise<boolean> => {
       const root = projectRef.current?.rootPath;
       if (!root) return false;
       setGitNotice(null);
-      const res = await window.ideApi.gitCommit(root, message);
-      setGitNotice({ ok: res.ok, text: res.ok ? `Коммит создан: ${message}` : res.message });
+      beginTask('git-commit', stageAll ? 'Индексация всех файлов и коммит...' : 'Создание коммита Git...');
+      let ok = false;
+      let msg = 'Коммит создан';
+      try {
+        const res = await window.ideApi.gitCommit(root, message, stageAll);
+        ok = res.ok;
+        msg = res.ok ? `Коммит создан: ${message}` : res.message;
+        setGitNotice({ ok: res.ok, text: msg });
+        addLog(res.ok ? 'info' : 'error', res.message);
+        await refreshGitStatus();
+        return res.ok;
+      } finally {
+        endTask('git-commit', ok, msg);
+      }
+    },
+    [addLog, refreshGitStatus, beginTask, endTask]
+  );
+
+  const handleRestoreCommitFile = useCallback(
+    async (hash: string, relPath: string) => {
+      const root = projectRef.current?.rootPath;
+      if (!root) return;
+      if (
+        !window.confirm(
+          `Восстановить файл «${relPath}» к состоянию коммита ${hash.slice(0, 7)}?\nТекущие несохранённые изменения в этом файле будут заменены.`
+        )
+      ) {
+        return;
+      }
+      setGitNotice(null);
+      const res = await window.ideApi.gitRestoreFileFromCommit(root, hash, relPath);
+      setGitNotice({ ok: res.ok, text: res.message });
       addLog(res.ok ? 'info' : 'error', res.message);
       await refreshGitStatus();
-      return res.ok;
     },
     [addLog, refreshGitStatus]
   );
@@ -1711,6 +1852,7 @@ export const App: React.FC = () => {
               onCommit={handleGitCommit}
               onOpenWorkingDiff={handleOpenWorkingDiff}
               onOpenCommitFileDiff={handleOpenCommitFileDiff}
+              onRestoreCommitFile={handleRestoreCommitFile}
             />
           ) : (
             <div className="sidebar-column">
@@ -1768,6 +1910,17 @@ export const App: React.FC = () => {
                 <div
                   key={tab.id}
                   className={`editor-tab ${isAct ? 'active' : ''}`}
+                  onMouseDown={(e) => {
+                    if (e.button === 1) {
+                      e.preventDefault();
+                      closeTab(tab.id, e);
+                    }
+                  }}
+                  onAuxClick={(e) => {
+                    if (e.button === 1) {
+                      e.preventDefault();
+                    }
+                  }}
                   onClick={() => {
                     setActiveTabId(tab.id);
                     if (tab.kind === 'form' && (formSubViews[tab.id] ?? 'design') === 'design') {
@@ -1886,7 +2039,11 @@ export const App: React.FC = () => {
                 onOpenRelatedSymbol={(sym) => handleOpenSymbolDocTab(sym)}
               />
             ) : activeTab.kind === 'diff' && activeTab.diffPayload ? (
-              <DiffViewerPane diff={activeTab.diffPayload} themeMode={themeMode} />
+              <DiffViewerPane
+                diff={activeTab.diffPayload}
+                themeMode={themeMode}
+                onRestoreVersion={handleRestoreCommitFile}
+              />
             ) : activeTab.kind === 'form' && activeTab.formModel ? (
               <FormEditor
                 formTitle={activeTab.title}
@@ -2148,6 +2305,41 @@ export const App: React.FC = () => {
         </div>
       </div>
 
+      {taskProgress && (() => {
+        const isDone = Boolean(taskProgress.done);
+        const elapsedMs = isDone
+          ? taskProgress.done!.durationMs
+          : Math.max(0, progressNow - taskProgress.startedAt);
+        const est = Math.max(1000, taskProgress.estMs);
+        const rawPct = isDone ? 100 : Math.min(95, Math.max(4, Math.round((elapsedMs / est) * 92)));
+        const remSec = Math.max(1, Math.ceil((est - elapsedMs) / 1000));
+        const elapsedSec = (elapsedMs / 1000).toFixed(1);
+        const timeText = isDone
+          ? `${taskProgress.done!.ok ? 'Готово' : 'Ошибка'} за ${elapsedSec} сек`
+          : elapsedMs < est
+            ? `Прошло ${elapsedSec} сек • Осталось ~${remSec} сек`
+            : `Прошло ${elapsedSec} сек • Почти готово...`;
+
+        return (
+          <div className={`task-progress-strip ${isDone ? (taskProgress.done!.ok ? 'done-ok' : 'done-err') : ''}`}>
+            <div className="task-progress-track">
+              <div
+                className={`task-progress-fill ${!isDone ? 'anim' : ''}`}
+                style={{ width: `${rawPct}%` }}
+              />
+            </div>
+            <div className="task-progress-info">
+              <span className="task-progress-label">
+                {isDone ? (taskProgress.done!.ok ? '✓ ' : '✗ ') + taskProgress.done!.text : taskProgress.label}
+              </span>
+              <span className="task-progress-meta">
+                <b>{rawPct}%</b> • {timeText}
+              </span>
+            </div>
+          </div>
+        );
+      })()}
+
       <div className="status-bar">
         <div className="status-left">
           <span>{project?.sourceSets[0]?.configSynonym || 'Нет проекта'}</span>
@@ -2188,6 +2380,7 @@ export const App: React.FC = () => {
       <SettingsModal
         open={settingsOpen}
         settings={oneCSettings}
+        extensions={extensionsList}
         onClose={() => setSettingsOpen(false)}
         onSave={saveSettings}
       />

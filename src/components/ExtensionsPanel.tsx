@@ -109,7 +109,7 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                   onRunExtensionAction(selectedExt, 'dump-cfe');
                 }}
               >
-                <FileDown size={13} /> Сохранить конфигурацию в файл (.cfe)...
+                <FileDown size={13} /> Сохранить расширение из базы в .cfe...
               </div>
               {selectedExt.xmlPath && (
                 <div
@@ -119,7 +119,7 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                     onRunExtensionAction(selectedExt, 'load-and-dump-cfe');
                   }}
                 >
-                  <FileDown size={13} color="#2563eb" /> Загрузить XML и сохранить в .cfe...
+                  <FileDown size={13} color="#2563eb" /> Загрузить в базу и сохранить в .cfe...
                 </div>
               )}
               <div
@@ -129,7 +129,7 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                   onRunExtensionAction(selectedExt, 'load-cfe');
                 }}
               >
-                <FileUp size={13} /> Загрузить конфигурацию из файла (.cfe)...
+                <FileUp size={13} /> Загрузить расширение в базу (из .cfe)...
               </div>
               <div className="onec-ctx-sep" />
               <div
@@ -139,7 +139,7 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                   onRunExtensionAction(selectedExt, 'dump-xml');
                 }}
               >
-                <FolderDown size={13} /> Выгрузить конфигурацию в файлы (XML)...
+                <FolderDown size={13} /> Выгрузить расширение из базы в XML...
               </div>
               <div
                 className="onec-ctx-item"
@@ -148,7 +148,7 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                   onRunExtensionAction(selectedExt, 'load-xml');
                 }}
               >
-                <FolderUp size={13} /> Загрузить конфигурацию из файлов (XML)...
+                <FolderUp size={13} color="#2563eb" /> Загрузить расширение в базу (из XML)...
               </div>
               <div className="onec-ctx-sep" />
               <div
@@ -173,6 +173,13 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
           )}
         </div>
 
+        <button
+          disabled={!selectedExt}
+          onClick={() => selectedExt && onRunExtensionAction(selectedExt, 'load-xml')}
+          title="Загрузить XML-исходники выбранного расширения в базу 1С"
+        >
+          <FolderUp size={13} color="#2563eb" /> Загрузить в базу
+        </button>
         <button onClick={onRefreshLocal} title="Обновить локальный список расширений">
           <RefreshCw size={13} color="#16a34a" /> Обновить
         </button>
@@ -284,7 +291,17 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
               onOpenExtensionInTree(ctxMenu.ext);
             }}
           >
-            <FolderOpen size={13} color="#2563eb" /> Открыть конфигурацию
+            <FolderOpen size={13} color="#2563eb" /> Открыть исходники в дереве
+          </div>
+          <div
+            className="onec-ctx-item"
+            onClick={() => {
+              const target = ctxMenu.ext;
+              setCtxMenu(null);
+              onRunExtensionAction(target, 'load-xml');
+            }}
+          >
+            <FolderUp size={13} color="#2563eb" /> Загрузить расширение в базу (из XML)
           </div>
           <div
             className="onec-ctx-item"
@@ -317,7 +334,7 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                     onRunExtensionAction(target, 'dump-cfe');
                   }}
                 >
-                  <FileDown size={13} /> Сохранить конфигурацию в файл...
+                  <FileDown size={13} /> Сохранить расширение из базы в .cfe...
                 </div>
                 {ctxMenu.ext.xmlPath && (
                   <div
@@ -328,7 +345,7 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                       onRunExtensionAction(target, 'load-and-dump-cfe');
                     }}
                   >
-                    <FileDown size={13} color="#2563eb" /> Загрузить XML и сохранить в .cfe...
+                    <FileDown size={13} color="#2563eb" /> Загрузить в базу и сохранить в .cfe...
                   </div>
                 )}
                 <div
@@ -339,7 +356,7 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                     onRunExtensionAction(target, 'load-cfe');
                   }}
                 >
-                  <FileUp size={13} /> Загрузить конфигурацию из файла...
+                  <FileUp size={13} /> Загрузить расширение в базу (из .cfe)...
                 </div>
                 <div className="onec-ctx-sep" />
                 <div
@@ -350,7 +367,7 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                     onRunExtensionAction(target, 'dump-xml');
                   }}
                 >
-                  <FolderDown size={13} /> Выгрузить конфигурацию в файлы...
+                  <FolderDown size={13} /> Выгрузить расширение из базы в XML...
                 </div>
                 <div
                   className="onec-ctx-item"
@@ -360,7 +377,7 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                     onRunExtensionAction(target, 'load-xml');
                   }}
                 >
-                  <FolderUp size={13} /> Загрузить конфигурацию из файлов...
+                  <FolderUp size={13} color="#2563eb" /> Загрузить расширение в базу (из XML)...
                 </div>
                 <div className="onec-ctx-sep" />
                 <div

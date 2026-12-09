@@ -1,4 +1,4 @@
-import { execFile } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import { promisify } from 'util';
 import fsp from 'fs/promises';
 import os from 'os';
@@ -35,30 +35,124 @@ export interface GitDiffResult {
   modified: string;
   originalLabel: string;
   modifiedLabel: string;
+  commitHash?: string;
+}
+
+async function clearStaleIndexLock(cwd: string): Promise<void> {
+  try {
+    const lockPath = path.join(cwd, '.git', 'index.lock');
+    const st = await fsp.stat(lockPath);
+    if (Date.now() - st.mtimeMs > 15000) {
+      await fsp.rm(lockPath, { force: true });
+    }
+  } catch {
+    // no lock file
+  }
+}
+
+function runGitSpawn(cwd: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(
+      'git',
+      ['-c', 'core.quotepath=false', '-c', 'core.safecrlf=false', '-c', 'gc.auto=0', ...args],
+      { cwd, windowsHide: true }
+    );
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const finish = (code: number) => {
+      if (settled) return;
+      settled = true;
+      resolve({ code, stdout, stderr });
+    };
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (stdout.length < 256 * 1024) stdout += chunk.toString('utf8');
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      if (stderr.length < 256 * 1024) stderr += chunk.toString('utf8');
+    });
+    child.on('error', (err) => {
+      stderr = err.message;
+      finish(1);
+    });
+    child.on('close', (code) => finish(code ?? 1));
+    // Fallback on 'exit' so detached child processes (e.g. git gc) never hang the promise
+    child.on('exit', (code) => {
+      setTimeout(() => finish(code ?? 1), 150);
+    });
+  });
 }
 
 async function runGit(
   cwd: string,
   args: string[],
   timeoutMs = 15000,
-  maxBuffer = 16 * 1024 * 1024
+  maxBuffer = 64 * 1024 * 1024
 ): Promise<string> {
-  const { stdout } = await execFileAsync('git', ['-c', 'core.quotepath=false', ...args], {
-    cwd,
-    maxBuffer,
-    timeout: timeoutMs,
-    windowsHide: true,
-  });
+  const { stdout } = await execFileAsync(
+    'git',
+    ['-c', 'core.quotepath=false', '-c', 'core.safecrlf=false', ...args],
+    {
+      cwd,
+      maxBuffer,
+      timeout: timeoutMs,
+      windowsHide: true,
+    }
+  );
   return stdout;
+}
+
+function translateGitError(raw: string): string {
+  const cleaned = raw
+    .split(/\r?\n/)
+    .filter((line) => !/^warning:\s+in the working copy of/i.test(line.trim()))
+    .join('\n')
+    .trim();
+
+  const text = cleaned || raw.trim();
+  const low = text.toLowerCase();
+
+  if (low.includes('index.lock') && (low.includes('file exists') || low.includes('unable to create'))) {
+    return 'Репозиторий занят другим процессом Git (обнаружен файл блокировки .git/index.lock). Подождите пару секунд и повторите.';
+  }
+  if (low.includes('nothing to commit') || low.includes('nothing added to commit')) {
+    return 'Нет изменений для коммита — все файлы уже зафиксированы.';
+  }
+  if (low.includes('author identity unknown') || low.includes('please tell me who you are')) {
+    return 'Не заданы имя и email автора Git (user.name / user.email).';
+  }
+  if (low.includes('not a git repository')) {
+    return 'В этой папке не инициализирован Git-репозиторий.';
+  }
+  if (low.includes('did not match any file') || low.includes('pathspec')) {
+    return 'Указанный файл не найден в истории или индексе Git.';
+  }
+  if (low.includes('permission denied') || low.includes('unable to unlink') || low.includes('access is denied')) {
+    return 'Нет доступа к файлу: возможно, он открыт или заблокирован другой программой.';
+  }
+  if (low.includes('enoent') || low.includes('not recognized')) {
+    return 'Git не найден на компьютере. Установите Git for Windows и перезапустите редактор.';
+  }
+  if (low.includes('etimedout') || low.includes('timed out') || /^command failed:\s*git/i.test(text)) {
+    return 'Операция Git прервана (слишком много файлов или превышено время ожидания). Проверьте .gitignore.';
+  }
+  if (low.includes('cannot lock ref') || low.includes('bad revision')) {
+    return 'Не удалось прочитать указанный коммит или ветку Git.';
+  }
+  if (low.includes('merge conflict') || low.includes('unmerged')) {
+    return 'В репозитории есть неразрешённые конфликты слияния.';
+  }
+
+  return text ? `Ошибка Git: ${text}` : 'Неизвестная ошибка Git.';
 }
 
 function formatGitErr(err: unknown): string {
   if (err && typeof err === 'object') {
-    const e = err as { stderr?: string; message?: string };
-    if (e.stderr && e.stderr.trim()) return e.stderr.trim();
-    if (e.message) return e.message;
+    const e = err as { stderr?: string; stdout?: string; message?: string };
+    const raw = (e.stderr && e.stderr.trim()) || (e.stdout && e.stdout.trim()) || e.message || String(err);
+    return translateGitError(raw);
   }
-  return String(err);
+  return translateGitError(String(err));
 }
 
 function mapStatusChar(ch: string): GitChangedFile['status'] {
@@ -150,12 +244,13 @@ export async function gitInitRepo(rootPath: string): Promise<{ ok: boolean; mess
     await runGit(rootPath, ['init']);
     return { ok: true, message: 'Git-репозиторий инициализирован.' };
   } catch (err) {
-    return { ok: false, message: String(err) };
+    return { ok: false, message: formatGitErr(err) };
   }
 }
 
 export async function gitStageFile(rootPath: string, relPath: string): Promise<{ ok: boolean; message?: string }> {
   try {
+    await clearStaleIndexLock(rootPath);
     await runGit(rootPath, ['add', '--', relPath], 30000);
     return { ok: true };
   } catch (err) {
@@ -165,6 +260,7 @@ export async function gitStageFile(rootPath: string, relPath: string): Promise<{
 
 export async function gitUnstageFile(rootPath: string, relPath: string): Promise<{ ok: boolean; message?: string }> {
   try {
+    await clearStaleIndexLock(rootPath);
     try {
       await runGit(rootPath, ['reset', 'HEAD', '--', relPath], 15000);
     } catch {
@@ -197,15 +293,24 @@ export async function gitDiscardFile(
 export async function gitCommitChanges(
   rootPath: string,
   message: string,
-  stageAllIfEmpty = true
+  stageAll = false
 ): Promise<{ ok: boolean; message: string }> {
   const cleanMsg = message.trim();
   if (!cleanMsg) return { ok: false, message: 'Введите сообщение коммита.' };
   try {
-    if (stageAllIfEmpty) {
-      const stagedCheck = await runGit(rootPath, ['diff', '--cached', '--name-only'], 10000);
+    await clearStaleIndexLock(rootPath);
+    if (stageAll) {
+      const addRes = await runGitSpawn(rootPath, ['add', '-A']);
+      if (addRes.code !== 0) {
+        return { ok: false, message: translateGitError(addRes.stderr || addRes.stdout || 'Ошибка индексации файлов') };
+      }
+    } else {
+      const stagedCheck = await runGit(rootPath, ['diff', '--cached', '--name-only'], 15000);
       if (!stagedCheck.trim()) {
-        await runGit(rootPath, ['add', '-A'], 30000);
+        const addRes = await runGitSpawn(rootPath, ['add', '-A']);
+        if (addRes.code !== 0) {
+          return { ok: false, message: translateGitError(addRes.stderr || addRes.stdout || 'Ошибка индексации файлов') };
+        }
       }
     }
 
@@ -228,8 +333,14 @@ export async function gitCommitChanges(
     if (!hasName) identityArgs.push('-c', `user.name=${fallbackUser}`);
     if (!hasEmail) identityArgs.push('-c', `user.email=${fallbackUser}@local`);
 
-    const out = await runGit(rootPath, [...identityArgs, 'commit', '-m', cleanMsg], 30000);
-    return { ok: true, message: out.trim() || 'Коммит создан.' };
+    const commitRes = await runGitSpawn(rootPath, [...identityArgs, 'commit', '-m', cleanMsg]);
+    if (commitRes.code !== 0) {
+      return {
+        ok: false,
+        message: translateGitError(commitRes.stderr || commitRes.stdout || 'Ошибка создания коммита'),
+      };
+    }
+    return { ok: true, message: `Коммит «${cleanMsg}» успешно создан.` };
   } catch (err) {
     return { ok: false, message: formatGitErr(err) };
   }
@@ -264,10 +375,11 @@ export async function gitGetWorkingDiff(rootPath: string, relPath: string): Prom
 
 export async function gitGetCommitFiles(rootPath: string, hash: string): Promise<{ relPath: string; status: string }[]> {
   try {
-    const out = await runGit(rootPath, ['diff-tree', '--no-commit-id', '--name-status', '-r', hash]);
+    const out = await runGit(rootPath, ['diff-tree', '--root', '--no-commit-id', '--name-status', '-r', hash], 30000);
     return out
       .split(/\r?\n/)
       .filter(Boolean)
+      .slice(0, 500)
       .map((line) => {
         const parts = line.split('\t');
         return {
@@ -305,5 +417,20 @@ export async function gitGetCommitFileDiff(
     modified: modified.replace(/^\uFEFF/, ''),
     originalLabel: `${hash.slice(0, 7)}~1: ${gitRel}`,
     modifiedLabel: `${hash.slice(0, 7)}: ${gitRel}`,
+    commitHash: hash,
   };
+}
+
+export async function gitRestoreFileFromCommit(
+  rootPath: string,
+  hash: string,
+  relPath: string
+): Promise<{ ok: boolean; message: string }> {
+  try {
+    const gitRel = relPath.replace(/\\/g, '/');
+    await runGit(rootPath, ['checkout', hash, '--', gitRel], 20000);
+    return { ok: true, message: `Восстановлен файл «${gitRel}» из коммита ${hash.slice(0, 7)}` };
+  } catch (err) {
+    return { ok: false, message: formatGitErr(err) };
+  }
 }
