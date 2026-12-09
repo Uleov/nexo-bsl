@@ -29,7 +29,8 @@
     "dev": "concurrently \"npm run dev:vite\" \"npm run dev:electron\"",
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.electron.json && vite build",
     "start": "npm run build && electron .",
-    "pack": "npm run build && electron-builder --dir"
+    "pack": "npm run build && electron-builder --dir",
+    "dist:win": "npm run build && electron-builder --win"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.6.0",
@@ -55,13 +56,34 @@
   "build": {
     "appId": "com.nexobsl.ide",
     "productName": "Nexo BSL",
+    "directories": {
+      "output": "release"
+    },
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
       "package.json"
     ],
     "win": {
-      "target": "dir"
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "Nexo_BSL_Setup_${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "Nexo_BSL_Portable_${version}.${ext}"
     }
   }
 }
