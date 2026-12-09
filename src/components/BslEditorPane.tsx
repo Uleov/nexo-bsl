@@ -289,6 +289,9 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
         options={{
           readOnly,
           contextmenu: false,
+          padding: { top: 8, bottom: 16 },
+          lineDecorationsWidth: 18,
+          lineNumbersMinChars: 4,
           fontSize: 13.5,
           lineHeight: 20,
           fontFamily: "'Cascadia Code', 'JetBrains Mono', 'Consolas', monospace",

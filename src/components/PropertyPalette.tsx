@@ -16,12 +16,18 @@ import {
   FormParameterNode,
   FormSelection,
   MetadataAttributeProps,
+  MetadataTabularSectionProps,
 } from '../types';
 
 export type PropertyTarget =
   | {
       source: 'metadata-attr';
       attr: MetadataAttributeProps;
+      dirty: boolean;
+    }
+  | {
+      source: 'metadata-ts';
+      ts: MetadataTabularSectionProps;
       dirty: boolean;
     }
   | {
@@ -41,6 +47,9 @@ interface PropertyPaletteProps {
   target: PropertyTarget;
   onChangeMetadataAttr?: (next: MetadataAttributeProps) => void;
   onSaveMetadataAttr?: () => void;
+  onChangeMetadataTs?: (next: MetadataTabularSectionProps) => void;
+  onSaveMetadataTs?: () => void;
+  availableRefTypes?: { value: string; label: string }[];
 }
 
 const EVENT_HINTS: Record<string, string[]> = {
@@ -79,6 +88,9 @@ export const PropertyPalette: React.FC<PropertyPaletteProps> = ({
   target,
   onChangeMetadataAttr,
   onSaveMetadataAttr,
+  onChangeMetadataTs,
+  onSaveMetadataTs,
+  availableRefTypes = [],
 }) => {
   const [search, setSearch] = useState('');
   const [groupByCategory, setGroupByCategory] = useState(true);
@@ -96,6 +108,7 @@ export const PropertyPalette: React.FC<PropertyPaletteProps> = ({
   const titleName = useMemo(() => {
     if (!target) return 'Свойства';
     if (target.source === 'metadata-attr') return `Свойства: ${target.attr.name}`;
+    if (target.source === 'metadata-ts') return `Свойства: ${target.ts.name}`;
     const { selection, model } = target;
     if (!selection || selection.kind === 'form') return 'Свойства: Форма';
     if (selection.kind === 'item') {
@@ -152,6 +165,15 @@ export const PropertyPalette: React.FC<PropertyPaletteProps> = ({
             <Save size={11} /> Сохранить
           </button>
         )}
+        {target.source === 'metadata-ts' && target.dirty && !target.ts.isLocked && (
+          <button
+            className="btn-primary-xs"
+            onClick={onSaveMetadataTs}
+            title="Сохранить изменения табличной части в XML"
+          >
+            <Save size={11} /> Сохранить
+          </button>
+        )}
       </div>
 
       {/* 1C Toolbar: A-Z / Categories + Search */}
@@ -195,7 +217,18 @@ export const PropertyPalette: React.FC<PropertyPaletteProps> = ({
             openGroups={openGroups}
             toggleGroup={toggleGroup}
             matchesSearch={matchesSearch}
+            availableRefTypes={availableRefTypes}
             onChange={(next) => onChangeMetadataAttr?.(next)}
+          />
+        )}
+
+        {target.source === 'metadata-ts' && (
+          <MetadataTsProperties
+            ts={target.ts}
+            openGroups={openGroups}
+            toggleGroup={toggleGroup}
+            matchesSearch={matchesSearch}
+            onChange={(next) => onChangeMetadataTs?.(next)}
           />
         )}
 
@@ -242,9 +275,30 @@ const MetadataAttrProperties: React.FC<{
   openGroups: Record<string, boolean>;
   toggleGroup: (k: string) => void;
   matchesSearch: (l: string) => boolean;
+  availableRefTypes: { value: string; label: string }[];
   onChange: (next: MetadataAttributeProps) => void;
-}> = ({ attr, openGroups, toggleGroup, matchesSearch, onChange }) => {
+}> = ({ attr, openGroups, toggleGroup, matchesSearch, availableRefTypes, onChange }) => {
   const ro = attr.isLocked;
+  const primaryType = attr.rawTypes[0] || 'xs:string';
+  const isString = primaryType === 'xs:string';
+  const isNumber = primaryType === 'xs:decimal';
+  const isDate = primaryType === 'xs:dateTime';
+
+  const handleTypeSelect = (val: string) => {
+    const labelMap: Record<string, string> = {
+      'xs:string': 'Строка',
+      'xs:decimal': 'Число',
+      'xs:dateTime': 'Дата',
+      'xs:boolean': 'Булево',
+    };
+    const refMatch = availableRefTypes.find((r) => r.value === val);
+    onChange({
+      ...attr,
+      rawTypes: [val],
+      typeText: labelMap[val] ?? refMatch?.label ?? val,
+    });
+  };
+
   return (
     <>
       <PropCategory
@@ -294,11 +348,177 @@ const MetadataAttrProperties: React.FC<{
         )}
         {matchesSearch('Тип') && (
           <GridRow label="Тип">
-            <div className="pg-type-box">
-              <span className="pg-type-badge" title={attr.rawTypes.join(', ')}>
-                {attr.typeText}
-              </span>
-            </div>
+            <select
+              value={primaryType}
+              disabled={ro}
+              onChange={(e) => handleTypeSelect(e.target.value)}
+            >
+              <option value="xs:string">Строка</option>
+              <option value="xs:decimal">Число</option>
+              <option value="xs:dateTime">Дата</option>
+              <option value="xs:boolean">Булево</option>
+              {availableRefTypes.length > 0 && (
+                <optgroup label="Ссылки на объекты конфигурации">
+                  {availableRefTypes.map((rt) => (
+                    <option key={rt.value} value={rt.value}>
+                      {rt.label}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {!['xs:string', 'xs:decimal', 'xs:dateTime', 'xs:boolean'].includes(primaryType) &&
+                !availableRefTypes.some((r) => r.value === primaryType) && (
+                  <option value={primaryType}>{attr.typeText || primaryType}</option>
+                )}
+            </select>
+          </GridRow>
+        )}
+        {isString && matchesSearch('Длина') && (
+          <GridRow label="Длина">
+            <input
+              type="number"
+              min={0}
+              max={1024}
+              value={attr.unlimitedLength ? 0 : Number(attr.stringLength ?? 10)}
+              disabled={ro || Boolean(attr.unlimitedLength)}
+              onChange={(e) => onChange({ ...attr, stringLength: e.target.value, unlimitedLength: false })}
+            />
+          </GridRow>
+        )}
+        {isString && matchesSearch('Допустимая длина') && (
+          <GridRow label="Допустимая длина">
+            <select
+              value={attr.allowedLength || 'Variable'}
+              disabled={ro}
+              onChange={(e) =>
+                onChange({ ...attr, allowedLength: e.target.value as 'Variable' | 'Fixed' })
+              }
+            >
+              <option value="Variable">Переменная</option>
+              <option value="Fixed">Фиксированная</option>
+            </select>
+          </GridRow>
+        )}
+        {isString && matchesSearch('Неограниченная длина') && (
+          <GridRow label="Неограниченная длина">
+            <input
+              type="checkbox"
+              checked={Boolean(attr.unlimitedLength)}
+              disabled={ro}
+              onChange={(e) =>
+                onChange({
+                  ...attr,
+                  unlimitedLength: e.target.checked,
+                  stringLength: e.target.checked ? '0' : attr.stringLength === '0' ? '10' : attr.stringLength,
+                })
+              }
+            />
+          </GridRow>
+        )}
+        {isNumber && matchesSearch('Длина') && (
+          <GridRow label="Длина">
+            <input
+              type="number"
+              min={1}
+              max={38}
+              value={Number(attr.numberDigits ?? 10)}
+              disabled={ro}
+              onChange={(e) => onChange({ ...attr, numberDigits: e.target.value })}
+            />
+          </GridRow>
+        )}
+        {isNumber && matchesSearch('Точность') && (
+          <GridRow label="Точность">
+            <input
+              type="number"
+              min={0}
+              max={10}
+              value={Number(attr.numberFraction ?? 0)}
+              disabled={ro}
+              onChange={(e) => onChange({ ...attr, numberFraction: e.target.value })}
+            />
+          </GridRow>
+        )}
+        {isNumber && matchesSearch('Неотрицательное') && (
+          <GridRow label="Неотрицательное">
+            <input
+              type="checkbox"
+              checked={Boolean(attr.numberNonNegative)}
+              disabled={ro}
+              onChange={(e) => onChange({ ...attr, numberNonNegative: e.target.checked })}
+            />
+          </GridRow>
+        )}
+        {isDate && matchesSearch('Состав даты') && (
+          <GridRow label="Состав даты">
+            <select
+              value={attr.dateFractions || 'DateTime'}
+              disabled={ro}
+              onChange={(e) =>
+                onChange({ ...attr, dateFractions: e.target.value as 'Date' | 'Time' | 'DateTime' })
+              }
+            >
+              <option value="Date">Дата</option>
+              <option value="Time">Время</option>
+              <option value="DateTime">Дата и время</option>
+            </select>
+          </GridRow>
+        )}
+      </PropCategory>
+
+      <PropCategory
+        title="Использование:"
+        open={Boolean(openGroups.usage)}
+        onToggle={() => toggleGroup('usage')}
+      >
+        {!attr.tabularSectionName && matchesSearch('Использование') && (
+          <GridRow label="Использование">
+            <select
+              value={attr.use || 'ForItem'}
+              disabled={ro}
+              onChange={(e) => onChange({ ...attr, use: e.target.value })}
+            >
+              <option value="ForItem">Для элемента</option>
+              <option value="ForFolder">Для группы</option>
+              <option value="ForFolderAndItem">Для группы и элемента</option>
+            </select>
+          </GridRow>
+        )}
+        {matchesSearch('Индексировать') && (
+          <GridRow label="Индексировать">
+            <select
+              value={attr.indexing}
+              disabled={ro}
+              onChange={(e) => onChange({ ...attr, indexing: e.target.value })}
+            >
+              <option value="DontIndex">Не индексировать</option>
+              <option value="Index">Индексировать</option>
+              <option value="IndexWithAdditionalOrder">Индексировать с доп. упорядочиванием</option>
+            </select>
+          </GridRow>
+        )}
+        {matchesSearch('Полнотекстовый поиск') && (
+          <GridRow label="Полнотекстовый поиск">
+            <select
+              value={attr.fullTextSearch || 'Use'}
+              disabled={ro}
+              onChange={(e) => onChange({ ...attr, fullTextSearch: e.target.value })}
+            >
+              <option value="Use">Использовать</option>
+              <option value="DontUse">Не использовать</option>
+            </select>
+          </GridRow>
+        )}
+        {matchesSearch('Проверка заполнения') && (
+          <GridRow label="Проверка заполнения">
+            <select
+              value={attr.fillChecking}
+              disabled={ro}
+              onChange={(e) => onChange({ ...attr, fillChecking: e.target.value })}
+            >
+              <option value="DontCheck">Не проверять</option>
+              <option value="ShowError">Выдавать ошибку</option>
+            </select>
           </GridRow>
         )}
       </PropCategory>
@@ -308,6 +528,16 @@ const MetadataAttrProperties: React.FC<{
         open={Boolean(openGroups.view)}
         onToggle={() => toggleGroup('view')}
       >
+        {matchesSearch('Режим пароля') && (
+          <GridRow label="Режим пароля">
+            <input
+              type="checkbox"
+              checked={attr.passwordMode}
+              disabled={ro}
+              onChange={(e) => onChange({ ...attr, passwordMode: e.target.checked })}
+            />
+          </GridRow>
+        )}
         {matchesSearch('Подсказка') && (
           <GridRow label="Подсказка">
             <textarea
@@ -315,6 +545,16 @@ const MetadataAttrProperties: React.FC<{
               value={attr.toolTip}
               disabled={ro}
               onChange={(e) => onChange({ ...attr, toolTip: e.target.value })}
+            />
+          </GridRow>
+        )}
+        {matchesSearch('Маска') && (
+          <GridRow label="Маска">
+            <input
+              type="text"
+              value={attr.mask || ''}
+              disabled={ro}
+              onChange={(e) => onChange({ ...attr, mask: e.target.value })}
             />
           </GridRow>
         )}
@@ -338,13 +578,63 @@ const MetadataAttrProperties: React.FC<{
             />
           </GridRow>
         )}
-        {matchesSearch('Режим пароля') && (
-          <GridRow label="Режим пароля">
+        {matchesSearch('Расширенное редактирование') && (
+          <GridRow label="Расширенное редактирование">
             <input
               type="checkbox"
-              checked={attr.passwordMode}
+              checked={Boolean(attr.extendedEdit)}
               disabled={ro}
-              onChange={(e) => onChange({ ...attr, passwordMode: e.target.checked })}
+              onChange={(e) => onChange({ ...attr, extendedEdit: e.target.checked })}
+            />
+          </GridRow>
+        )}
+      </PropCategory>
+    </>
+  );
+};
+
+const MetadataTsProperties: React.FC<{
+  ts: MetadataTabularSectionProps;
+  openGroups: Record<string, boolean>;
+  toggleGroup: (k: string) => void;
+  matchesSearch: (l: string) => boolean;
+  onChange: (next: MetadataTabularSectionProps) => void;
+}> = ({ ts, openGroups, toggleGroup, matchesSearch, onChange }) => {
+  const ro = ts.isLocked;
+  return (
+    <>
+      <PropCategory
+        title="Основные:"
+        open={Boolean(openGroups.main)}
+        onToggle={() => toggleGroup('main')}
+      >
+        {matchesSearch('Имя') && (
+          <GridRow label="Имя">
+            <input
+              type="text"
+              value={ts.name}
+              disabled={ro}
+              onChange={(e) => onChange({ ...ts, name: e.target.value })}
+            />
+          </GridRow>
+        )}
+        {matchesSearch('Синоним') && (
+          <GridRow label="Синоним">
+            <input
+              type="text"
+              value={ts.synonym}
+              disabled={ro}
+              onChange={(e) => onChange({ ...ts, synonym: e.target.value })}
+            />
+          </GridRow>
+        )}
+        {matchesSearch('Комментарий') && (
+          <GridRow label="Комментарий">
+            <input
+              type="text"
+              value={ts.comment}
+              disabled={ro}
+              onChange={(e) => onChange({ ...ts, comment: e.target.value })}
             />
           </GridRow>
         )}
@@ -355,29 +645,46 @@ const MetadataAttrProperties: React.FC<{
         open={Boolean(openGroups.usage)}
         onToggle={() => toggleGroup('usage')}
       >
+        {matchesSearch('Использование') && (
+          <GridRow label="Использование">
+            <select
+              value={ts.use || 'ForItem'}
+              disabled={ro}
+              onChange={(e) => onChange({ ...ts, use: e.target.value })}
+            >
+              <option value="ForItem">Для элемента</option>
+              <option value="ForFolder">Для группы</option>
+              <option value="ForFolderAndItem">Для группы и элемента</option>
+            </select>
+          </GridRow>
+        )}
         {matchesSearch('Проверка заполнения') && (
           <GridRow label="Проверка заполнения">
             <select
-              value={attr.fillChecking}
+              value={ts.fillChecking || 'DontCheck'}
               disabled={ro}
-              onChange={(e) => onChange({ ...attr, fillChecking: e.target.value })}
+              onChange={(e) => onChange({ ...ts, fillChecking: e.target.value })}
             >
               <option value="DontCheck">Не проверять</option>
               <option value="ShowError">Выдавать ошибку</option>
             </select>
           </GridRow>
         )}
-        {matchesSearch('Индексирование') && (
-          <GridRow label="Индексирование">
-            <select
-              value={attr.indexing}
+      </PropCategory>
+
+      <PropCategory
+        title="Представление:"
+        open={Boolean(openGroups.view)}
+        onToggle={() => toggleGroup('view')}
+      >
+        {matchesSearch('Подсказка') && (
+          <GridRow label="Подсказка">
+            <textarea
+              rows={2}
+              value={ts.toolTip}
               disabled={ro}
-              onChange={(e) => onChange({ ...attr, indexing: e.target.value })}
-            >
-              <option value="DontIndex">Не индексировать</option>
-              <option value="Index">Индексировать</option>
-              <option value="IndexWithAdditionalOrder">Индексировать с доп. упорядочиванием</option>
-            </select>
+              onChange={(e) => onChange({ ...ts, toolTip: e.target.value })}
+            />
           </GridRow>
         )}
       </PropCategory>

@@ -7,10 +7,19 @@ import {
   loadObjectDetails,
   openProject,
   readTextFile,
-  saveMetadataAttributeProps,
   searchCodeInFolder,
   writeTextFile,
 } from './oneCParser';
+import {
+  addMetadataChild,
+  createMetadataObject,
+  deleteMetadataChild,
+  deleteMetadataObject,
+  loadMetadataObjectModel,
+  saveMetadataAttributePropsFull,
+  saveMetadataObjectModel,
+  saveMetadataTabularSectionProps,
+} from './metadataEditor';
 import { loadFormModel, saveFormModel } from './formXml';
 import {
   exportExtensionToCfe,
@@ -32,7 +41,16 @@ import {
   gitStageFile,
   gitUnstageFile,
 } from './gitService';
-import { FormModel, IndexedObject, MetadataAttributeProps, OneCSettings, SourceSetInfo } from './types';
+import {
+  FormModel,
+  IndexedObject,
+  MetadataAttributeProps,
+  MetadataCategoryKey,
+  MetadataObjectModel,
+  MetadataTabularSectionProps,
+  OneCSettings,
+  SourceSetInfo,
+} from './types';
 
 let mainWindow: BrowserWindow | null = null;
 let activeWatcher: fs.FSWatcher | null = null;
@@ -87,9 +105,9 @@ function createWindow(): void {
     backgroundColor: '#eae8e0',
     titleBarStyle: 'hidden',
     titleBarOverlay: {
-      color: '#e6e4dc',
+      color: '#f0efe9',
       symbolColor: '#1f1f1f',
-      height: 32,
+      height: 30,
     },
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -196,7 +214,58 @@ function registerIpc(): void {
   });
 
   ipcMain.handle('ide:saveMetadataAttribute', async (_e, attr: MetadataAttributeProps) => {
-    await saveMetadataAttributeProps(attr);
+    await saveMetadataAttributePropsFull(attr);
+    return true;
+  });
+
+  ipcMain.handle('ide:saveMetadataTabularSection', async (_e, ts: MetadataTabularSectionProps) => {
+    await saveMetadataTabularSectionProps(ts);
+    return true;
+  });
+
+  ipcMain.handle(
+    'ide:createMetadataObject',
+    async (_e, sourceSet: SourceSetInfo, category: MetadataCategoryKey, customName?: string) => {
+      return createMetadataObject(sourceSet, category, customName);
+    }
+  );
+
+  ipcMain.handle('ide:loadMetadataObjectModel', async (_e, obj: IndexedObject, sourceSet: SourceSetInfo) => {
+    return loadMetadataObjectModel(obj, sourceSet);
+  });
+
+  ipcMain.handle('ide:saveMetadataObjectModel', async (_e, model: MetadataObjectModel) => {
+    return saveMetadataObjectModel(model);
+  });
+
+  ipcMain.handle(
+    'ide:addMetadataChild',
+    async (
+      _e,
+      objectXmlPath: string,
+      kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue' | 'Form' | 'Module',
+      options?: { tabularSectionName?: string; name?: string; moduleKind?: string }
+    ) => {
+      return addMetadataChild(objectXmlPath, kind, options);
+    }
+  );
+
+  ipcMain.handle(
+    'ide:deleteMetadataChild',
+    async (
+      _e,
+      objectXmlPath: string,
+      kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue',
+      uuid: string,
+      tabularSectionName?: string
+    ) => {
+      await deleteMetadataChild(objectXmlPath, kind, uuid, tabularSectionName);
+      return true;
+    }
+  );
+
+  ipcMain.handle('ide:deleteMetadataObject', async (_e, sourceSet: SourceSetInfo, obj: IndexedObject) => {
+    await deleteMetadataObject(sourceSet, obj);
     return true;
   });
 
@@ -283,8 +352,8 @@ function registerIpc(): void {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setTitleBarOverlay(
         mode === 'light'
-          ? { color: '#e6e4dc', symbolColor: '#1f1f1f', height: 32 }
-          : { color: '#1e2025', symbolColor: '#c8cdd5', height: 32 }
+          ? { color: '#f0efe9', symbolColor: '#1f1f1f', height: 30 }
+          : { color: '#1e2025', symbolColor: '#c8cdd5', height: 30 }
       );
     }
   });

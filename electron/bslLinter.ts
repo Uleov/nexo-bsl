@@ -147,6 +147,58 @@ export function checkBslContent(
       currentDirective = '';
     }
 
+    // Check bare standalone identifier / typo (e.g. "КонецПроцедурыЫ")
+    const bareId = trimmed.match(/^([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*)\s*;?$/);
+    if (bareId) {
+      const word = bareId[1];
+      const low = word.toLowerCase();
+      const validStandalone = new Set([
+        'возврат', 'return', 'иначе', 'else', 'исключение', 'except',
+        'продолжить', 'continue', 'прервать', 'break', 'попытка', 'try',
+        'конецесли', 'endif', 'конеццикла', 'enddo', 'конецпопытки', 'endtry',
+        'конецпроцедуры', 'endprocedure', 'конецфункции', 'endfunction',
+        'вызватьисключение', 'raise',
+      ]);
+      if (!validStandalone.has(low)) {
+        diags.push({
+          filePath,
+          relativePath,
+          line: lineNum,
+          column: Math.max(1, raw.indexOf(word) + 1),
+          severity: 'error',
+          message: `Синтаксическая ошибка: неизвестный оператор «${word}»`,
+        });
+        continue;
+      }
+    }
+
+    // Check typo in method header (e.g. "Процедувра Имя()")
+    if (!procHeader) {
+      const badHeader = trimmed.match(
+        /^([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*)\s+[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*\s*\(/
+      );
+      if (badHeader) {
+        const kw = badHeader[1].toLowerCase();
+        const validStarters = new Set([
+          'если', 'if', 'иначеесли', 'elsif', 'пока', 'while', 'возврат', 'return',
+          'вызватьисключение', 'raise', 'новый', 'new', 'ждать', 'await', 'не', 'not',
+          'выполнить', 'execute', 'добавитьобработчик', 'addhandler', 'удалитьобработчик', 'removehandler',
+          'перейти', 'goto',
+        ]);
+        if (!validStarters.has(kw)) {
+          diags.push({
+            filePath,
+            relativePath,
+            line: lineNum,
+            column: Math.max(1, raw.indexOf(badHeader[1]) + 1),
+            severity: 'error',
+            message: `Синтаксическая ошибка: неизвестное ключевое слово «${badHeader[1]}»`,
+          });
+          continue;
+        }
+      }
+    }
+
     // Block token balance
     const tokens = code.match(tokenRx) ?? [];
     for (const tok of tokens) {

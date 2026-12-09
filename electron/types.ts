@@ -83,8 +83,16 @@ export interface MetadataAttributeProps {
   typeText: string;
   rawTypes: string[];
   stringLength?: string;
+  allowedLength?: 'Variable' | 'Fixed';
+  unlimitedLength?: boolean;
   numberDigits?: string;
   numberFraction?: string;
+  numberNonNegative?: boolean;
+  dateFractions?: 'Date' | 'Time' | 'DateTime';
+  use?: string;
+  fullTextSearch?: string;
+  mask?: string;
+  extendedEdit?: boolean;
   toolTip: string;
   format: string;
   editFormat: string;
@@ -92,6 +100,73 @@ export interface MetadataAttributeProps {
   passwordMode: boolean;
   fillChecking: string;
   indexing: string;
+  isLocked: boolean;
+}
+
+export interface MetadataTabularSectionProps {
+  objectXmlPath: string;
+  uuid: string;
+  name: string;
+  synonym: string;
+  comment: string;
+  toolTip: string;
+  fillChecking: string;
+  use: string;
+  isLocked: boolean;
+  attributes: MetadataAttributeProps[];
+}
+
+export interface MetadataSubsystemEntry {
+  name: string;
+  synonym: string;
+  xmlPath: string;
+  included: boolean;
+}
+
+export interface MetadataObjectModel {
+  sourceSetAbsPath: string;
+  sourceSetName: string;
+  isExtension: boolean;
+  category: MetadataCategoryKey;
+  xmlTag: string;
+  xmlPath: string;
+  dirPath: string;
+  uuid: string;
+  name: string;
+  synonym: string;
+  comment: string;
+  objectPresentation: string;
+  extendedObjectPresentation: string;
+  listPresentation: string;
+  extendedListPresentation: string;
+  explanation: string;
+  hierarchical?: boolean;
+  hierarchyType?: 'HierarchyFoldersAndItems' | 'HierarchyOfItems';
+  codeLength?: number;
+  descriptionLength?: number;
+  codeType?: 'String' | 'Number';
+  numberLength?: number;
+  numberType?: 'String' | 'Number';
+  numberPeriodicity?: 'Nonperiodical' | 'Year' | 'Quarter' | 'Month' | 'Day';
+  posting?: 'Allow' | 'Deny';
+  periodicity?: 'Nonperiodical' | 'Second' | 'Day' | 'Month' | 'Quarter' | 'Year' | 'RecorderPosition';
+  writeMode?: 'Independent' | 'RecorderSubordinate';
+  registerType?: 'Balance' | 'Turnovers';
+  global?: boolean;
+  clientManagedApplication?: boolean;
+  server?: boolean;
+  serverCall?: boolean;
+  privileged?: boolean;
+  externalConnection?: boolean;
+  clientOrdinaryApplication?: boolean;
+  subsystems: MetadataSubsystemEntry[];
+  attributes: MetadataAttributeProps[];
+  dimensions: MetadataAttributeProps[];
+  resources: MetadataAttributeProps[];
+  tabularSections: MetadataTabularSectionProps[];
+  enumValues: { uuid: string; name: string; synonym: string; comment: string }[];
+  forms: { name: string; synonym: string; formXmlPath: string; modulePath: string }[];
+  modules: { label: string; kind: string; filePath: string; exists: boolean }[];
   isLocked: boolean;
 }
 

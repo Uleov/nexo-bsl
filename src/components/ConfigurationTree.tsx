@@ -8,15 +8,20 @@ import {
   FileUp,
   FolderDown,
   FolderUp,
+  LayoutTemplate,
   Lock,
+  Plus,
   Puzzle,
   Search,
+  Settings2,
+  Trash2,
 } from 'lucide-react';
 import {
   CategorySummary,
   ExtensionActionKind,
   IndexedObject,
   MetadataAttributeProps,
+  MetadataCategoryKey,
   ObjectDetails,
   ProjectInfo,
   SourceSetInfo,
@@ -33,6 +38,20 @@ import {
   IconTabularSection,
   IconTemplateNode,
 } from './MetaIcons';
+
+const CREATABLE_CATEGORIES: { key: MetadataCategoryKey; label: string }[] = [
+  { key: 'Catalogs', label: 'Справочник' },
+  { key: 'Documents', label: 'Документ' },
+  { key: 'CommonModules', label: 'Общий модуль' },
+  { key: 'InformationRegisters', label: 'Регистр сведений' },
+  { key: 'AccumulationRegisters', label: 'Регистр накопления' },
+  { key: 'Enums', label: 'Перечисление' },
+  { key: 'Constants', label: 'Константа' },
+  { key: 'DataProcessors', label: 'Обработка' },
+  { key: 'Reports', label: 'Отчёт' },
+];
+
+const CREATABLE_SET = new Set<MetadataCategoryKey>(CREATABLE_CATEGORIES.map((c) => c.key));
 
 interface ConfigurationTreeProps {
   project: ProjectInfo | null;
@@ -52,6 +71,14 @@ interface ConfigurationTreeProps {
   onOpenTextFile: (filePath: string, title: string) => void;
   onRunSourceSetExtAction?: (ss: SourceSetInfo, action: ExtensionActionKind, forcePickDir?: boolean) => void;
   onOpenExtensionsPanel?: () => void;
+  onCreateMetadataObject?: (ss: SourceSetInfo, category: MetadataCategoryKey) => void;
+  onOpenMetadataEditor?: (obj: IndexedObject, ss: SourceSetInfo) => void;
+  onDeleteMetadataObject?: (obj: IndexedObject, ss: SourceSetInfo) => void;
+  onAddMetadataChildToObj?: (
+    obj: IndexedObject,
+    ss: SourceSetInfo,
+    kind: 'Attribute' | 'TabularSection' | 'Form'
+  ) => void;
 }
 
 export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
@@ -66,15 +93,55 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
   onOpenTextFile,
   onRunSourceSetExtAction,
   onOpenExtensionsPanel,
+  onCreateMetadataObject,
+  onOpenMetadataEditor,
+  onDeleteMetadataObject,
+  onAddMetadataChildToObj,
 }) => {
   const [filter, setFilter] = useState('');
-  const [extCtxMenu, setExtCtxMenu] = useState<{ x: number; y: number; ss: SourceSetInfo } | null>(null);
+  const [extCtxMenu, setExtCtxMenu] = useState<{
+    x: number;
+    y: number;
+    ss: SourceSetInfo;
+    addSubOpen?: boolean;
+  } | null>(null);
+  const [catCtxMenu, setCatCtxMenu] = useState<{
+    x: number;
+    y: number;
+    ss: SourceSetInfo;
+    category: MetadataCategoryKey;
+    label: string;
+  } | null>(null);
+  const [objCtxMenu, setObjCtxMenu] = useState<{
+    x: number;
+    y: number;
+    ss: SourceSetInfo;
+    obj: IndexedObject;
+  } | null>(null);
+  const [focusedCat, setFocusedCat] = useState<{ ss: SourceSetInfo; category: MetadataCategoryKey } | null>(null);
 
   useEffect(() => {
-    const close = () => setExtCtxMenu(null);
+    const close = () => {
+      setExtCtxMenu(null);
+      setCatCtxMenu(null);
+      setObjCtxMenu(null);
+    };
     window.addEventListener('click', close);
     return () => window.removeEventListener('click', close);
   }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Insert' && focusedCat && !focusedCat.ss.isSupportLocked && onCreateMetadataObject) {
+        const tag = (document.activeElement?.tagName || '').toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+        e.preventDefault();
+        onCreateMetadataObject(focusedCat.ss, focusedCat.category);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [focusedCat, onCreateMetadataObject]);
   const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({
     'set:main': true,
     'files:root': false,
@@ -198,13 +265,15 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                 className="tree-row tree-row-root"
                 onClick={() => toggle(setKey)}
                 onContextMenu={(e) => {
-                  if (!isExt || !onRunSourceSetExtAction) return;
                   e.preventDefault();
                   e.stopPropagation();
+                  setCatCtxMenu(null);
+                  setObjCtxMenu(null);
                   setExtCtxMenu({
                     x: Math.min(e.clientX, window.innerWidth - 310),
-                    y: Math.min(e.clientY, window.innerHeight - 250),
+                    y: Math.min(e.clientY, window.innerHeight - 280),
                     ss,
+                    addSubOpen: false,
                   });
                 }}
                 title={isExt ? `${ss.configSynonym} (ПКМ — загрузить/выгрузить расширение)` : ss.configSynonym}
@@ -230,7 +299,30 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                   const isCatOpen = Boolean(expandedNodes[catKey] || q);
                   return (
                     <div key={cat.key}>
-                      <div className="tree-row indent-1" onClick={() => toggle(catKey)}>
+                      <div
+                        className={`tree-row indent-1 ${
+                          focusedCat?.ss.name === ss.name && focusedCat?.category === cat.key ? 'tree-row-focused' : ''
+                        }`}
+                        onClick={() => {
+                          if (CREATABLE_SET.has(cat.key)) setFocusedCat({ ss, category: cat.key });
+                          toggle(catKey);
+                        }}
+                        onContextMenu={(e) => {
+                          if (!CREATABLE_SET.has(cat.key) || !onCreateMetadataObject) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setExtCtxMenu(null);
+                          setObjCtxMenu(null);
+                          setFocusedCat({ ss, category: cat.key });
+                          setCatCtxMenu({
+                            x: Math.min(e.clientX, window.innerWidth - 240),
+                            y: Math.min(e.clientY, window.innerHeight - 100),
+                            ss,
+                            category: cat.key,
+                            label: cat.label,
+                          });
+                        }}
+                      >
                         {isCatOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                         <IconCategory category={cat.key} />
                         <span className="tree-label">
@@ -251,6 +343,18 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                 className="tree-row indent-2"
                                 onClick={(e) => handleToggleObject(obj, e)}
                                 onDoubleClick={() => handleOpenObjectDoubleClick(obj, cat.label)}
+                                onContextMenu={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  setExtCtxMenu(null);
+                                  setCatCtxMenu(null);
+                                  setObjCtxMenu({
+                                    x: Math.min(e.clientX, window.innerWidth - 280),
+                                    y: Math.min(e.clientY, window.innerHeight - 220),
+                                    ss,
+                                    obj,
+                                  });
+                                }}
                                 title={`${obj.name} (${obj.synonym})`}
                               >
                                 {isObjOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
@@ -588,64 +692,101 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
         )}
       </div>
 
-      {extCtxMenu && onRunSourceSetExtAction && (
+      {extCtxMenu && (
         <div
           className="onec-ctx-menu"
           style={{ left: extCtxMenu.x, top: extCtxMenu.y }}
           onClick={(e) => e.stopPropagation()}
         >
-          <div
-            className="onec-ctx-item"
-            onClick={() => {
-              const target = extCtxMenu.ss;
-              setExtCtxMenu(null);
-              onRunSourceSetExtAction(target, 'load-xml', false);
-            }}
-          >
-            <FolderUp size={13} color="#2563eb" /> Загрузить расширение в базу
-          </div>
-          <div
-            className="onec-ctx-item"
-            onClick={() => {
-              const target = extCtxMenu.ss;
-              setExtCtxMenu(null);
-              onRunSourceSetExtAction(target, 'load-xml', true);
-            }}
-          >
-            <FolderUp size={13} /> Загрузить расширение из файлов...
-          </div>
-          <div
-            className="onec-ctx-item"
-            onClick={() => {
-              const target = extCtxMenu.ss;
-              setExtCtxMenu(null);
-              onRunSourceSetExtAction(target, 'dump-xml');
-            }}
-          >
-            <FolderDown size={13} /> Выгрузить расширение в файлы...
-          </div>
-          <div className="onec-ctx-sep" />
-          <div
-            className="onec-ctx-item"
-            onClick={() => {
-              const target = extCtxMenu.ss;
-              setExtCtxMenu(null);
-              onRunSourceSetExtAction(target, 'load-cfe');
-            }}
-          >
-            <FileUp size={13} /> Загрузить расширение из файла (.cfe)...
-          </div>
-          <div
-            className="onec-ctx-item"
-            onClick={() => {
-              const target = extCtxMenu.ss;
-              setExtCtxMenu(null);
-              onRunSourceSetExtAction(target, 'dump-cfe');
-            }}
-          >
-            <FileDown size={13} /> Сохранить расширение в файл (.cfe)...
-          </div>
-          {onOpenExtensionsPanel && (
+          {onCreateMetadataObject && !extCtxMenu.ss.isSupportLocked && (
+            <div
+              className="onec-ctx-item"
+              onMouseEnter={() => setExtCtxMenu((m) => (m ? { ...m, addSubOpen: true } : null))}
+            >
+              <Plus size={13} color="#16a34a" /> Добавить объект метаданных
+              <ChevronRight size={13} style={{ marginLeft: 'auto' }} />
+              {extCtxMenu.addSubOpen && (
+                <div className="onec-ctx-menu onec-ctx-submenu">
+                  {CREATABLE_CATEGORIES.map((c) => (
+                    <div
+                      key={c.key}
+                      className="onec-ctx-item"
+                      onClick={() => {
+                        const target = extCtxMenu.ss;
+                        setExtCtxMenu(null);
+                        setExpandedNodes((p) => ({
+                          ...p,
+                          [`set:${target.name}`]: true,
+                          [`cat:${target.name}:${c.key}`]: true,
+                        }));
+                        onCreateMetadataObject(target, c.key);
+                      }}
+                    >
+                      <IconCategory category={c.key} /> {c.label}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {extCtxMenu.ss.type === 'EXTENSION' && onRunSourceSetExtAction && (
+            <>
+              {onCreateMetadataObject && !extCtxMenu.ss.isSupportLocked && <div className="onec-ctx-sep" />}
+              <div
+                className="onec-ctx-item"
+                onClick={() => {
+                  const target = extCtxMenu.ss;
+                  setExtCtxMenu(null);
+                  onRunSourceSetExtAction(target, 'load-xml', false);
+                }}
+              >
+                <FolderUp size={13} color="#2563eb" /> Применить в базу (из текущей папки)
+              </div>
+              <div className="onec-ctx-sep" />
+              <div
+                className="onec-ctx-item"
+                onClick={() => {
+                  const target = extCtxMenu.ss;
+                  setExtCtxMenu(null);
+                  onRunSourceSetExtAction(target, 'load-cfe');
+                }}
+              >
+                <FileUp size={13} /> Загрузить расширение из файла (.cfe)...
+              </div>
+              <div
+                className="onec-ctx-item"
+                onClick={() => {
+                  const target = extCtxMenu.ss;
+                  setExtCtxMenu(null);
+                  onRunSourceSetExtAction(target, 'load-and-dump-cfe');
+                }}
+              >
+                <FileDown size={13} /> Выгрузить расширение в файл (.cfe)...
+              </div>
+              <div className="onec-ctx-sep" />
+              <div
+                className="onec-ctx-item"
+                onClick={() => {
+                  const target = extCtxMenu.ss;
+                  setExtCtxMenu(null);
+                  onRunSourceSetExtAction(target, 'load-xml', true);
+                }}
+              >
+                <FolderUp size={13} /> Загрузить расширение из файлов (XML)...
+              </div>
+              <div
+                className="onec-ctx-item"
+                onClick={() => {
+                  const target = extCtxMenu.ss;
+                  setExtCtxMenu(null);
+                  onRunSourceSetExtAction(target, 'dump-xml');
+                }}
+              >
+                <FolderDown size={13} /> Выгрузить расширение в файлы (XML)...
+              </div>
+            </>
+          )}
+          {onOpenExtensionsPanel && extCtxMenu.ss.type === 'EXTENSION' && (
             <>
               <div className="onec-ctx-sep" />
               <div
@@ -656,6 +797,110 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                 }}
               >
                 <Puzzle size={13} color="#ca8a04" /> Все расширения конфигурации...
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {catCtxMenu && onCreateMetadataObject && (
+        <div
+          className="onec-ctx-menu"
+          style={{ left: catCtxMenu.x, top: catCtxMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div
+            className={`onec-ctx-item ${catCtxMenu.ss.isSupportLocked ? 'disabled' : ''}`}
+            onClick={() => {
+              if (catCtxMenu.ss.isSupportLocked) return;
+              const { ss, category } = catCtxMenu;
+              setCatCtxMenu(null);
+              setExpandedNodes((p) => ({ ...p, [`cat:${ss.name}:${category}`]: true }));
+              onCreateMetadataObject(ss, category);
+            }}
+          >
+            <Plus size={13} color="#16a34a" />
+            <span>Добавить</span>
+            <span className="onec-ctx-key">Ins</span>
+          </div>
+        </div>
+      )}
+
+      {objCtxMenu && (
+        <div
+          className="onec-ctx-menu"
+          style={{ left: objCtxMenu.x, top: objCtxMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {onOpenMetadataEditor && (
+            <div
+              className="onec-ctx-item"
+              onClick={() => {
+                const { obj, ss } = objCtxMenu;
+                setObjCtxMenu(null);
+                onOpenMetadataEditor(obj, ss);
+              }}
+            >
+              <Settings2 size={13} color="#3b82f6" /> Открыть окно редактирования объекта
+            </div>
+          )}
+          {onAddMetadataChildToObj &&
+            !objCtxMenu.obj.isLocked &&
+            objCtxMenu.obj.category !== 'CommonModules' &&
+            objCtxMenu.obj.category !== 'Constants' && (
+              <>
+                <div className="onec-ctx-sep" />
+                {objCtxMenu.obj.category !== 'Enums' && (
+                  <div
+                    className="onec-ctx-item"
+                    onClick={() => {
+                      const { obj, ss } = objCtxMenu;
+                      setObjCtxMenu(null);
+                      onAddMetadataChildToObj(obj, ss, 'Attribute');
+                    }}
+                  >
+                    <Plus size={13} color="#16a34a" /> Добавить реквизит
+                  </div>
+                )}
+                {(objCtxMenu.obj.category === 'Catalogs' ||
+                  objCtxMenu.obj.category === 'Documents' ||
+                  objCtxMenu.obj.category === 'DataProcessors' ||
+                  objCtxMenu.obj.category === 'Reports') && (
+                  <div
+                    className="onec-ctx-item"
+                    onClick={() => {
+                      const { obj, ss } = objCtxMenu;
+                      setObjCtxMenu(null);
+                      onAddMetadataChildToObj(obj, ss, 'TabularSection');
+                    }}
+                  >
+                    <Plus size={13} color="#16a34a" /> Добавить табличную часть
+                  </div>
+                )}
+                <div
+                  className="onec-ctx-item"
+                  onClick={() => {
+                    const { obj, ss } = objCtxMenu;
+                    setObjCtxMenu(null);
+                    onAddMetadataChildToObj(obj, ss, 'Form');
+                  }}
+                >
+                  <LayoutTemplate size={13} color="#3b82f6" /> Добавить форму
+                </div>
+              </>
+            )}
+          {onDeleteMetadataObject && !objCtxMenu.obj.isLocked && (
+            <>
+              <div className="onec-ctx-sep" />
+              <div
+                className="onec-ctx-item"
+                onClick={() => {
+                  const { obj, ss } = objCtxMenu;
+                  setObjCtxMenu(null);
+                  onDeleteMetadataObject(obj, ss);
+                }}
+              >
+                <Trash2 size={13} color="#dc2626" /> Удалить объект
               </div>
             </>
           )}

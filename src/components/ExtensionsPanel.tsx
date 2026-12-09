@@ -46,6 +46,9 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
   onRunExtensionAction,
 }) => {
   const [selectedId, setSelectedId] = useState<string | null>(extensions[0]?.id ?? null);
+  const [toggleOverrides, setToggleOverrides] = useState<
+    Record<string, { active?: boolean; safeMode?: boolean }>
+  >({});
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
@@ -67,35 +70,29 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
 
   return (
     <div className="ext-manager-root">
-      {/* Window Titlebar */}
-      <div className="ext-win-bar">
-        <IconConfigRoot isExtension={true} />
-        <span>Расширения конфигурации</span>
-        {projectRoot && <span className="ext-win-sub">({projectRoot})</span>}
-      </div>
-
-      {/* 1C Configurator Toolbar */}
-      <div className="onec-pane-toolbar ext-toolbar" onClick={(e) => e.stopPropagation()}>
-        <button onClick={onAddExtensionFolder} title="Добавить папку расширения в список">
-          <Plus size={14} color="#16a34a" /> Добавить
-        </button>
+      {/* Single Clean Action Bar */}
+      <div className="ext-modern-actions" onClick={(e) => e.stopPropagation()}>
         <button
+          className="ext-btn ext-btn-accent"
+          disabled={!selectedExt}
+          onClick={() => selectedExt && onRunExtensionAction(selectedExt, 'load-xml')}
+          title="Загрузить XML-исходники выбранного расширения в базу 1С"
+        >
+          <FolderUp size={13} /> Загрузить в базу
+        </button>
+
+        <button
+          className="ext-btn"
           disabled={!selectedExt || !selectedExt.xmlPath}
           onClick={() => selectedExt && onOpenExtensionInTree(selectedExt)}
           title="Открыть конфигурацию расширения в дереве слева"
         >
-          <FolderOpen size={13} color="#2563eb" /> Открыть конфигурацию
-        </button>
-        <button
-          disabled={!selectedExt}
-          onClick={() => selectedExt && onRunExtensionAction(selectedExt, 'delete-ext')}
-          title="Удалить расширение из базы"
-        >
-          <Trash2 size={13} color="#dc2626" /> Удалить
+          <FolderOpen size={13} /> Открыть в дереве
         </button>
 
         <div className="ext-tb-dropdown-wrap">
           <button
+            className="ext-btn"
             disabled={!selectedExt}
             onClick={() => setCfgToolbarOpen((o) => !o)}
           >
@@ -107,32 +104,30 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                 className="onec-ctx-item"
                 onClick={() => {
                   setCfgToolbarOpen(false);
-                  onRunExtensionAction(selectedExt, 'dump-cfe');
+                  onRunExtensionAction(selectedExt, 'load-cfe');
                 }}
               >
-                <FileDown size={13} /> Сохранить расширение из базы в .cfe...
+                <FileUp size={13} color="#3b82f6" /> Загрузить расширение из файла (.cfe)...
               </div>
-              {selectedExt.xmlPath && (
-                <div
-                  className="onec-ctx-item"
-                  onClick={() => {
-                    setCfgToolbarOpen(false);
-                    onRunExtensionAction(selectedExt, 'load-and-dump-cfe');
-                  }}
-                >
-                  <FileDown size={13} color="#2563eb" /> Загрузить в базу и сохранить в .cfe...
-                </div>
-              )}
               <div
                 className="onec-ctx-item"
                 onClick={() => {
                   setCfgToolbarOpen(false);
-                  onRunExtensionAction(selectedExt, 'load-cfe');
+                  onRunExtensionAction(selectedExt, selectedExt.xmlPath ? 'load-and-dump-cfe' : 'dump-cfe');
                 }}
               >
-                <FileUp size={13} /> Загрузить расширение в базу (из .cfe)...
+                <FileDown size={13} /> Выгрузить расширение в файл (.cfe)...
               </div>
               <div className="onec-ctx-sep" />
+              <div
+                className="onec-ctx-item"
+                onClick={() => {
+                  setCfgToolbarOpen(false);
+                  onRunExtensionAction(selectedExt, 'load-xml', true);
+                }}
+              >
+                <FolderUp size={13} color="#3b82f6" /> Загрузить расширение из файлов (XML)...
+              </div>
               <div
                 className="onec-ctx-item"
                 onClick={() => {
@@ -141,24 +136,6 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                 }}
               >
                 <FolderDown size={13} /> Выгрузить расширение в файлы (XML)...
-              </div>
-              <div
-                className="onec-ctx-item"
-                onClick={() => {
-                  setCfgToolbarOpen(false);
-                  onRunExtensionAction(selectedExt, 'load-xml', false);
-                }}
-              >
-                <FolderUp size={13} color="#2563eb" /> Загрузить расширение в базу (из текущей папки)
-              </div>
-              <div
-                className="onec-ctx-item"
-                onClick={() => {
-                  setCfgToolbarOpen(false);
-                  onRunExtensionAction(selectedExt, 'load-xml', true);
-                }}
-              >
-                <FolderUp size={13} /> Загрузить расширение из файлов (выбрать папку)...
               </div>
               <div className="onec-ctx-sep" />
               <div
@@ -184,38 +161,50 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
         </div>
 
         <button
+          className="ext-btn ext-btn-danger"
           disabled={!selectedExt}
-          onClick={() => selectedExt && onRunExtensionAction(selectedExt, 'load-xml')}
-          title="Загрузить XML-исходники выбранного расширения в базу 1С"
+          onClick={() => selectedExt && onRunExtensionAction(selectedExt, 'delete-ext')}
+          title="Удалить расширение из базы"
         >
-          <FolderUp size={13} color="#2563eb" /> Загрузить в базу
-        </button>
-        <button onClick={onRefreshLocal} title="Обновить локальный список расширений">
-          <RefreshCw size={13} color="#16a34a" /> Обновить
-        </button>
-        <button
-          onClick={onLoadFromInfobase}
-          title="Прочитать список расширений из базы, указанной в Настройках 1С"
-        >
-          <Database size={13} color="#2563eb" /> Прочитать из базы
+          <Trash2 size={13} /> Удалить
         </button>
 
-        <span className="ext-tb-hint">
-          ПКМ по строке — меню выгрузки / загрузки • Двойной клик — открыть в дереве
-        </span>
+        <div className="ext-modern-header-right" style={{ marginLeft: 'auto' }}>
+          <button
+            className="ext-btn"
+            onClick={onLoadFromInfobase}
+            title="Прочитать список расширений из базы, указанной в Настройках 1С"
+          >
+            <Database size={13} color="#3b82f6" /> Прочитать из базы
+          </button>
+          <button
+            className="ext-btn"
+            onClick={onRefreshLocal}
+            title="Обновить локальный список расширений"
+          >
+            <RefreshCw size={13} /> Обновить
+          </button>
+          <button
+            className="ext-btn ext-btn-primary"
+            onClick={onAddExtensionFolder}
+            title="Добавить папку расширения в список"
+          >
+            <Plus size={14} /> Добавить
+          </button>
+        </div>
       </div>
 
-      {/* 1C Extensions Grid */}
+      {/* Modern Clean Table */}
       <div className="ext-grid-wrap">
-        <table className="onec-grid-table">
+        <table className="ext-modern-table">
           <thead>
             <tr>
               <th>Имя</th>
-              <th style={{ width: 90 }}>Версия</th>
-              <th style={{ width: 105 }}>Назначение</th>
-              <th style={{ width: 65 }}>Активно</th>
-              <th style={{ width: 120 }}>Безопасный режим</th>
-              <th style={{ width: 140 }}>Область действия</th>
+              <th style={{ width: 96 }}>Версия</th>
+              <th style={{ width: 120 }}>Назначение</th>
+              <th style={{ width: 84, textAlign: 'center' }}>Активно</th>
+              <th style={{ width: 132, textAlign: 'center' }}>Безопасный режим</th>
+              <th style={{ width: 165 }}>Область действия</th>
               <th>Исходники (XML)</th>
             </tr>
           </thead>
@@ -246,23 +235,69 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                   }}
                 >
                   <td>
-                    <div className="onec-cell-name">
+                    <div className="ext-name-cell">
                       <IconConfigRoot isExtension={true} />
-                      <span className="font-bold">{ext.name}</span>
+                      <span className="ext-name-text">{ext.name}</span>
                       {isCurrentTarget && <span className="ext-active-badge">активно для .cfe</span>}
                       {ext.inDatabase && <span className="ext-db-badge">в базе</span>}
                     </div>
                   </td>
-                  <td>{ext.version}</td>
-                  <td>{ext.purpose}</td>
-                  <td className="center-cell">
-                    <input type="checkbox" readOnly checked={ext.active} />
+                  <td>
+                    {ext.version ? <span className="ext-ver-pill">{ext.version}</span> : <span className="ext-muted">—</span>}
+                  </td>
+                  <td>
+                    <span className="ext-scope-cell">{ext.purpose}</span>
                   </td>
                   <td className="center-cell">
-                    <input type="checkbox" readOnly checked={ext.safeMode} />
+                    {(() => {
+                      const isOn = toggleOverrides[ext.id]?.active ?? ext.active;
+                      return (
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={isOn}
+                          className={`ext-toggle ${isOn ? 'on' : ''}`}
+                          title={isOn ? 'Активно (нажмите, чтобы переключить)' : 'Неактивно (нажмите, чтобы переключить)'}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setToggleOverrides((prev) => ({
+                              ...prev,
+                              [ext.id]: { ...prev[ext.id], active: !isOn },
+                            }));
+                          }}
+                        >
+                          <span className="ext-toggle-thumb" />
+                        </button>
+                      );
+                    })()}
                   </td>
-                  <td>{ext.scope}</td>
-                  <td className="onec-type-cell">{ext.relPath || ext.xmlPath || '—'}</td>
+                  <td className="center-cell">
+                    {(() => {
+                      const isOn = toggleOverrides[ext.id]?.safeMode ?? ext.safeMode;
+                      return (
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={isOn}
+                          className={`ext-toggle ${isOn ? 'on' : ''}`}
+                          title={isOn ? 'Безопасный режим включён' : 'Безопасный режим выключен'}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setToggleOverrides((prev) => ({
+                              ...prev,
+                              [ext.id]: { ...prev[ext.id], safeMode: !isOn },
+                            }));
+                          }}
+                        >
+                          <span className="ext-toggle-thumb" />
+                        </button>
+                      );
+                    })()}
+                  </td>
+                  <td className="ext-scope-cell">{ext.scope}</td>
+                  <td>
+                    <span className="ext-path-pill">{ext.relPath || ext.xmlPath || '—'}</span>
+                  </td>
                 </tr>
               );
             })}
@@ -275,6 +310,19 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
             )}
           </tbody>
         </table>
+      </div>
+
+      {/* Subtle Footer with project path */}
+      <div className="ext-modern-footer">
+        <span>Всего расширений: {extensions.length}</span>
+        {projectRoot && (
+          <span className="ext-footer-path" title={projectRoot}>
+            • {projectRoot}
+          </span>
+        )}
+        <span className="ext-tb-hint">
+          ПКМ по строке — выгрузка / загрузка • Двойной клик — открыть в дереве
+        </span>
       </div>
 
       {/* Right-Click Context Menu 1-to-1 like Screenshot 2 */}
@@ -341,34 +389,32 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                   onClick={() => {
                     const target = ctxMenu.ext;
                     setCtxMenu(null);
-                    onRunExtensionAction(target, 'dump-cfe');
+                    onRunExtensionAction(target, 'load-cfe');
                   }}
                 >
-                  <FileDown size={13} /> Сохранить расширение из базы в .cfe...
+                  <FileUp size={13} color="#2563eb" /> Загрузить расширение из файла (.cfe)...
                 </div>
-                {ctxMenu.ext.xmlPath && (
-                  <div
-                    className="onec-ctx-item"
-                    onClick={() => {
-                      const target = ctxMenu.ext;
-                      setCtxMenu(null);
-                      onRunExtensionAction(target, 'load-and-dump-cfe');
-                    }}
-                  >
-                    <FileDown size={13} color="#2563eb" /> Загрузить в базу и сохранить в .cfe...
-                  </div>
-                )}
                 <div
                   className="onec-ctx-item"
                   onClick={() => {
                     const target = ctxMenu.ext;
                     setCtxMenu(null);
-                    onRunExtensionAction(target, 'load-cfe');
+                    onRunExtensionAction(target, target.xmlPath ? 'load-and-dump-cfe' : 'dump-cfe');
                   }}
                 >
-                  <FileUp size={13} /> Загрузить расширение в базу (из .cfe)...
+                  <FileDown size={13} /> Выгрузить расширение в файл (.cfe)...
                 </div>
                 <div className="onec-ctx-sep" />
+                <div
+                  className="onec-ctx-item"
+                  onClick={() => {
+                    const target = ctxMenu.ext;
+                    setCtxMenu(null);
+                    onRunExtensionAction(target, 'load-xml', true);
+                  }}
+                >
+                  <FolderUp size={13} color="#2563eb" /> Загрузить расширение из файлов (XML)...
+                </div>
                 <div
                   className="onec-ctx-item"
                   onClick={() => {
@@ -379,26 +425,6 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                 >
                   <FolderDown size={13} /> Выгрузить расширение в файлы (XML)...
                 </div>
-                <div
-                  className="onec-ctx-item"
-                  onClick={() => {
-                    const target = ctxMenu.ext;
-                    setCtxMenu(null);
-                    onRunExtensionAction(target, 'load-xml', false);
-                  }}
-                >
-                  <FolderUp size={13} color="#2563eb" /> Загрузить расширение в базу (из текущей папки)
-                </div>
-                <div
-                  className="onec-ctx-item"
-                  onClick={() => {
-                    const target = ctxMenu.ext;
-                    setCtxMenu(null);
-                    onRunExtensionAction(target, 'load-xml', true);
-                  }}
-                >
-                  <FolderUp size={13} /> Загрузить расширение из файлов (выбрать папку)...
-                </div>
                 <div className="onec-ctx-sep" />
                 <div
                   className="onec-ctx-item"
@@ -408,7 +434,7 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                     onCheckModules(target);
                   }}
                 >
-                  <CheckCircle2 size={13} color="#16a34a" /> Проверка модулей
+                  <CheckCircle2 size={13} color="#16a34a" /> Проверка модулей (BSL)
                 </div>
                 <div
                   className="onec-ctx-item"
@@ -418,7 +444,7 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                     onRunExtensionAction(target, 'check-config');
                   }}
                 >
-                  <ShieldAlert size={13} color="#ca8a04" /> Проверка конфигурации...
+                  <ShieldAlert size={13} color="#ca8a04" /> Проверка конфигурации (1cv8)
                 </div>
               </div>
             )}

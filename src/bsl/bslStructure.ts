@@ -1,5 +1,66 @@
 import { BslProblem, BslStructureNode } from '../types';
 
+const STANDALONE_BSL_KEYWORDS = new Set([
+  'возврат',
+  'return',
+  'иначе',
+  'else',
+  'исключение',
+  'except',
+  'продолжить',
+  'continue',
+  'прервать',
+  'break',
+  'попытка',
+  'try',
+  'конецесли',
+  'endif',
+  'конеццикла',
+  'enddo',
+  'конецпопытки',
+  'endtry',
+  'конецпроцедуры',
+  'endprocedure',
+  'конецфункции',
+  'endfunction',
+  'вызватьисключение',
+  'raise',
+]);
+
+function stripLineCommentsAndStrings(
+  rawLine: string,
+  inMultilineStr: boolean
+): { code: string; trimmed: string; nextInMultilineStr: boolean } {
+  let inStr = inMultilineStr;
+  let code = '';
+  for (let i = 0; i < rawLine.length; i++) {
+    const ch = rawLine[i];
+    if (inStr) {
+      if (ch === '"') {
+        if (rawLine[i + 1] === '"') {
+          i++;
+          continue;
+        }
+        inStr = false;
+        code += ' ';
+        continue;
+      }
+      code += ' ';
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      code += ' ';
+      continue;
+    }
+    if (ch === '/' && rawLine[i + 1] === '/') {
+      break;
+    }
+    code += ch;
+  }
+  return { code, trimmed: code.trim(), nextInMultilineStr: inStr };
+}
+
 export function parseBslStructure(code: string): {
   nodes: BslStructureNode[];
   problems: BslProblem[];
@@ -9,8 +70,13 @@ export function parseBslStructure(code: string): {
   const regionStack: BslStructureNode[] = [];
   const problems: BslProblem[] = [];
 
+  const ifStack: number[] = [];
+  const loopStack: number[] = [];
+  const tryStack: number[] = [];
+
   let pendingDirective = '';
   let currentMethod: BslStructureNode | null = null;
+  let inMultilineStr = false;
 
   const pushNode = (node: BslStructureNode) => {
     if (regionStack.length > 0) {
@@ -20,12 +86,32 @@ export function parseBslStructure(code: string): {
     }
   };
 
+  const blockTokenRx =
+    /(?<![а-яА-ЯёЁa-zA-Z0-9_])(Если|If|КонецЕсли|EndIf|Для|For|Пока|While|КонецЦикла|EndDo|Попытка|Try|КонецПопытки|EndTry)(?![а-яА-ЯёЁa-zA-Z0-9_])/gi;
+
   for (let i = 0; i < lines.length; i++) {
     const lineNum = i + 1;
     const raw = lines[i];
-    const trimmed = raw.trim();
+    const rawTrimmed = raw.trim();
 
-    if (!trimmed || trimmed.startsWith('//')) {
+    // Multiline string continuation lines in 1C start with `|`
+    const wasInStr = inMultilineStr;
+    if (wasInStr && !rawTrimmed.startsWith('|') && rawTrimmed !== '') {
+      // Previous line had an unclosed string literal
+      problems.push({
+        line: Math.max(1, lineNum - 1),
+        column: 1,
+        severity: 'error',
+        message: 'Незакрытый строковый литерал (отсутствует закрывающая кавычка ")',
+      });
+      inMultilineStr = false;
+    }
+
+    const stripped = stripLineCommentsAndStrings(raw, inMultilineStr);
+    inMultilineStr = stripped.nextInMultilineStr;
+    const trimmed = stripped.trimmed;
+
+    if (!trimmed) {
       continue;
     }
 
@@ -60,6 +146,10 @@ export function parseBslStructure(code: string): {
       continue;
     }
 
+    if (trimmed.startsWith('#')) {
+      continue;
+    }
+
     if (trimmed.startsWith('&')) {
       pendingDirective = pendingDirective ? `${pendingDirective} ${trimmed}` : trimmed;
       continue;
@@ -70,6 +160,14 @@ export function parseBslStructure(code: string): {
     );
     if (procMatch) {
       const isFunc = /^(?:Асинх\s+|Async\s+)?(?:Функция|Function)/i.test(trimmed);
+      if (currentMethod) {
+        problems.push({
+          line: lineNum,
+          column: 1,
+          severity: 'error',
+          message: `Вложенное объявление «${procMatch[1]}» внутри незакрытого метода «${currentMethod.name}»`,
+        });
+      }
       const methodNode: BslStructureNode = {
         id: `m_${lineNum}_${procMatch[1]}`,
         kind: isFunc ? 'function' : 'procedure',
@@ -94,8 +192,28 @@ export function parseBslStructure(code: string): {
       continue;
     }
 
-    if (/^(?:КонецПроцедуры|EndProcedure|КонецФункции|EndFunction)(?:\s*;?|$)/i.test(trimmed)) {
+    const endMethodMatch = trimmed.match(
+      /^(КонецПроцедуры|EndProcedure|КонецФункции|EndFunction)\s*;?$/i
+    );
+    if (endMethodMatch) {
+      const endKw = endMethodMatch[1].toLowerCase();
+      const closesFunc = endKw === 'конецфункции' || endKw === 'endfunction';
       if (currentMethod) {
+        if (closesFunc && currentMethod.kind === 'procedure') {
+          problems.push({
+            line: lineNum,
+            column: 1,
+            severity: 'error',
+            message: `Процедура «${currentMethod.name}» закрыта оператором «${endMethodMatch[1]}» вместо КонецПроцедуры`,
+          });
+        } else if (!closesFunc && currentMethod.kind === 'function') {
+          problems.push({
+            line: lineNum,
+            column: 1,
+            severity: 'error',
+            message: `Функция «${currentMethod.name}» закрыта оператором «${endMethodMatch[1]}» вместо КонецФункции`,
+          });
+        }
         currentMethod.endLine = lineNum;
         currentMethod = null;
       } else {
@@ -103,7 +221,7 @@ export function parseBslStructure(code: string): {
           line: lineNum,
           column: 1,
           severity: 'error',
-          message: 'Лишний КонецПроцедуры/КонецФункции без объявления метода',
+          message: `Лишний ${endMethodMatch[1]} без объявления метода`,
         });
       }
       pendingDirective = '';
@@ -127,9 +245,96 @@ export function parseBslStructure(code: string): {
       }
     }
 
-    if (!trimmed.startsWith('#')) {
-      pendingDirective = '';
+    // Check bare standalone identifier / typo (e.g. "КонецПроцедурыЫ", "КонецЕслии")
+    const bareIdMatch = trimmed.match(/^([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*)\s*;?$/);
+    if (bareIdMatch) {
+      const word = bareIdMatch[1];
+      const low = word.toLowerCase();
+      if (!STANDALONE_BSL_KEYWORDS.has(low)) {
+        const col = Math.max(1, raw.indexOf(word) + 1);
+        problems.push({
+          line: lineNum,
+          column: col,
+          severity: 'error',
+          message: `Синтаксическая ошибка: неизвестный оператор «${word}»`,
+        });
+        pendingDirective = '';
+        continue;
+      }
     }
+
+    // Check typo in method declaration header (e.g. "Процедувра Имя()" or "Функцция Имя()")
+    const badHeaderMatch = trimmed.match(
+      /^([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*)\s+[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*\s*\(/
+    );
+    if (badHeaderMatch) {
+      const kw = badHeaderMatch[1].toLowerCase();
+      const validTwoWordStarters = new Set([
+        'если', 'if', 'иначеесли', 'elsif', 'пока', 'while', 'возврат', 'return',
+        'вызватьисключение', 'raise', 'новый', 'new', 'ждать', 'await', 'не', 'not',
+        'выполнить', 'execute', 'добавитьобработчик', 'addhandler', 'удалитьобработчик', 'removehandler',
+        'перейти', 'goto',
+      ]);
+      if (!validTwoWordStarters.has(kw)) {
+        const col = Math.max(1, raw.indexOf(badHeaderMatch[1]) + 1);
+        problems.push({
+          line: lineNum,
+          column: col,
+          severity: 'error',
+          message: `Синтаксическая ошибка: неизвестное ключевое слово «${badHeaderMatch[1]}»`,
+        });
+        pendingDirective = '';
+        continue;
+      }
+    }
+
+    // Check block tokens (If/EndIf, For/While/EndDo, Try/EndTry)
+    const tokens = stripped.code.match(blockTokenRx) ?? [];
+    for (const tok of tokens) {
+      const tl = tok.toLowerCase();
+      if (tl === 'если' || tl === 'if') {
+        ifStack.push(lineNum);
+      } else if (tl === 'конецесли' || tl === 'endif') {
+        if (ifStack.length === 0) {
+          problems.push({
+            line: lineNum,
+            column: 1,
+            severity: 'error',
+            message: `Лишний ${tok} без открывающего Если`,
+          });
+        } else {
+          ifStack.pop();
+        }
+      } else if (tl === 'для' || tl === 'for' || tl === 'пока' || tl === 'while') {
+        loopStack.push(lineNum);
+      } else if (tl === 'конеццикла' || tl === 'enddo') {
+        if (loopStack.length === 0) {
+          problems.push({
+            line: lineNum,
+            column: 1,
+            severity: 'error',
+            message: `Лишний ${tok} без открывающего цикла Для/Пока`,
+          });
+        } else {
+          loopStack.pop();
+        }
+      } else if (tl === 'попытка' || tl === 'try') {
+        tryStack.push(lineNum);
+      } else if (tl === 'конецпопытки' || tl === 'endtry') {
+        if (tryStack.length === 0) {
+          problems.push({
+            line: lineNum,
+            column: 1,
+            severity: 'error',
+            message: `Лишний ${tok} без открывающей Попытки`,
+          });
+        } else {
+          tryStack.pop();
+        }
+      }
+    }
+
+    pendingDirective = '';
   }
 
   for (const unclosed of regionStack) {
@@ -146,7 +351,32 @@ export function parseBslStructure(code: string): {
       line: currentMethod.line,
       column: 1,
       severity: 'error',
-      message: `Незакрытый метод «${currentMethod.name}»`,
+      message: `Незакрытый метод «${currentMethod.name}» (отсутствует КонецПроцедуры/КонецФункции)`,
+    });
+  }
+
+  for (const l of ifStack) {
+    problems.push({
+      line: l,
+      column: 1,
+      severity: 'error',
+      message: 'Незакрытый блок Если ... КонецЕсли',
+    });
+  }
+  for (const l of loopStack) {
+    problems.push({
+      line: l,
+      column: 1,
+      severity: 'error',
+      message: 'Незакрытый цикл Для/Пока ... КонецЦикла',
+    });
+  }
+  for (const l of tryStack) {
+    problems.push({
+      line: l,
+      column: 1,
+      severity: 'error',
+      message: 'Незакрытый блок Попытка ... КонецПопытки',
     });
   }
 

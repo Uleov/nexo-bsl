@@ -1,5 +1,14 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import { FormModel, IndexedObject, MetadataAttributeProps, OneCSettings, SourceSetInfo } from './types';
+import {
+  FormModel,
+  IndexedObject,
+  MetadataAttributeProps,
+  MetadataCategoryKey,
+  MetadataObjectModel,
+  MetadataTabularSectionProps,
+  OneCSettings,
+  SourceSetInfo,
+} from './types';
 import { ExtensionActionKind } from './oneCRunner';
 
 export const ideApi = {
@@ -17,6 +26,27 @@ export const ideApi = {
   saveForm: (model: FormModel) => ipcRenderer.invoke('ide:saveForm', model),
   saveMetadataAttribute: (attr: MetadataAttributeProps) =>
     ipcRenderer.invoke('ide:saveMetadataAttribute', attr),
+  saveMetadataTabularSection: (ts: MetadataTabularSectionProps) =>
+    ipcRenderer.invoke('ide:saveMetadataTabularSection', ts),
+  createMetadataObject: (sourceSet: SourceSetInfo, category: MetadataCategoryKey, customName?: string) =>
+    ipcRenderer.invoke('ide:createMetadataObject', sourceSet, category, customName),
+  loadMetadataObjectModel: (obj: IndexedObject, sourceSet: SourceSetInfo) =>
+    ipcRenderer.invoke('ide:loadMetadataObjectModel', obj, sourceSet),
+  saveMetadataObjectModel: (model: MetadataObjectModel) =>
+    ipcRenderer.invoke('ide:saveMetadataObjectModel', model),
+  addMetadataChild: (
+    objectXmlPath: string,
+    kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue' | 'Form' | 'Module',
+    options?: { tabularSectionName?: string; name?: string; moduleKind?: string }
+  ) => ipcRenderer.invoke('ide:addMetadataChild', objectXmlPath, kind, options),
+  deleteMetadataChild: (
+    objectXmlPath: string,
+    kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue',
+    uuid: string,
+    tabularSectionName?: string
+  ) => ipcRenderer.invoke('ide:deleteMetadataChild', objectXmlPath, kind, uuid, tabularSectionName),
+  deleteMetadataObject: (sourceSet: SourceSetInfo, obj: IndexedObject) =>
+    ipcRenderer.invoke('ide:deleteMetadataObject', sourceSet, obj),
   pickExeFile: (): Promise<string | null> => ipcRenderer.invoke('ide:pickExeFile'),
   pickInfobaseFolder: (): Promise<string | null> => ipcRenderer.invoke('ide:pickInfobaseFolder'),
   pickSaveCfeFile: (defaultName?: string): Promise<string | null> =>

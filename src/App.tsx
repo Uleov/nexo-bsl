@@ -40,9 +40,13 @@ import {
   IdeLogEntry,
   IndexedObject,
   MetadataAttributeProps,
+  MetadataCategoryKey,
+  MetadataObjectModel,
+  MetadataTabularSectionProps,
   ObjectDetails,
   OneCSettings,
   ProjectInfo,
+  SourceSetInfo,
   SymbolDocPayload,
   SyntaxDiagnostic,
 } from './types';
@@ -55,6 +59,7 @@ import {
 } from './bsl/bslIntelliSense';
 import { findExactSyntaxEntryByWord } from './bsl/syntaxHelperData';
 import { ConfigurationTree } from './components/ConfigurationTree';
+import { MetadataObjectEditor } from './components/MetadataObjectEditor';
 import { BslEditorPane } from './components/BslEditorPane';
 import { StructurePanel } from './components/StructurePanel';
 import { FormEditor } from './components/FormEditor';
@@ -162,6 +167,8 @@ export const App: React.FC = () => {
 
   const [selectedMetaAttr, setSelectedMetaAttr] = useState<MetadataAttributeProps | null>(null);
   const [savedMetaAttrJson, setSavedMetaAttrJson] = useState<string>('');
+  const [selectedMetaTs, setSelectedMetaTs] = useState<MetadataTabularSectionProps | null>(null);
+  const [savedMetaTsJson, setSavedMetaTsJson] = useState<string>('');
 
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -589,6 +596,9 @@ export const App: React.FC = () => {
     if (t.kind === 'form' && t.formModel && t.savedFormJson) {
       return JSON.stringify(t.formModel) !== t.savedFormJson;
     }
+    if (t.kind === 'metadata' && t.metadataModel && t.savedFormJson) {
+      return JSON.stringify(t.metadataModel) !== t.savedFormJson;
+    }
     return false;
   };
 
@@ -737,17 +747,32 @@ export const App: React.FC = () => {
     let msg = 'Проверка завершена';
     try {
       const res = await window.ideApi.lintBslFolder(targetDir);
-      setFolderDiagnostics(res.diagnostics);
-      ok = res.diagnostics.filter((d) => d.severity === 'error').length === 0;
-      msg = `Проверено файлов: ${res.checkedFiles}, замечаний: ${res.diagnostics.length}`;
+      let merged = [...res.diagnostics];
+      // Also check unsaved open BSL / Form-module tabs so live edits are included immediately
+      const openCodeTabs = tabs.filter(
+        (t) =>
+          (t.kind === 'bsl' || t.kind === 'form') &&
+          t.content !== t.savedContent &&
+          Boolean(t.kind === 'form' ? t.modulePath : t.filePath)
+      );
+      for (const tab of openCodeTabs) {
+        const fp = tab.kind === 'form' ? tab.modulePath! : tab.filePath;
+        const normFp = fp.replace(/\\/g, '/').toLowerCase();
+        merged = merged.filter((d) => d.filePath.replace(/\\/g, '/').toLowerCase() !== normFp);
+        const liveDiags = await window.ideApi.checkBslContent(fp, tab.title, tab.content, tab.hasBom);
+        merged.push(...liveDiags);
+      }
+      setFolderDiagnostics(merged);
+      ok = merged.filter((d) => d.severity === 'error').length === 0;
+      msg = `Проверено файлов: ${res.checkedFiles}, замечаний: ${merged.length}`;
       addLog(
-        res.diagnostics.length === 0 ? 'info' : 'warn',
-        `Проверка синтаксиса BSL (${res.checkedFiles} файлов): найдено замечаний — ${res.diagnostics.length}`
+        merged.length === 0 ? 'info' : 'warn',
+        `Проверка синтаксиса BSL (${res.checkedFiles} файлов): найдено замечаний — ${merged.length}`
       );
     } finally {
       endTask('lint', ok, msg);
     }
-  }, [oneCSettings.extensionSourcePath, project, addLog, beginTask, endTask]);
+  }, [oneCSettings.extensionSourcePath, project, tabs, addLog, beginTask, endTask]);
 
   const maybeAutoExportCfe = useCallback(
     async (savedFilePath: string) => {
@@ -766,6 +791,10 @@ export const App: React.FC = () => {
         return;
       }
       try {
+        if (tab.kind === 'metadata') {
+          await handleSaveMetadataModel(tab);
+          return;
+        }
         if (tab.kind === 'bsl' || tab.kind === 'text') {
           markSelfWrite(tab.filePath);
           await window.ideApi.writeFile(tab.filePath, tab.content, tab.kind === 'bsl');
@@ -917,6 +946,14 @@ export const App: React.FC = () => {
       };
     }
 
+    if (selectedMetaTs) {
+      return {
+        source: 'metadata-ts',
+        ts: selectedMetaTs,
+        dirty: JSON.stringify(selectedMetaTs) !== savedMetaTsJson,
+      };
+    }
+
     if (selectedMetaAttr) {
       return {
         source: 'metadata-attr',
@@ -926,7 +963,274 @@ export const App: React.FC = () => {
     }
 
     return null;
-  }, [activeTab, formSubViews, formSelections, selectedMetaAttr, savedMetaAttrJson]);
+  }, [activeTab, formSubViews, formSelections, selectedMetaAttr, savedMetaAttrJson, selectedMetaTs, savedMetaTsJson]);
+
+  const availableRefTypes = useMemo(() => {
+    const out: { value: string; label: string }[] = [];
+    const seen = new Set<string>();
+    const mapPrefix: Partial<Record<MetadataCategoryKey, { xml: string; ru: string }>> = {
+      Catalogs: { xml: 'cfg:CatalogRef', ru: 'СправочникСсылка' },
+      Documents: { xml: 'cfg:DocumentRef', ru: 'ДокументСсылка' },
+      Enums: { xml: 'cfg:EnumRef', ru: 'ПеречислениеСсылка' },
+    };
+    for (const cats of Object.values(categoriesBySet)) {
+      for (const c of cats) {
+        const mp = mapPrefix[c.key];
+        if (!mp) continue;
+        for (const o of c.objects) {
+          const val = `${mp.xml}.${o.name}`;
+          if (seen.has(val)) continue;
+          seen.add(val);
+          out.push({ value: val, label: `${mp.ru}.${o.name}` });
+        }
+      }
+    }
+    return out.sort((a, b) => a.label.localeCompare(b.label, 'ru'));
+  }, [categoriesBySet]);
+
+  const refreshMetadataTab = async (tabId: string, obj: IndexedObject, ss: SourceSetInfo) => {
+    const [freshModel, freshDetails] = await Promise.all([
+      window.ideApi.loadMetadataObjectModel(obj, ss),
+      window.ideApi.loadObjectDetails(obj),
+    ]);
+    setDetailsCache((prev) => ({ ...prev, [obj.id]: freshDetails }));
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.id === tabId
+          ? {
+              ...t,
+              title: freshModel.name,
+              filePath: freshModel.xmlPath,
+              metadataModel: freshModel,
+              metadataObject: obj,
+              savedFormJson: JSON.stringify(freshModel),
+            }
+          : t
+      )
+    );
+    return freshModel;
+  };
+
+  const reindexSingleSourceSet = async (ss: SourceSetInfo) => {
+    const cats = await window.ideApi.indexSourceSet(ss);
+    setCategoriesBySet((prev) => ({ ...prev, [ss.name]: cats }));
+  };
+
+  const handleOpenMetadataEditor = async (obj: IndexedObject, ss: SourceSetInfo) => {
+    const tabId = `meta:${obj.xmlPath}`;
+    const existing = tabs.find((t) => t.id === tabId);
+    if (existing) {
+      setActiveTabId(tabId);
+      return;
+    }
+    try {
+      const model = await window.ideApi.loadMetadataObjectModel(obj, ss);
+      const newTab: EditorTab = {
+        id: tabId,
+        kind: 'metadata',
+        title: model.name,
+        subtitle: `${obj.categoryLabel} • ${ss.configName || ss.name}`,
+        filePath: obj.xmlPath,
+        metadataModel: model,
+        metadataObject: obj,
+        content: '',
+        savedContent: '',
+        savedFormJson: JSON.stringify(model),
+        isLocked: obj.isLocked,
+        editUnlocked: false,
+        hasBom: false,
+      };
+      setTabs((prev) => [...prev, newTab]);
+      setActiveTabId(tabId);
+    } catch (err) {
+      addLog('error', `Не удалось открыть редактор объекта «${obj.name}»: ${String(err)}`);
+    }
+  };
+
+  const handleCreateMetadataObject = async (ss: SourceSetInfo, category: MetadataCategoryKey) => {
+    try {
+      const { obj, model } = await window.ideApi.createMetadataObject(ss, category);
+      await reindexSingleSourceSet(ss);
+      const tabId = `meta:${obj.xmlPath}`;
+      const newTab: EditorTab = {
+        id: tabId,
+        kind: 'metadata',
+        title: model.name,
+        subtitle: `${obj.categoryLabel} • ${ss.configName || ss.name}`,
+        filePath: obj.xmlPath,
+        metadataModel: model,
+        metadataObject: obj,
+        content: '',
+        savedContent: '',
+        savedFormJson: JSON.stringify(model),
+        isLocked: obj.isLocked,
+        editUnlocked: false,
+        hasBom: false,
+      };
+      setTabs((prev) => [...prev, newTab]);
+      setActiveTabId(tabId);
+      addLog('info', `Создан объект метаданных: ${model.xmlTag}.${model.name}`);
+    } catch (err) {
+      addLog('error', `Ошибка создания объекта: ${String(err)}`);
+    }
+  };
+
+  const handleSaveMetadataModel = async (tab: EditorTab) => {
+    if (!tab.metadataModel || !project) return;
+    const model = tab.metadataModel;
+    const ss = project.sourceSets.find((s) => s.name === model.sourceSetName);
+    if (!ss) return;
+    try {
+      markSelfWrite(model.xmlPath);
+      const res = await window.ideApi.saveMetadataObjectModel(model);
+      await reindexSingleSourceSet(ss);
+      const updatedObj: IndexedObject = {
+        ...(tab.metadataObject ?? {
+          id: `${ss.name}::${model.category}::${model.name}`,
+          sourceSetName: ss.name,
+          category: model.category,
+          categoryLabel: model.category,
+          name: model.name,
+          synonym: model.synonym,
+          xmlPath: res.newXmlPath,
+          dirPath: res.newDirPath,
+          isLocked: model.isLocked,
+        }),
+        id: `${ss.name}::${model.category}::${model.name}`,
+        name: model.name,
+        synonym: model.synonym,
+        xmlPath: res.newXmlPath,
+        dirPath: res.newDirPath,
+      };
+      await refreshMetadataTab(tab.id, updatedObj, ss);
+      addLog('info', `Сохранён объект метаданных «${model.name}»`);
+      await maybeAutoExportCfe(res.newXmlPath);
+    } catch (err) {
+      addLog('error', `Ошибка сохранения объекта «${model.name}»: ${String(err)}`);
+    }
+  };
+
+  const handleAddMetadataChild = async (
+    tab: EditorTab,
+    kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue' | 'Form' | 'Module',
+    options?: { tabularSectionName?: string; moduleKind?: string }
+  ) => {
+    if (!tab.metadataModel || !tab.metadataObject || !project) return;
+    const ss = project.sourceSets.find((s) => s.name === tab.metadataModel!.sourceSetName);
+    if (!ss) return;
+    try {
+      markSelfWrite(tab.metadataModel.xmlPath);
+      const created = await window.ideApi.addMetadataChild(tab.metadataModel.xmlPath, kind, options);
+      const freshModel = await refreshMetadataTab(tab.id, tab.metadataObject, ss);
+      if (kind === 'Module' && created.filePath) {
+        openBslFile(
+          created.filePath,
+          `${freshModel.name}: ${options?.moduleKind || 'Модуль'}`,
+          freshModel.xmlTag,
+          freshModel.isLocked
+        );
+      } else if (kind === 'Form' && created.formXmlPath && created.modulePath) {
+        openFormTab(
+          created.formXmlPath,
+          created.modulePath,
+          `${freshModel.name}.Форма ${created.name}`,
+          freshModel.xmlTag,
+          freshModel.isLocked
+        );
+      } else if (kind === 'TabularSection' && created.uuid) {
+        const ts = freshModel.tabularSections.find((t) => t.uuid === created.uuid);
+        if (ts) {
+          setSelectedMetaAttr(null);
+          setSelectedMetaTs(ts);
+          setSavedMetaTsJson(JSON.stringify(ts));
+          setRightTab('properties');
+          toggleRightPanel(false);
+        }
+      } else if (created.uuid) {
+        const allAttrs = [
+          ...freshModel.attributes,
+          ...freshModel.dimensions,
+          ...freshModel.resources,
+          ...freshModel.tabularSections.flatMap((t) => t.attributes),
+        ];
+        const attr = allAttrs.find((a) => a.uuid === created.uuid);
+        if (attr) {
+          setSelectedMetaTs(null);
+          setSelectedMetaAttr(attr);
+          setSavedMetaAttrJson(JSON.stringify(attr));
+          setRightTab('properties');
+          toggleRightPanel(false);
+        }
+      }
+      addLog('info', `Добавлен элемент «${created.name}» в «${freshModel.name}»`);
+    } catch (err) {
+      addLog('error', `Ошибка добавления элемента: ${String(err)}`);
+    }
+  };
+
+  const handleDeleteMetadataChild = async (
+    tab: EditorTab,
+    kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue',
+    uuid: string,
+    tabularSectionName?: string
+  ) => {
+    if (!tab.metadataModel || !tab.metadataObject || !project) return;
+    const ss = project.sourceSets.find((s) => s.name === tab.metadataModel!.sourceSetName);
+    if (!ss) return;
+    try {
+      markSelfWrite(tab.metadataModel.xmlPath);
+      await window.ideApi.deleteMetadataChild(tab.metadataModel.xmlPath, kind, uuid, tabularSectionName);
+      if (selectedMetaAttr?.uuid === uuid) setSelectedMetaAttr(null);
+      if (selectedMetaTs?.uuid === uuid) setSelectedMetaTs(null);
+      await refreshMetadataTab(tab.id, tab.metadataObject, ss);
+      addLog('info', `Элемент удалён из «${tab.metadataModel.name}»`);
+    } catch (err) {
+      addLog('error', `Ошибка удаления элемента: ${String(err)}`);
+    }
+  };
+
+  const handleDeleteMetadataObject = async (obj: IndexedObject, ss: SourceSetInfo) => {
+    if (!window.confirm(`Удалить объект «${obj.name}» из ${ss.configName || ss.name}?`)) return;
+    try {
+      await window.ideApi.deleteMetadataObject(ss, obj);
+      await reindexSingleSourceSet(ss);
+      setTabs((prev) => prev.filter((t) => t.filePath !== obj.xmlPath));
+      addLog('info', `Удалён объект «${obj.name}»`);
+    } catch (err) {
+      addLog('error', `Ошибка удаления объекта «${obj.name}»: ${String(err)}`);
+    }
+  };
+
+  const handleAddMetadataChildToObj = async (
+    obj: IndexedObject,
+    ss: SourceSetInfo,
+    kind: 'Attribute' | 'TabularSection' | 'Form'
+  ) => {
+    try {
+      markSelfWrite(obj.xmlPath);
+      const created = await window.ideApi.addMetadataChild(obj.xmlPath, kind);
+      const freshDetails = await window.ideApi.loadObjectDetails(obj);
+      setDetailsCache((prev) => ({ ...prev, [obj.id]: freshDetails }));
+      const openTab = tabs.find((t) => t.kind === 'metadata' && t.filePath === obj.xmlPath);
+      if (openTab) {
+        await refreshMetadataTab(openTab.id, obj, ss);
+      }
+      if (kind === 'Form' && created.formXmlPath && created.modulePath) {
+        openFormTab(
+          created.formXmlPath,
+          created.modulePath,
+          `${obj.name}.Форма ${created.name}`,
+          obj.categoryLabel,
+          obj.isLocked
+        );
+      } else {
+        await handleOpenMetadataEditor(obj, ss);
+      }
+      addLog('info', `Добавлен элемент «${created.name}» в «${obj.name}»`);
+    } catch (err) {
+      addLog('error', `Ошибка добавления элемента: ${String(err)}`);
+    }
+  };
 
   const handleSaveMetaAttr = async () => {
     if (!selectedMetaAttr) return;
@@ -934,10 +1238,38 @@ export const App: React.FC = () => {
       markSelfWrite(selectedMetaAttr.objectXmlPath);
       await window.ideApi.saveMetadataAttribute(selectedMetaAttr);
       setSavedMetaAttrJson(JSON.stringify(selectedMetaAttr));
+      // Refresh any open metadata editor tab for this object
+      const openMetaTab = tabs.find(
+        (t) => t.kind === 'metadata' && t.filePath === selectedMetaAttr.objectXmlPath
+      );
+      if (openMetaTab && openMetaTab.metadataObject && project) {
+        const ss = project.sourceSets.find((s) => s.name === openMetaTab.metadataModel?.sourceSetName);
+        if (ss) await refreshMetadataTab(openMetaTab.id, openMetaTab.metadataObject, ss);
+      }
       addLog('info', `Сохранён реквизит «${selectedMetaAttr.name}»`);
       await maybeAutoExportCfe(selectedMetaAttr.objectXmlPath);
     } catch (err) {
       addLog('error', `Ошибка сохранения реквизита: ${String(err)}`);
+    }
+  };
+
+  const handleSaveMetaTs = async () => {
+    if (!selectedMetaTs) return;
+    try {
+      markSelfWrite(selectedMetaTs.objectXmlPath);
+      await window.ideApi.saveMetadataTabularSection(selectedMetaTs);
+      setSavedMetaTsJson(JSON.stringify(selectedMetaTs));
+      const openMetaTab = tabs.find(
+        (t) => t.kind === 'metadata' && t.filePath === selectedMetaTs.objectXmlPath
+      );
+      if (openMetaTab && openMetaTab.metadataObject && project) {
+        const ss = project.sourceSets.find((s) => s.name === openMetaTab.metadataModel?.sourceSetName);
+        if (ss) await refreshMetadataTab(openMetaTab.id, openMetaTab.metadataObject, ss);
+      }
+      addLog('info', `Сохранена табличная часть «${selectedMetaTs.name}»`);
+      await maybeAutoExportCfe(selectedMetaTs.objectXmlPath);
+    } catch (err) {
+      addLog('error', `Ошибка сохранения табличной части: ${String(err)}`);
     }
   };
 
@@ -1699,63 +2031,61 @@ export const App: React.FC = () => {
 
       <div className="top-toolbar">
         <div className="toolbar-left">
-          <button className="tb-btn" onClick={handlePickProject} title="Открыть папку проекта">
-            <FolderOpen size={14} /> Открыть
+          <button className="tb-btn" onClick={handlePickProject} data-tip="Открыть проект" aria-label="Открыть проект">
+            <FolderOpen size={15} strokeWidth={1.75} />
           </button>
           <button
             className="tb-btn"
             disabled={!activeTab || !isTabDirty(activeTab)}
             onClick={() => activeTab && handleSaveTab(activeTab)}
-            title="Сохранить (Ctrl+S)"
+            data-tip="Сохранить (Ctrl+S)"
+            aria-label="Сохранить"
           >
-            <Save size={14} />
+            <Save size={15} strokeWidth={1.75} />
           </button>
           <button
             className="tb-btn"
             disabled={!project || indexing}
             onClick={() => project && loadProjectPath(project.rootPath)}
-            title="Обновить дерево"
+            data-tip="Обновить дерево"
+            aria-label="Обновить дерево"
           >
-            <RefreshCw size={14} className={indexing ? 'spin' : ''} />
+            <RefreshCw size={15} strokeWidth={1.75} className={indexing ? 'spin' : ''} />
           </button>
 
-          <div className="tb-sep" />
+          <div className="tb-gap" />
 
           <button
             className="tb-btn tb-run"
             disabled={Boolean(busyTask)}
             onClick={() => handleLaunchOneC('enterprise')}
-            title="Запустить 1С:Предприятие"
+            data-tip="Запустить 1С:Предприятие"
+            aria-label="Запустить 1С:Предприятие"
           >
-            <Play size={13} /> Запустить
+            <Play size={15} strokeWidth={2} className="ij-run-icon" />
           </button>
           <button
-            className="tb-btn"
+            className="tb-btn tb-debug"
             disabled={Boolean(busyTask)}
             onClick={() => handleLaunchOneC('debug')}
-            title="Запустить 1С:Предприятие в режиме отладки (/Debug)"
+            data-tip="Отладка (/Debug)"
+            aria-label="Отладка"
           >
-            <Bug size={13} className="accent-yellow" /> Отладка
-          </button>
-          <button
-            className="tb-btn"
-            onClick={openExtensionsTab}
-            title="Список всех расширений конфигурации"
-          >
-            <Puzzle size={13} className="accent-yellow" /> Расширения ({extensionsList.length})
+            <Bug size={15} strokeWidth={1.85} className="ij-debug-icon" />
           </button>
           <button
             className="tb-btn"
             disabled={Boolean(busyTask)}
             onClick={handleSyntaxCheck}
-            title="Проверить синтаксис BSL модулей"
+            data-tip="Проверить синтаксис BSL"
+            aria-label="Проверить синтаксис"
           >
-            <CheckCircle2 size={13} className="accent-green" /> Синтаксис
+            <CheckCircle2 size={15} strokeWidth={1.75} className="ij-check-icon" />
           </button>
         </div>
 
         <button className="global-search-trigger" onClick={() => setQuickSearchOpen(true)}>
-          <Search size={13} />
+          <Search size={13} strokeWidth={1.8} />
           <span>Найти объект по имени или синониму</span>
           <kbd>Ctrl+P</kbd>
         </button>
@@ -1763,25 +2093,28 @@ export const App: React.FC = () => {
         <div className="toolbar-right">
           {busyTask && <span className="busy-pill">{busyTask}</span>}
           <button
-            className={`tb-btn ${!rightPanelCollapsed ? 'active' : ''}`}
+            className={`tb-btn tip-right ${!rightPanelCollapsed ? 'active-subtle' : ''}`}
             onClick={() => toggleRightPanel()}
-            title={rightPanelCollapsed ? 'Развернуть правую панель' : 'Свернуть правую панель'}
+            data-tip={rightPanelCollapsed ? 'Развернуть правую панель' : 'Свернуть правую панель'}
+            aria-label="Правая панель"
           >
-            <PanelRight size={14} />
+            <PanelRight size={15} strokeWidth={1.75} />
           </button>
           <button
-            className="tb-btn"
+            className="tb-btn tip-right"
             onClick={() => setSettingsOpen(true)}
-            title="Настройки платформы 1С, базы и выгрузки .cfe"
+            data-tip="Настройки 1С"
+            aria-label="Настройки 1С"
           >
-            <Settings size={14} />
+            <Settings size={15} strokeWidth={1.75} />
           </button>
           <button
-            className="tb-btn"
+            className="tb-btn tip-right"
             onClick={() => setThemeMode((t) => (t === 'dark' ? 'light' : 'dark'))}
-            title="Переключить тему"
+            data-tip={themeMode === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
+            aria-label="Переключить тему"
           >
-            {themeMode === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+            {themeMode === 'dark' ? <Sun size={15} strokeWidth={1.75} /> : <Moon size={15} strokeWidth={1.75} />}
           </button>
         </div>
       </div>
@@ -1789,18 +2122,20 @@ export const App: React.FC = () => {
       <div className="ide-main">
         <div className="activity-bar">
           <button
-            className={`act-btn ${leftActivity === 'tree' ? 'active' : ''}`}
+            className={`act-btn ${leftActivity === 'tree' && activeTab?.kind !== 'extensions' ? 'active' : ''}`}
             onClick={() => setLeftActivity('tree')}
-            title="Дерево конфигурации"
+            data-tip="Дерево конфигурации"
+            aria-label="Дерево конфигурации"
           >
-            <LayoutTemplate size={18} />
+            <LayoutTemplate size={17} strokeWidth={1.8} />
           </button>
           <button
             className={`act-btn ${leftActivity === 'codeSearch' ? 'active' : ''}`}
             onClick={() => setLeftActivity('codeSearch')}
-            title="Поиск по коду BSL"
+            data-tip="Поиск по коду BSL"
+            aria-label="Поиск по коду BSL"
           >
-            <Search size={18} />
+            <Search size={17} strokeWidth={1.8} />
           </button>
           <button
             className={`act-btn ${leftActivity === 'git' ? 'active' : ''}`}
@@ -1808,9 +2143,10 @@ export const App: React.FC = () => {
               setLeftActivity('git');
               refreshGitStatus();
             }}
-            title="Git — изменения и история версий"
+            data-tip="Git — изменения и история"
+            aria-label="Git"
           >
-            <GitBranch size={18} />
+            <GitBranch size={17} strokeWidth={1.8} />
             {(gitStatus?.changes.length ?? 0) > 0 && (
               <span className="act-badge">{gitStatus!.changes.length}</span>
             )}
@@ -1818,9 +2154,10 @@ export const App: React.FC = () => {
           <button
             className={`act-btn ${activeTab?.kind === 'extensions' ? 'active' : ''}`}
             onClick={openExtensionsTab}
-            title="Расширения конфигурации"
+            data-tip="Расширения конфигурации"
+            aria-label="Расширения конфигурации"
           >
-            <Puzzle size={18} />
+            <Puzzle size={17} strokeWidth={1.8} />
           </button>
         </div>
 
@@ -1833,14 +2170,20 @@ export const App: React.FC = () => {
               loadingObjectIds={loadingObjectIds}
               onExpandObject={handleExpandObject}
               onSelectMetadataAttr={(attr) => {
+                setSelectedMetaTs(null);
                 setSelectedMetaAttr(attr);
                 setSavedMetaAttrJson(JSON.stringify(attr));
                 setRightTab('properties');
+                toggleRightPanel(false);
               }}
               onOpenBslFile={(fp, t, sub, locked) => openBslFile(fp, t, sub, locked)}
               onOpenForm={(fxml, mod, t, sub, locked) => openFormTab(fxml, mod, t, sub, locked)}
               onOpenTextFile={openTextFile}
               onOpenExtensionsPanel={openExtensionsTab}
+              onCreateMetadataObject={handleCreateMetadataObject}
+              onOpenMetadataEditor={handleOpenMetadataEditor}
+              onDeleteMetadataObject={handleDeleteMetadataObject}
+              onAddMetadataChildToObj={handleAddMetadataChildToObj}
               onRunSourceSetExtAction={(ss, action, forcePickDir) => {
                 handleRunExtensionAction(
                   {
@@ -2068,6 +2411,55 @@ export const App: React.FC = () => {
                 diff={activeTab.diffPayload}
                 themeMode={themeMode}
                 onRestoreVersion={handleRestoreCommitFile}
+              />
+            ) : activeTab.kind === 'metadata' && activeTab.metadataModel ? (
+              <MetadataObjectEditor
+                model={activeTab.metadataModel}
+                dirty={isTabDirty(activeTab)}
+                onChangeModel={(nextModel) => {
+                  setTabs((prev) =>
+                    prev.map((t) => (t.id === activeTab.id ? { ...t, metadataModel: nextModel } : t))
+                  );
+                }}
+                onSaveModel={() => handleSaveMetadataModel(activeTab)}
+                onSelectAttribute={(attr) => {
+                  setSelectedMetaTs(null);
+                  setSelectedMetaAttr(attr);
+                  setSavedMetaAttrJson(JSON.stringify(attr));
+                  setRightTab('properties');
+                  toggleRightPanel(false);
+                }}
+                onSelectTabularSection={(ts) => {
+                  setSelectedMetaAttr(null);
+                  setSelectedMetaTs(ts);
+                  setSavedMetaTsJson(JSON.stringify(ts));
+                  setRightTab('properties');
+                  toggleRightPanel(false);
+                }}
+                onAddChild={(kind, opts) => handleAddMetadataChild(activeTab, kind, opts)}
+                onDeleteChild={(kind, uuid, tsName) =>
+                  handleDeleteMetadataChild(activeTab, kind, uuid, tsName)
+                }
+                onOpenForm={(fxml, mod, formName) =>
+                  openFormTab(
+                    fxml,
+                    mod,
+                    `${activeTab.metadataModel!.name}.Форма ${formName}`,
+                    activeTab.metadataModel!.xmlTag,
+                    activeTab.isLocked
+                  )
+                }
+                onOpenModule={(fp, label) =>
+                  openBslFile(
+                    fp,
+                    `${activeTab.metadataModel!.name}: ${label}`,
+                    activeTab.metadataModel!.xmlTag,
+                    activeTab.isLocked
+                  )
+                }
+                onOpenRawXml={() =>
+                  openTextFile(activeTab.filePath, `${activeTab.metadataModel!.name}.xml`)
+                }
               />
             ) : activeTab.kind === 'form' && activeTab.formModel ? (
               <FormEditor
@@ -2350,6 +2742,9 @@ export const App: React.FC = () => {
                     target={propertyTarget}
                     onChangeMetadataAttr={setSelectedMetaAttr}
                     onSaveMetadataAttr={handleSaveMetaAttr}
+                    onChangeMetadataTs={setSelectedMetaTs}
+                    onSaveMetadataTs={handleSaveMetaTs}
+                    availableRefTypes={availableRefTypes}
                   />
                 ) : rightTab === 'syntax' ? (
                   <SyntaxHelperPanel

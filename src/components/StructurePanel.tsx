@@ -88,9 +88,6 @@ export const StructurePanel: React.FC<StructurePanelProps> = ({ nodes, onNavigat
 
   return (
     <div className="sidebar-column">
-      <div className="sidebar-header">
-        <span>СТРУКТУРА</span>
-      </div>
       <div className="sidebar-search">
         <Search size={13} className="muted-icon" />
         <input

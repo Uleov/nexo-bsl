@@ -83,8 +83,16 @@ export interface MetadataAttributeProps {
   typeText: string;
   rawTypes: string[];
   stringLength?: string;
+  allowedLength?: 'Variable' | 'Fixed';
+  unlimitedLength?: boolean;
   numberDigits?: string;
   numberFraction?: string;
+  numberNonNegative?: boolean;
+  dateFractions?: 'Date' | 'Time' | 'DateTime';
+  use?: string;
+  fullTextSearch?: string;
+  mask?: string;
+  extendedEdit?: boolean;
   toolTip: string;
   format: string;
   editFormat: string;
@@ -92,6 +100,73 @@ export interface MetadataAttributeProps {
   passwordMode: boolean;
   fillChecking: string;
   indexing: string;
+  isLocked: boolean;
+}
+
+export interface MetadataTabularSectionProps {
+  objectXmlPath: string;
+  uuid: string;
+  name: string;
+  synonym: string;
+  comment: string;
+  toolTip: string;
+  fillChecking: string;
+  use: string;
+  isLocked: boolean;
+  attributes: MetadataAttributeProps[];
+}
+
+export interface MetadataSubsystemEntry {
+  name: string;
+  synonym: string;
+  xmlPath: string;
+  included: boolean;
+}
+
+export interface MetadataObjectModel {
+  sourceSetAbsPath: string;
+  sourceSetName: string;
+  isExtension: boolean;
+  category: MetadataCategoryKey;
+  xmlTag: string;
+  xmlPath: string;
+  dirPath: string;
+  uuid: string;
+  name: string;
+  synonym: string;
+  comment: string;
+  objectPresentation: string;
+  extendedObjectPresentation: string;
+  listPresentation: string;
+  extendedListPresentation: string;
+  explanation: string;
+  hierarchical?: boolean;
+  hierarchyType?: 'HierarchyFoldersAndItems' | 'HierarchyOfItems';
+  codeLength?: number;
+  descriptionLength?: number;
+  codeType?: 'String' | 'Number';
+  numberLength?: number;
+  numberType?: 'String' | 'Number';
+  numberPeriodicity?: 'Nonperiodical' | 'Year' | 'Quarter' | 'Month' | 'Day';
+  posting?: 'Allow' | 'Deny';
+  periodicity?: 'Nonperiodical' | 'Second' | 'Day' | 'Month' | 'Quarter' | 'Year' | 'RecorderPosition';
+  writeMode?: 'Independent' | 'RecorderSubordinate';
+  registerType?: 'Balance' | 'Turnovers';
+  global?: boolean;
+  clientManagedApplication?: boolean;
+  server?: boolean;
+  serverCall?: boolean;
+  privileged?: boolean;
+  externalConnection?: boolean;
+  clientOrdinaryApplication?: boolean;
+  subsystems: MetadataSubsystemEntry[];
+  attributes: MetadataAttributeProps[];
+  dimensions: MetadataAttributeProps[];
+  resources: MetadataAttributeProps[];
+  tabularSections: MetadataTabularSectionProps[];
+  enumValues: { uuid: string; name: string; synonym: string; comment: string }[];
+  forms: { name: string; synonym: string; formXmlPath: string; modulePath: string }[];
+  modules: { label: string; kind: string; filePath: string; exists: boolean }[];
   isLocked: boolean;
 }
 
@@ -303,11 +378,13 @@ export interface GitDiffResult {
 
 export interface EditorTab {
   id: string;
-  kind: 'bsl' | 'form' | 'text' | 'extensions' | 'doc' | 'diff';
+  kind: 'bsl' | 'form' | 'text' | 'extensions' | 'doc' | 'diff' | 'metadata';
   title: string;
   subtitle?: string;
   filePath: string;
   modulePath?: string;
+  metadataModel?: MetadataObjectModel;
+  metadataObject?: IndexedObject;
   content: string;
   savedContent: string;
   formModel?: FormModel;
@@ -399,6 +476,28 @@ declare global {
       loadForm: (formXmlPath: string, modulePath: string, baseSourcePath?: string) => Promise<FormModel>;
       saveForm: (model: FormModel) => Promise<string>;
       saveMetadataAttribute: (attr: MetadataAttributeProps) => Promise<boolean>;
+      saveMetadataTabularSection: (ts: MetadataTabularSectionProps) => Promise<boolean>;
+      createMetadataObject: (
+        sourceSet: SourceSetInfo,
+        category: MetadataCategoryKey,
+        customName?: string
+      ) => Promise<{ obj: IndexedObject; model: MetadataObjectModel }>;
+      loadMetadataObjectModel: (obj: IndexedObject, sourceSet: SourceSetInfo) => Promise<MetadataObjectModel>;
+      saveMetadataObjectModel: (
+        model: MetadataObjectModel
+      ) => Promise<{ renamed: boolean; newXmlPath: string; newDirPath: string }>;
+      addMetadataChild: (
+        objectXmlPath: string,
+        kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue' | 'Form' | 'Module',
+        options?: { tabularSectionName?: string; name?: string; moduleKind?: string }
+      ) => Promise<{ uuid?: string; name: string; filePath?: string; formXmlPath?: string; modulePath?: string }>;
+      deleteMetadataChild: (
+        objectXmlPath: string,
+        kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue',
+        uuid: string,
+        tabularSectionName?: string
+      ) => Promise<boolean>;
+      deleteMetadataObject: (sourceSet: SourceSetInfo, obj: IndexedObject) => Promise<boolean>;
       pickExeFile: () => Promise<string | null>;
       pickInfobaseFolder: () => Promise<string | null>;
       pickSaveCfeFile: (defaultName?: string) => Promise<string | null>;

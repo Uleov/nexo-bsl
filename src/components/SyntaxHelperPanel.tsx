@@ -67,10 +67,6 @@ export const SyntaxHelperPanel: React.FC<SyntaxHelperPanelProps> = ({
 
   return (
     <div className="sidebar-column syntax-helper-root">
-      <div className="sidebar-header">
-        <span>СИНТАКСИС-ПОМОЩНИК (F1)</span>
-      </div>
-
       <div className="sidebar-search">
         <Search size={13} className="muted-icon" />
         <input
