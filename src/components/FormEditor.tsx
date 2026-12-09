@@ -175,7 +175,7 @@ function getItemIcon(tag: string) {
     case 'PictureDecoration':
       return <ImageIcon size={13} color="#8b5cf6" />;
     default:
-      return <Type size={13} color="#4b5563" />;
+      return <Type size={13} color="#8b95a5" />;
   }
 }
 

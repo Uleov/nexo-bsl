@@ -21,10 +21,10 @@
 ## Скриншоты / Screenshots
 
 ### Рабочая область с BSL-кодом и Синтаксис-помощником
-![Nexo BSL — редактор BSL-кода и Синтаксис-помощник](docs/screenshots/bsl-editor-dark.png)
+![Nexo BSL — редактор BSL-кода и Синтаксис-помощник](docs/screenshots/bsl-editor-dark-v2.png)
 
 ### Визуальный редактор управляемых форм
-![Nexo BSL — визуальный редактор управляемых форм 1С](docs/screenshots/form-editor-dark.png)
+![Nexo BSL — визуальный редактор управляемых форм 1С](docs/screenshots/form-editor-dark-v2.png)
 
 ---
 

@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  BookOpen,
   Bug,
   CheckCircle2,
   Code2,
@@ -10,7 +9,9 @@ import {
   LayoutTemplate,
   Lock,
   Moon,
-  Package,
+  PanelRight,
+  PanelRightClose,
+  PanelRightOpen,
   Play,
   Puzzle,
   RefreshCw,
@@ -133,6 +134,16 @@ export const App: React.FC = () => {
     const v = Number(localStorage.getItem('nexo_bsl_right_w'));
     return Number.isFinite(v) && v >= 220 && v <= 640 ? v : 300;
   });
+  const [rightPanelCollapsed, setRightPanelCollapsed] = useState<boolean>(() => {
+    return localStorage.getItem('nexo_bsl_right_collapsed') === '1';
+  });
+  const toggleRightPanel = useCallback((next?: boolean) => {
+    setRightPanelCollapsed((prev) => {
+      const val = typeof next === 'boolean' ? next : !prev;
+      localStorage.setItem('nexo_bsl_right_collapsed', val ? '1' : '0');
+      return val;
+    });
+  }, []);
   const [bottomHeight, setBottomHeight] = useState<number>(210);
   const [gitStatus, setGitStatus] = useState<GitStatusResult | null>(null);
   const [gitLoading, setGitLoading] = useState(false);
@@ -1736,25 +1747,10 @@ export const App: React.FC = () => {
           <button
             className="tb-btn"
             disabled={Boolean(busyTask)}
-            onClick={handleExportCfe}
-            title="Загрузить расширение в базу и выгрузить .cfe"
-          >
-            <Package size={13} className="accent-blue" /> Выгрузить .cfe
-          </button>
-          <button
-            className="tb-btn"
-            disabled={Boolean(busyTask)}
             onClick={handleSyntaxCheck}
             title="Проверить синтаксис BSL модулей"
           >
             <CheckCircle2 size={13} className="accent-green" /> Синтаксис
-          </button>
-          <button
-            className={`tb-btn ${rightTab === 'syntax' ? 'active' : ''}`}
-            onClick={() => setRightTab('syntax')}
-            title="Открыть Синтаксис-помощник BSL (F1 в редакторе)"
-          >
-            <BookOpen size={13} className="accent-blue" /> Помощник
           </button>
         </div>
 
@@ -1766,6 +1762,13 @@ export const App: React.FC = () => {
 
         <div className="toolbar-right">
           {busyTask && <span className="busy-pill">{busyTask}</span>}
+          <button
+            className={`tb-btn ${!rightPanelCollapsed ? 'active' : ''}`}
+            onClick={() => toggleRightPanel()}
+            title={rightPanelCollapsed ? 'Развернуть правую панель' : 'Свернуть правую панель'}
+          >
+            <PanelRight size={14} />
+          </button>
           <button
             className="tb-btn"
             onClick={() => setSettingsOpen(true)}
@@ -2004,7 +2007,7 @@ export const App: React.FC = () => {
                   <div className="welcome-shortcuts">
                     <div><kbd>Ctrl+P</kbd> Быстрый поиск объекта по имени или синониму</div>
                     <div><kbd>Ctrl+S</kbd> Сохранить модуль BSL (UTF-8 BOM) или Form.xml</div>
-                    <div>Кнопки сверху: <b>Запустить</b>, <b>Отладка</b>, <b>Выгрузить .cfe</b>, <b>Синтаксис</b></div>
+                    <div>Кнопки сверху: <b>Запустить</b>, <b>Отладка</b>, <b>Расширения</b>, <b>Синтаксис</b></div>
                   </div>
                   <div className="welcome-btns">
                     <button className="btn-primary-sm" onClick={() => setQuickSearchOpen(true)}>
@@ -2101,6 +2104,7 @@ export const App: React.FC = () => {
                 onOpenSyntaxHelp={(word) => {
                   setSyntaxLookup({ word, seq: Date.now() });
                   setRightTab('syntax');
+                  toggleRightPanel(false);
                 }}
                 onCtrlClickSymbol={(sym, owner) => {
                   handleOpenSymbolDocTab(sym, owner);
@@ -2125,6 +2129,7 @@ export const App: React.FC = () => {
                 onOpenSyntaxHelp={(word) => {
                   setSyntaxLookup({ word, seq: Date.now() });
                   setRightTab('syntax');
+                  toggleRightPanel(false);
                 }}
                 onCtrlClickSymbol={(sym, owner) => {
                   handleOpenSymbolDocTab(sym, owner);
@@ -2263,68 +2268,119 @@ export const App: React.FC = () => {
           )}
         </div>
 
-        <div
-          className="panel-resizer-v"
-          onMouseDown={startResizeRight}
-          title="Потяните, чтобы изменить ширину правой панели"
-        />
-        <div className="right-sidebar" style={{ width: rightWidth }}>
-          <div className="right-switcher">
+        {rightPanelCollapsed ? (
+          <div className="right-collapsed-bar">
             <button
-              className={rightTab === 'properties' ? 'active' : ''}
-              onClick={() => setRightTab('properties')}
+              className="right-expand-btn"
+              onClick={() => toggleRightPanel(false)}
+              title="Развернуть правую панель (Свойства / Структура / Синтаксис)"
+            >
+              <PanelRightOpen size={15} />
+            </button>
+            <button
+              className={`right-collapsed-tab ${rightTab === 'properties' ? 'active' : ''}`}
+              onClick={() => {
+                setRightTab('properties');
+                toggleRightPanel(false);
+              }}
+              title="Открыть Свойства"
             >
               Свойства
             </button>
             <button
-              className={rightTab === 'structure' ? 'active' : ''}
-              onClick={() => setRightTab('structure')}
+              className={`right-collapsed-tab ${rightTab === 'structure' ? 'active' : ''}`}
+              onClick={() => {
+                setRightTab('structure');
+                toggleRightPanel(false);
+              }}
+              title="Открыть Структуру"
             >
               Структура
             </button>
             <button
-              className={rightTab === 'syntax' ? 'active' : ''}
-              onClick={() => setRightTab('syntax')}
-              title="Синтаксис-помощник BSL (F1)"
+              className={`right-collapsed-tab ${rightTab === 'syntax' ? 'active' : ''}`}
+              onClick={() => {
+                setRightTab('syntax');
+                toggleRightPanel(false);
+              }}
+              title="Открыть Синтаксис-помощник (F1)"
             >
               Синтаксис
             </button>
           </div>
-          <div className="right-sidebar-content">
-            {rightTab === 'properties' ? (
-              <PropertyPalette
-                target={propertyTarget}
-                onChangeMetadataAttr={setSelectedMetaAttr}
-                onSaveMetadataAttr={handleSaveMetaAttr}
-              />
-            ) : rightTab === 'syntax' ? (
-              <SyntaxHelperPanel
-                lookupWord={syntaxLookup}
-                canInsert={Boolean(
-                  activeTab &&
-                    (!activeTab.isLocked || activeTab.editUnlocked) &&
-                    (activeTab.kind === 'bsl' ||
-                      (activeTab.kind === 'form' && (formSubViews[activeTab.id] ?? 'design') === 'module'))
+        ) : (
+          <>
+            <div
+              className="panel-resizer-v"
+              onMouseDown={startResizeRight}
+              title="Потяните, чтобы изменить ширину правой панели"
+            />
+            <div className="right-sidebar" style={{ width: rightWidth }}>
+              <div className="right-switcher">
+                <button
+                  className={rightTab === 'properties' ? 'active' : ''}
+                  onClick={() => setRightTab('properties')}
+                >
+                  Свойства
+                </button>
+                <button
+                  className={rightTab === 'structure' ? 'active' : ''}
+                  onClick={() => setRightTab('structure')}
+                >
+                  Структура
+                </button>
+                <button
+                  className={rightTab === 'syntax' ? 'active' : ''}
+                  onClick={() => setRightTab('syntax')}
+                  title="Синтаксис-помощник BSL (F1)"
+                >
+                  Синтаксис
+                </button>
+                <button
+                  className="right-collapse-btn"
+                  onClick={() => toggleRightPanel(true)}
+                  title="Свернуть правую панель"
+                >
+                  <PanelRightClose size={14} />
+                </button>
+              </div>
+              <div className="right-sidebar-content">
+                {rightTab === 'properties' ? (
+                  <PropertyPalette
+                    target={propertyTarget}
+                    onChangeMetadataAttr={setSelectedMetaAttr}
+                    onSaveMetadataAttr={handleSaveMetaAttr}
+                  />
+                ) : rightTab === 'syntax' ? (
+                  <SyntaxHelperPanel
+                    lookupWord={syntaxLookup}
+                    canInsert={Boolean(
+                      activeTab &&
+                        (!activeTab.isLocked || activeTab.editUnlocked) &&
+                        (activeTab.kind === 'bsl' ||
+                          (activeTab.kind === 'form' && (formSubViews[activeTab.id] ?? 'design') === 'module'))
+                    )}
+                    onInsertSnippet={(snippet) => setInsertRequest({ text: snippet, seq: Date.now() })}
+                  />
+                ) : (
+                  <StructurePanel
+                    nodes={bslAnalysis.nodes}
+                    onNavigateLine={(line) => {
+                      if (!activeTab) return;
+                      setTabs((prev) =>
+                        prev.map((t) =>
+                          t.id === activeTab.id
+                            ? { ...t, scrollToLine: line + Math.random() * 0.0001 }
+                            : t
+                        )
+                      );
+                    }}
+                  />
                 )}
-                onInsertSnippet={(snippet) => setInsertRequest({ text: snippet, seq: Date.now() })}
-              />
-            ) : (
-              <StructurePanel
-                nodes={bslAnalysis.nodes}
-                onNavigateLine={(line) => {
-                  if (!activeTab) return;
-                  setTabs((prev) =>
-                    prev.map((t) =>
-                      t.id === activeTab.id
-                        ? { ...t, scrollToLine: line + Math.random() * 0.0001 }
-                        : t
-                    )
-                  );
-                }}
-              />
-            )}
-          </div>
-        </div>
+              </div>
+            </div>
+          </>
+        )}
       </div>
 
       {taskProgress && (() => {

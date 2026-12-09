@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Editor, { OnMount } from '@monaco-editor/react';
 import * as monaco from 'monaco-editor';
 import { ensureBslLanguageRegistered } from '../bsl/bslLanguage';
@@ -38,12 +38,108 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const ctrlLinkDecorationsRef = useRef<string[]>([]);
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    hasSelection: boolean;
+    word: string;
+    owner?: string;
+  } | null>(null);
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
   const onHelpRef = useRef(onOpenSyntaxHelp);
   onHelpRef.current = onOpenSyntaxHelp;
   const onCtrlClickRef = useRef(onCtrlClickSymbol);
   onCtrlClickRef.current = onCtrlClickSymbol;
+
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const close = () => setCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCtxMenu(null);
+    };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('blur', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('blur', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [ctxMenu]);
+
+  const handleContextMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const editor = editorRef.current;
+    if (!editor) return;
+    const model = editor.getModel();
+    const sel = editor.getSelection();
+    const pos = editor.getPosition();
+    const hasSelection = Boolean(sel && !sel.isEmpty());
+    let word = '';
+    let owner: string | undefined;
+    if (model && pos) {
+      const w = model.getWordAtPosition(pos);
+      if (w?.word) {
+        const line = model.getLineContent(pos.lineNumber);
+        const beforeWord = line.slice(0, w.startColumn - 1);
+        const prevChar = beforeWord.slice(-1);
+        word = prevChar === '&' ? `&${w.word}` : w.word;
+        const ownerMatch = beforeWord.match(/([А-Яа-яЁёA-Za-z_][А-Яа-яЁёA-Za-z0-9_]*)\s*\.\s*$/);
+        owner = ownerMatch ? ownerMatch[1] : undefined;
+      }
+    }
+    const menuW = 265;
+    const menuH = 310;
+    const x = Math.min(e.clientX, Math.max(8, window.innerWidth - menuW - 8));
+    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - menuH - 8));
+    setCtxMenu({ x, y, hasSelection, word, owner });
+  };
+
+  const runCopy = async () => {
+    const editor = editorRef.current;
+    const model = editor?.getModel();
+    const sel = editor?.getSelection();
+    if (!editor || !model || !sel || sel.isEmpty()) return;
+    const text = model.getValueInRange(sel);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      editor.focus();
+      document.execCommand('copy');
+    }
+  };
+
+  const runCut = async () => {
+    const editor = editorRef.current;
+    const model = editor?.getModel();
+    const sel = editor?.getSelection();
+    if (!editor || !model || !sel || sel.isEmpty() || readOnly) return;
+    const text = model.getValueInRange(sel);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // ignore
+    }
+    editor.executeEdits('ctx-cut', [{ range: sel, text: '', forceMoveMarkers: true }]);
+    editor.focus();
+  };
+
+  const runPaste = async () => {
+    const editor = editorRef.current;
+    const sel = editor?.getSelection();
+    if (!editor || !sel || readOnly) return;
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text !== undefined) {
+        editor.executeEdits('ctx-paste', [{ range: sel, text, forceMoveMarkers: true }]);
+      }
+    } catch {
+      editor.focus();
+      document.execCommand('paste');
+    }
+    editor.focus();
+  };
 
   const handleMount: OnMount = (editor) => {
     editorRef.current = editor;
@@ -181,7 +277,7 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
   }, [problems, language, value]);
 
   return (
-    <div ref={containerRef} className="monaco-wrapper">
+    <div ref={containerRef} className="monaco-wrapper" onContextMenu={handleContextMenu}>
       <Editor
         height="100%"
         width="100%"
@@ -192,6 +288,7 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
         onMount={handleMount}
         options={{
           readOnly,
+          contextmenu: false,
           fontSize: 13.5,
           lineHeight: 20,
           fontFamily: "'Cascadia Code', 'JetBrains Mono', 'Consolas', monospace",
@@ -211,6 +308,149 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
           wordBasedSuggestions: 'currentDocument',
         }}
       />
+      {ctxMenu && (
+        <div
+          className="onec-ctx-menu"
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          {language === 'bsl' && ctxMenu.word && onCtrlClickSymbol && (
+            <div
+              className="onec-ctx-item"
+              onClick={() => {
+                const { word, owner } = ctxMenu;
+                setCtxMenu(null);
+                onCtrlClickSymbol(word, owner);
+              }}
+            >
+              <span>Описание / определение</span>
+              <span className="onec-ctx-key">Ctrl+ЛКМ</span>
+            </div>
+          )}
+          {language === 'bsl' && onOpenSyntaxHelp && (
+            <div
+              className="onec-ctx-item"
+              onClick={() => {
+                const { word } = ctxMenu;
+                setCtxMenu(null);
+                onOpenSyntaxHelp(word);
+              }}
+            >
+              <span>Синтаксис-помощник</span>
+              <span className="onec-ctx-key">F1</span>
+            </div>
+          )}
+          <div
+            className={`onec-ctx-item ${readOnly ? 'disabled' : ''}`}
+            onClick={() => {
+              if (readOnly) return;
+              setCtxMenu(null);
+              editorRef.current?.focus();
+              editorRef.current?.trigger('ctx', 'editor.action.changeAll', null);
+            }}
+          >
+            <span>Изменить все вхождения</span>
+            <span className="onec-ctx-key">Ctrl+F2</span>
+          </div>
+          <div className="onec-ctx-sep" />
+          <div
+            className={`onec-ctx-item ${readOnly || !ctxMenu.hasSelection ? 'disabled' : ''}`}
+            onClick={() => {
+              if (readOnly || !ctxMenu.hasSelection) return;
+              setCtxMenu(null);
+              void runCut();
+            }}
+          >
+            <span>Вырезать</span>
+            <span className="onec-ctx-key">Ctrl+X</span>
+          </div>
+          <div
+            className={`onec-ctx-item ${!ctxMenu.hasSelection ? 'disabled' : ''}`}
+            onClick={() => {
+              if (!ctxMenu.hasSelection) return;
+              setCtxMenu(null);
+              void runCopy();
+            }}
+          >
+            <span>Копировать</span>
+            <span className="onec-ctx-key">Ctrl+C</span>
+          </div>
+          <div
+            className={`onec-ctx-item ${readOnly ? 'disabled' : ''}`}
+            onClick={() => {
+              if (readOnly) return;
+              setCtxMenu(null);
+              void runPaste();
+            }}
+          >
+            <span>Вставить</span>
+            <span className="onec-ctx-key">Ctrl+V</span>
+          </div>
+          <div
+            className="onec-ctx-item"
+            onClick={() => {
+              setCtxMenu(null);
+              const ed = editorRef.current;
+              const model = ed?.getModel();
+              if (ed && model) {
+                ed.setSelection(model.getFullModelRange());
+                ed.focus();
+              }
+            }}
+          >
+            <span>Выделить всё</span>
+            <span className="onec-ctx-key">Ctrl+A</span>
+          </div>
+          <div className="onec-ctx-sep" />
+          <div
+            className="onec-ctx-item"
+            onClick={() => {
+              setCtxMenu(null);
+              editorRef.current?.focus();
+              editorRef.current?.trigger('ctx', 'actions.find', null);
+            }}
+          >
+            <span>Найти</span>
+            <span className="onec-ctx-key">Ctrl+F</span>
+          </div>
+          <div
+            className={`onec-ctx-item ${readOnly ? 'disabled' : ''}`}
+            onClick={() => {
+              if (readOnly) return;
+              setCtxMenu(null);
+              editorRef.current?.focus();
+              editorRef.current?.trigger('ctx', 'editor.action.startFindReplaceAction', null);
+            }}
+          >
+            <span>Заменить</span>
+            <span className="onec-ctx-key">Ctrl+H</span>
+          </div>
+          <div
+            className={`onec-ctx-item ${readOnly ? 'disabled' : ''}`}
+            onClick={() => {
+              if (readOnly) return;
+              setCtxMenu(null);
+              editorRef.current?.focus();
+              editorRef.current?.trigger('ctx', 'editor.action.commentLine', null);
+            }}
+          >
+            <span>Закомментировать строку</span>
+            <span className="onec-ctx-key">Ctrl+/</span>
+          </div>
+          <div className="onec-ctx-sep" />
+          <div
+            className="onec-ctx-item"
+            onClick={() => {
+              setCtxMenu(null);
+              editorRef.current?.focus();
+              editorRef.current?.trigger('ctx', 'editor.action.quickCommand', null);
+            }}
+          >
+            <span>Палитра команд</span>
+            <span className="onec-ctx-key">Ctrl+Shift+P</span>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
