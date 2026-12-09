@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="build-assets/icon.png?v=2" alt="Nexo BSL" width="112" height="112" />
+  <img src="docs/logo.png" alt="Nexo BSL" width="112" height="112" />
 </p>
 
 <h1 align="center">Nexo BSL</h1>
