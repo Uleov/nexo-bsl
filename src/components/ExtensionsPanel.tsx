@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   ChevronRight,
-  Database,
   FileDown,
   FileUp,
   FolderDown,
@@ -38,7 +37,6 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
   settings,
   extensions,
   onRefreshLocal,
-  onLoadFromInfobase,
   onOpenExtensionInTree,
   onSetActiveExtension,
   onAddExtensionFolder,
@@ -172,13 +170,6 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
         <div className="ext-modern-header-right" style={{ marginLeft: 'auto' }}>
           <button
             className="ext-btn"
-            onClick={onLoadFromInfobase}
-            title="Прочитать список расширений из базы, указанной в Настройках 1С"
-          >
-            <Database size={13} color="#3b82f6" /> Прочитать из базы
-          </button>
-          <button
-            className="ext-btn"
             onClick={onRefreshLocal}
             title="Обновить локальный список расширений"
           >
@@ -304,7 +295,7 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
             {extensions.length === 0 && (
               <tr>
                 <td colSpan={7} className="onec-empty-cell">
-                  Расширения не найдены. Нажмите «Добавить» или «Прочитать из базы».
+                  Расширения не найдены. Нажмите «Добавить» и выберите папку с XML-исходниками расширения.
                 </td>
               </tr>
             )}

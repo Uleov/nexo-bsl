@@ -83,6 +83,24 @@ export const ideApi = {
     ipcRenderer.invoke('ide:gitGetCommitFileDiff', rootPath, hash, relPath),
   gitRestoreFileFromCommit: (rootPath: string, hash: string, relPath: string) =>
     ipcRenderer.invoke('ide:gitRestoreFileFromCommit', rootPath, hash, relPath),
+  getAppVersion: () => ipcRenderer.invoke('ide:getAppVersion'),
+  listAppReleases: () => ipcRenderer.invoke('ide:listAppReleases'),
+  checkForAppUpdate: () => ipcRenderer.invoke('ide:checkForAppUpdate'),
+  downloadAndInstallUpdate: (downloadUrl: string, assetName: string) =>
+    ipcRenderer.invoke('ide:downloadAndInstallUpdate', downloadUrl, assetName),
+  openExternalUrl: (url: string) => ipcRenderer.invoke('ide:openExternalUrl', url),
+  onUpdateProgress: (
+    cb: (payload: { percent: number; receivedBytes: number; totalBytes: number }) => void
+  ) => {
+    const listener = (
+      _e: Electron.IpcRendererEvent,
+      payload: { percent: number; receivedBytes: number; totalBytes: number }
+    ) => cb(payload);
+    ipcRenderer.on('ide:updateProgress', listener);
+    return () => {
+      ipcRenderer.removeListener('ide:updateProgress', listener);
+    };
+  },
   onFileChanged: (cb: (payload: { filePath: string; eventType: string }) => void) => {
     const listener = (_e: Electron.IpcRendererEvent, payload: { filePath: string; eventType: string }) =>
       cb(payload);

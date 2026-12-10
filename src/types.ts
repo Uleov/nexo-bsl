@@ -378,7 +378,7 @@ export interface GitDiffResult {
 
 export interface EditorTab {
   id: string;
-  kind: 'bsl' | 'form' | 'text' | 'extensions' | 'doc' | 'diff' | 'metadata';
+  kind: 'bsl' | 'form' | 'text' | 'extensions' | 'doc' | 'diff' | 'metadata' | 'releases';
   title: string;
   subtitle?: string;
   filePath: string;
@@ -444,6 +444,33 @@ export interface RunnerResult {
   message: string;
   log?: string;
   durationMs?: number;
+}
+
+export interface AppReleaseEntry {
+  version: string;
+  tag: string;
+  title: string;
+  body: string;
+  publishedAt: string;
+  htmlUrl: string;
+  downloadUrl: string | null;
+  assetName: string | null;
+  assetSize: number;
+  isNewer: boolean;
+  isCurrent: boolean;
+}
+
+export interface AppUpdateInfo {
+  hasUpdate: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  releaseTitle: string;
+  releaseNotes: string;
+  releaseUrl: string;
+  downloadUrl: string | null;
+  assetName: string | null;
+  assetSize: number;
+  error?: string;
 }
 
 export interface IdeLogEntry {
@@ -542,6 +569,21 @@ declare global {
         hash: string,
         relPath: string
       ) => Promise<{ ok: boolean; message: string }>;
+      getAppVersion: () => Promise<string>;
+      listAppReleases: () => Promise<{
+        currentVersion: string;
+        releases: AppReleaseEntry[];
+        error?: string;
+      }>;
+      checkForAppUpdate: () => Promise<AppUpdateInfo>;
+      downloadAndInstallUpdate: (
+        downloadUrl: string,
+        assetName: string
+      ) => Promise<{ ok: boolean; message: string }>;
+      openExternalUrl: (url: string) => Promise<boolean>;
+      onUpdateProgress: (
+        cb: (payload: { percent: number; receivedBytes: number; totalBytes: number }) => void
+      ) => () => void;
       onFileChanged: (cb: (payload: { filePath: string; eventType: string }) => void) => () => void;
     };
   }

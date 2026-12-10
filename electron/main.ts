@@ -30,6 +30,13 @@ import {
 } from './oneCRunner';
 import { checkBslContent, lintBslFolder } from './bslLinter';
 import {
+  checkForAppUpdate,
+  downloadAndInstallUpdate,
+  getAppVersion,
+  listAppReleases,
+  openExternalUrl,
+} from './updater';
+import {
   gitCommitChanges,
   gitDiscardFile,
   gitGetCommitFileDiff,
@@ -346,6 +353,31 @@ function registerIpc(): void {
       properties: ['openDirectory'],
     });
     return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
+  });
+
+  ipcMain.handle('ide:getAppVersion', () => {
+    return getAppVersion();
+  });
+
+  ipcMain.handle('ide:listAppReleases', async () => {
+    return listAppReleases();
+  });
+
+  ipcMain.handle('ide:checkForAppUpdate', async () => {
+    return checkForAppUpdate();
+  });
+
+  ipcMain.handle('ide:downloadAndInstallUpdate', async (_e, downloadUrl: string, assetName: string) => {
+    return downloadAndInstallUpdate(downloadUrl, assetName, (progress) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('ide:updateProgress', progress);
+      }
+    });
+  });
+
+  ipcMain.handle('ide:openExternalUrl', async (_e, url: string) => {
+    openExternalUrl(url);
+    return true;
   });
 
   ipcMain.handle('ide:setTitleBarTheme', async (_e, mode: 'light' | 'dark') => {

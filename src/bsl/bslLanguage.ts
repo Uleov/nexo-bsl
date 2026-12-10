@@ -608,7 +608,7 @@ export function ensureBslLanguageRegistered(): void {
       'editorLineNumber.activeForeground': '#111111',
       'editor.lineHighlightBackground': '#f4f7fc',
       'editor.selectionBackground': '#b5d5ff',
-      'editorGutter.background': '#f7f6f1',
+      'editorGutter.background': '#ffffff',
     },
   });
 }

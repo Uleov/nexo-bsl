@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AppUpdateInfo,
   CategorySummary,
   CodeSearchMatch,
   EditorTab,
@@ -66,6 +67,8 @@ import { FormEditor } from './components/FormEditor';
 import { QuickSearchModal } from './components/QuickSearchModal';
 import { PropertyPalette, PropertyTarget } from './components/PropertyPalette';
 import { SettingsModal } from './components/SettingsModal';
+import { UpdateModal } from './components/UpdateModal';
+import { ReleasesTab } from './components/ReleasesTab';
 import { ExtensionsPanel } from './components/ExtensionsPanel';
 import { SyntaxHelperPanel } from './components/SyntaxHelperPanel';
 import { SymbolDocTab } from './components/SymbolDocTab';
@@ -172,6 +175,9 @@ export const App: React.FC = () => {
 
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [appVersion, setAppVersion] = useState<string>('');
+  const [hasUpdateAvailable, setHasUpdateAvailable] = useState<boolean>(false);
   const [oneCSettings, setOneCSettings] = useState<OneCSettings>(loadSavedSettings);
   const [busyTask, setBusyTask] = useState<string | null>(null);
   const [taskProgress, setTaskProgress] = useState<{
@@ -329,6 +335,29 @@ export const App: React.FC = () => {
   }, []);
 
   // Live file watcher: dynamically reload files modified by external agents or scripts
+  // Load app version & automatic GitHub Release update check on every startup (silent if offline)
+  useEffect(() => {
+    window.ideApi
+      .getAppVersion()
+      .then((v) => setAppVersion(v))
+      .catch(() => undefined);
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await window.ideApi.checkForAppUpdate();
+        if (res.currentVersion) setAppVersion(res.currentVersion);
+        if (res.hasUpdate) {
+          setHasUpdateAvailable(true);
+          setUpdateInfo(res);
+          addLog('info', `Доступна новая версия Nexo BSL v${res.latestVersion} (текущая v${res.currentVersion})`);
+        }
+      } catch {
+        // ignore offline errors silently
+      }
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [addLog]);
+
   useEffect(() => {
     let reindexTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -1315,6 +1344,29 @@ export const App: React.FC = () => {
 
   const totalProblemsCount = bslAnalysis.problems.length + folderDiagnostics.length;
 
+  const openReleasesTab = useCallback(() => {
+    const tabId = 'releases:all';
+    setTabs((prev) => {
+      if (prev.some((t) => t.id === tabId)) return prev;
+      return [
+        ...prev,
+        {
+          id: tabId,
+          kind: 'releases',
+          title: 'Обновления и релизы',
+          subtitle: 'GitHub Releases',
+          filePath: tabId,
+          content: '',
+          savedContent: '',
+          isLocked: false,
+          editUnlocked: false,
+          hasBom: false,
+        },
+      ];
+    });
+    setActiveTabId(tabId);
+  }, []);
+
   const openExtensionsTab = useCallback(() => {
     const tabId = 'extensions:manager';
     setTabs((prev) => {
@@ -2023,6 +2075,7 @@ export const App: React.FC = () => {
           <button onClick={() => handleLaunchOneC('debug')}>Отладка</button>
           <button onClick={() => setSettingsOpen(true)}>Настройки 1С</button>
           <button onClick={() => setBottomOpen((o) => !o)}>Окна</button>
+          <button onClick={openReleasesTab}>Обновления</button>
         </div>
         <div className="top-title-center">
           {project?.sourceSets[0]?.configSynonym ? `${project.sourceSets[0].configSynonym} — Nexo BSL` : 'Nexo BSL'}
@@ -2362,6 +2415,11 @@ export const App: React.FC = () => {
                   </div>
                 </div>
               </div>
+            ) : activeTab.kind === 'releases' ? (
+              <ReleasesTab
+                currentVersion={appVersion || '0.3.0'}
+                onHasUpdateDetected={setHasUpdateAvailable}
+              />
             ) : activeTab.kind === 'extensions' ? (
               <ExtensionsPanel
                 projectRoot={project?.rootPath ?? null}
@@ -2838,6 +2896,16 @@ export const App: React.FC = () => {
           <button className="status-btn" onClick={() => setBottomOpen((o) => !o)}>
             Консоль ({logs.length})
           </button>
+          {appVersion && (
+            <button
+              className="status-btn status-version-btn"
+              onClick={openReleasesTab}
+              title="Открыть историю релизов и проверку обновлений"
+            >
+              v{appVersion}
+              {hasUpdateAvailable && <span className="status-upd-dot" title="Доступно обновление" />}
+            </button>
+          )}
         </div>
       </div>
 
@@ -2857,6 +2925,8 @@ export const App: React.FC = () => {
         onClose={() => setSettingsOpen(false)}
         onSave={saveSettings}
       />
+
+      <UpdateModal info={updateInfo} onClose={() => setUpdateInfo(null)} />
     </div>
   );
 };
