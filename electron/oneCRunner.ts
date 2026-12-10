@@ -162,6 +162,9 @@ export async function launchOneCEnterprise(
         settings.extensionSourcePath.trim(),
         '-Extension',
         settings.extensionName.trim(),
+        '/UpdateDBCfg',
+        '-Extension',
+        settings.extensionName.trim(),
       ]);
       preLog = loadRes.logText;
       if (loadRes.code !== 0) {
@@ -311,6 +314,95 @@ export async function listInfobaseExtensions(settings: OneCSettings): Promise<{
   }
 }
 
+export type MainConfigActionKind = 'update-db-cfg' | 'dump-xml' | 'load-xml' | 'check-config';
+
+export async function runMainConfigAction(
+  settings: OneCSettings,
+  action: MainConfigActionKind,
+  dirPath?: string
+): Promise<RunnerResult> {
+  const t0 = Date.now();
+  try {
+    const exe = validatePlatformExe(settings);
+    const connArgs = buildConnectionArgs(settings);
+
+    if (action === 'update-db-cfg') {
+      const extName = settings.extensionName.trim();
+      const args = extName
+        ? ['DESIGNER', ...connArgs, '/UpdateDBCfg', '-Extension', extName]
+        : ['DESIGNER', ...connArgs, '/UpdateDBCfg'];
+      const res = await run1Cv8Batch(exe, args);
+      return {
+        ok: res.code === 0,
+        message:
+          res.code === 0
+            ? extName
+              ? `Конфигурация БД обновлена для расширения «${extName}» (F7)`
+              : 'Конфигурация базы данных обновлена (F7)'
+            : 'Ошибка обновления конфигурации базы данных',
+        log: res.logText,
+        durationMs: Date.now() - t0,
+      };
+    }
+
+    if (action === 'dump-xml') {
+      if (!dirPath) throw new Error('Не выбрана папка для выгрузки конфигурации в файлы.');
+      await fsp.mkdir(dirPath, { recursive: true });
+      const res = await run1Cv8Batch(exe, ['DESIGNER', ...connArgs, '/DumpConfigToFiles', dirPath]);
+      return {
+        ok: res.code === 0,
+        message:
+          res.code === 0
+            ? `Конфигурация выгружена в файлы: ${dirPath}`
+            : 'Ошибка выгрузки конфигурации в файлы',
+        log: res.logText,
+        durationMs: Date.now() - t0,
+      };
+    }
+
+    if (action === 'load-xml') {
+      if (!dirPath || !fs.existsSync(dirPath)) throw new Error('Папка с XML-файлами конфигурации не найдена.');
+      const res = await run1Cv8Batch(exe, ['DESIGNER', ...connArgs, '/LoadConfigFromFiles', dirPath]);
+      return {
+        ok: res.code === 0,
+        message:
+          res.code === 0
+            ? `Конфигурация загружена из файлов: ${dirPath}`
+            : 'Ошибка загрузки конфигурации из файлов',
+        log: res.logText,
+        durationMs: Date.now() - t0,
+      };
+    }
+
+    if (action === 'check-config') {
+      const res = await run1Cv8Batch(exe, [
+        'DESIGNER',
+        ...connArgs,
+        '/CheckConfig',
+        '-ThinClient',
+        '-Server',
+      ]);
+      return {
+        ok: res.code === 0,
+        message:
+          res.code === 0
+            ? 'Проверка конфигурации завершена без ошибок'
+            : 'Проверка конфигурации выявила замечания',
+        log: res.logText,
+        durationMs: Date.now() - t0,
+      };
+    }
+
+    return { ok: false, message: `Неизвестное действие: ${action}` };
+  } catch (err) {
+    return {
+      ok: false,
+      message: `Ошибка операции: ${String(err)}`,
+      durationMs: Date.now() - t0,
+    };
+  }
+}
+
 export type ExtensionActionKind =
   | 'dump-cfe'
   | 'load-and-dump-cfe'
@@ -402,10 +494,23 @@ export async function runExtensionAction(
 
     if (action === 'load-xml') {
       if (!payload.dirPath || !fs.existsSync(payload.dirPath)) throw new Error('Папка XML исходников не найдена.');
-      const res = await run1Cv8Batch(exe, ['DESIGNER', ...connArgs, '/LoadConfigFromFiles', payload.dirPath, '-Extension', extName]);
+      const res = await run1Cv8Batch(exe, [
+        'DESIGNER',
+        ...connArgs,
+        '/LoadConfigFromFiles',
+        payload.dirPath,
+        '-Extension',
+        extName,
+        '/UpdateDBCfg',
+        '-Extension',
+        extName,
+      ]);
       return {
         ok: res.code === 0,
-        message: res.code === 0 ? `XML загружены в расширение «${extName}»` : `Ошибка загрузки XML в «${extName}»`,
+        message:
+          res.code === 0
+            ? `XML загружены и конфигурация БД обновлена для «${extName}»`
+            : `Ошибка загрузки XML в «${extName}»`,
         log: res.logText,
         durationMs: Date.now() - t0,
       };

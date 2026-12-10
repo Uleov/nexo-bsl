@@ -12,6 +12,10 @@ import {
 } from './oneCParser';
 import {
   addMetadataChild,
+  borrowObjectToExtension,
+  BorrowObjectParams,
+  createExtension,
+  CreateExtensionParams,
   createMetadataObject,
   deleteMetadataChild,
   deleteMetadataObject,
@@ -26,7 +30,9 @@ import {
   ExtensionActionKind,
   launchOneCEnterprise,
   listInfobaseExtensions,
+  MainConfigActionKind,
   runExtensionAction,
+  runMainConfigAction,
 } from './oneCRunner';
 import { checkBslContent, lintBslFolder } from './bslLinter';
 import {
@@ -276,6 +282,14 @@ function registerIpc(): void {
     return true;
   });
 
+  ipcMain.handle('ide:createExtension', async (_e, params: CreateExtensionParams) => {
+    return createExtension(params);
+  });
+
+  ipcMain.handle('ide:borrowObjectToExtension', async (_e, params: BorrowObjectParams) => {
+    return borrowObjectToExtension(params);
+  });
+
   ipcMain.handle('ide:pickExeFile', async () => {
     const res = await dialog.showOpenDialog({
       title: 'Укажите исполняемый файл платформы 1С (1cv8.exe)',
@@ -325,6 +339,13 @@ function registerIpc(): void {
   ipcMain.handle('ide:listInfobaseExtensions', async (_e, settings: OneCSettings) => {
     return listInfobaseExtensions(settings);
   });
+
+  ipcMain.handle(
+    'ide:runMainConfigAction',
+    async (_e, settings: OneCSettings, action: MainConfigActionKind, dirPath?: string) => {
+      return runMainConfigAction(settings, action, dirPath);
+    }
+  );
 
   ipcMain.handle(
     'ide:runExtensionAction',

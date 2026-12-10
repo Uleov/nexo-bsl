@@ -1,22 +1,33 @@
 export type MetadataCategoryKey =
-  | 'CommonModules'
   | 'Subsystems'
-  | 'Roles'
+  | 'CommonModules'
   | 'SessionParameters'
+  | 'Roles'
   | 'CommonAttributes'
   | 'ExchangePlans'
+  | 'FilterCriteria'
   | 'EventSubscriptions'
   | 'ScheduledJobs'
+  | 'Bots'
   | 'FunctionalOptions'
+  | 'FunctionalOptionsParameters'
   | 'DefinedTypes'
+  | 'SettingsStorages'
   | 'CommonCommands'
   | 'CommandGroups'
   | 'CommonForms'
   | 'CommonTemplates'
   | 'CommonPictures'
-  | 'HTTPServices'
-  | 'WebServices'
   | 'XDTOPackages'
+  | 'WebServices'
+  | 'HTTPServices'
+  | 'WSReferences'
+  | 'WebSocketClients'
+  | 'IntegrationServices'
+  | 'PaletteColors'
+  | 'StyleItems'
+  | 'Styles'
+  | 'Languages'
   | 'Constants'
   | 'Catalogs'
   | 'Documents'
@@ -32,7 +43,8 @@ export type MetadataCategoryKey =
   | 'AccountingRegisters'
   | 'CalculationRegisters'
   | 'BusinessProcesses'
-  | 'Tasks';
+  | 'Tasks'
+  | 'ExternalDataSources';
 
 export interface SourceSetInfo {
   name: string;
@@ -123,6 +135,72 @@ export interface MetadataSubsystemEntry {
   included: boolean;
 }
 
+export interface HttpMethodInfo {
+  uuid: string;
+  name: string;
+  synonym: string;
+  comment: string;
+  httpMethod: string;
+  handler: string;
+}
+
+export interface HttpUrlTemplateInfo {
+  uuid: string;
+  name: string;
+  synonym: string;
+  comment: string;
+  template: string;
+  methods: HttpMethodInfo[];
+}
+
+export interface WebServiceParamInfo {
+  uuid: string;
+  name: string;
+  synonym: string;
+  comment: string;
+  valueType: string;
+  nillable: boolean;
+  direction: string;
+}
+
+export interface WebServiceOperationInfo {
+  uuid: string;
+  name: string;
+  synonym: string;
+  comment: string;
+  returnType: string;
+  nillable: boolean;
+  transactioned: boolean;
+  procedureName: string;
+  parameters: WebServiceParamInfo[];
+}
+
+export interface IntegrationChannelInfo {
+  uuid: string;
+  name: string;
+  synonym: string;
+  comment: string;
+  externalChannelName: string;
+  direction: string;
+  receiveHandler: string;
+  transactioned: boolean;
+}
+
+export interface JournalColumnInfo {
+  uuid: string;
+  name: string;
+  synonym: string;
+  comment: string;
+  references: string[];
+}
+
+export interface AccountingFlagInfo {
+  uuid: string;
+  name: string;
+  synonym: string;
+  comment: string;
+}
+
 export interface MetadataObjectModel {
   sourceSetAbsPath: string;
   sourceSetName: string;
@@ -142,6 +220,7 @@ export interface MetadataObjectModel {
   explanation: string;
   hierarchical?: boolean;
   hierarchyType?: 'HierarchyFoldersAndItems' | 'HierarchyOfItems';
+  foldersOnTop?: boolean;
   codeLength?: number;
   descriptionLength?: number;
   codeType?: 'String' | 'Number';
@@ -149,9 +228,16 @@ export interface MetadataObjectModel {
   numberType?: 'String' | 'Number';
   numberPeriodicity?: 'Nonperiodical' | 'Year' | 'Quarter' | 'Month' | 'Day';
   posting?: 'Allow' | 'Deny';
+  realTimePosting?: 'Allow' | 'Deny';
+  registerRecordsDeletion?: 'AutoDeleteOnUnpost' | 'AutoDelete' | 'AutoDeleteOff';
+  registerRecordsWritingOnPost?: 'WriteModified' | 'WriteSelected';
+  registerRecords?: string[];
+  postInPrivilegedMode?: boolean;
+  unpostInPrivilegedMode?: boolean;
   periodicity?: 'Nonperiodical' | 'Second' | 'Day' | 'Month' | 'Quarter' | 'Year' | 'RecorderPosition';
   writeMode?: 'Independent' | 'RecorderSubordinate';
   registerType?: 'Balance' | 'Turnovers';
+  enableTotalsSplitting?: boolean;
   global?: boolean;
   clientManagedApplication?: boolean;
   server?: boolean;
@@ -159,6 +245,90 @@ export interface MetadataObjectModel {
   privileged?: boolean;
   externalConnection?: boolean;
   clientOrdinaryApplication?: boolean;
+  returnValuesReuse?: 'DontUse' | 'DuringRequest' | 'DuringSession';
+  rootURL?: string;
+  reuseSessions?: 'DontUse' | 'AutoUse' | 'Use';
+  sessionMaxAge?: number;
+  urlTemplates?: HttpUrlTemplateInfo[];
+  namespace?: string;
+  descriptorFileName?: string;
+  wsOperations?: WebServiceOperationInfo[];
+  locationURL?: string;
+  externalIntegrationServiceAddress?: string;
+  integrationChannels?: IntegrationChannelInfo[];
+  eventSourceTypes?: string[];
+  eventName?: string;
+  eventHandler?: string;
+  methodName?: string;
+  jobDescription?: string;
+  jobKey?: string;
+  jobUse?: boolean;
+  jobPredefined?: boolean;
+  restartCountOnFailure?: number;
+  restartIntervalOnFailure?: number;
+  includeInCommandInterface?: boolean;
+  useOneCommand?: boolean;
+  includeHelpInContents?: boolean;
+  subsystemContent?: string[];
+  childSubsystems?: string[];
+  commandGroup?: string;
+  representation?: string;
+  toolTip?: string;
+  shortcut?: string;
+  parameterUseMode?: string;
+  modifiesData?: boolean;
+  commandCategory?: string;
+  foLocation?: string;
+  foPrivilegedGetMode?: boolean;
+  foContent?: string[];
+  fopUse?: string[];
+  valueTypes?: string[];
+  valueStringLength?: string;
+  valueNumberDigits?: string;
+  valueNumberFraction?: string;
+  valueDateFractions?: 'Date' | 'Time' | 'DateTime';
+  autoUse?: string;
+  dataSeparation?: string;
+  separatedDataUse?: string;
+  indexing?: string;
+  fullTextSearch?: string;
+  filterContent?: string[];
+  registeredDocuments?: string[];
+  journalColumns?: JournalColumnInfo[];
+  distributedInfoBase?: boolean;
+  includeConfigurationExtensions?: boolean;
+  extDimensionTypes?: string;
+  maxExtDimensionCount?: number;
+  codeMask?: string;
+  autoOrderByCode?: boolean;
+  orderLength?: number;
+  accountingFlags?: AccountingFlagInfo[];
+  extDimensionAccountingFlags?: AccountingFlagInfo[];
+  chartOfAccounts?: string;
+  correspondence?: boolean;
+  periodAdjustmentLength?: number;
+  dependenceOnCalculationTypes?: string;
+  actionPeriodUse?: boolean;
+  chartOfCalculationTypes?: string;
+  calcPeriodicity?: string;
+  actionPeriod?: boolean;
+  basePeriod?: boolean;
+  schedule?: string;
+  bpTask?: string;
+  createTaskInPrivilegedMode?: boolean;
+  taskAddressing?: string;
+  mainAddressingAttribute?: string;
+  currentPerformer?: string;
+  addressingAttributes?: MetadataAttributeProps[];
+  templateType?: string;
+  availabilityForChoice?: boolean;
+  availabilityForAppearance?: boolean;
+  formType?: string;
+  useStandardCommands?: boolean;
+  styleItemType?: string;
+  styleItemValue?: string;
+  languageCode?: string;
+  botPredefined?: boolean;
   subsystems: MetadataSubsystemEntry[];
   attributes: MetadataAttributeProps[];
   dimensions: MetadataAttributeProps[];
@@ -203,6 +373,14 @@ export interface ObjectDetails {
     kind: string;
     filePath: string;
   }[];
+  urlTemplates?: HttpUrlTemplateInfo[];
+  wsOperations?: WebServiceOperationInfo[];
+  integrationChannels?: IntegrationChannelInfo[];
+  journalColumns?: JournalColumnInfo[];
+  accountingFlags?: AccountingFlagInfo[];
+  extDimensionAccountingFlags?: AccountingFlagInfo[];
+  addressingAttributes?: MetadataAttributeProps[];
+  childSubsystems?: string[];
 }
 
 export interface CodeSearchMatch {
@@ -480,6 +658,8 @@ export interface IdeLogEntry {
   message: string;
 }
 
+export type MainConfigActionKind = 'update-db-cfg' | 'dump-xml' | 'load-xml' | 'check-config';
+
 export type ExtensionActionKind =
   | 'dump-cfe'
   | 'load-and-dump-cfe'
@@ -541,11 +721,45 @@ declare global {
         hasBom: boolean
       ) => Promise<SyntaxDiagnostic[]>;
       discoverLocalExtensions: (rootPath: string) => Promise<ExtensionListEntry[]>;
+      createExtension: (params: {
+        parentDir: string;
+        folderName: string;
+        name: string;
+        synonym?: string;
+        namePrefix: string;
+        purpose: 'Customization' | 'AddOn' | 'Patch';
+        mainConfigAbsPath?: string;
+      }) => Promise<{
+        absPath: string;
+        name: string;
+        synonym: string;
+        namePrefix: string;
+        purpose: 'Customization' | 'AddOn' | 'Patch';
+        sourceSet: SourceSetInfo;
+      }>;
+      borrowObjectToExtension: (params: {
+        sourceObj: IndexedObject;
+        targetExtAbsPath: string;
+        targetExtName: string;
+        formName?: string;
+      }) => Promise<{
+        ok: boolean;
+        alreadyExisted: boolean;
+        objectXmlPath: string;
+        openedModulePath?: string;
+        openedFormXmlPath?: string;
+        message: string;
+      }>;
       listInfobaseExtensions: (settings: OneCSettings) => Promise<{
         ok: boolean;
         message: string;
         extensions: ExtensionListEntry[];
       }>;
+      runMainConfigAction: (
+        settings: OneCSettings,
+        action: MainConfigActionKind,
+        dirPath?: string
+      ) => Promise<RunnerResult>;
       runExtensionAction: (
         settings: OneCSettings,
         action: ExtensionActionKind,

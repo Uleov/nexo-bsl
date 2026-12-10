@@ -25,8 +25,16 @@ function formatMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
 }
 
+function stripDownloadsSection(body: string): string {
+  const cut = body.search(/\r?\n---\s*\r?\n+###\s*[^\n]*(?:Файлы релиза|Downloads)/i);
+  if (cut !== -1) return body.slice(0, cut).trimEnd();
+  const cut2 = body.search(/\r?\n###\s*[^\n]*(?:Файлы релиза|Downloads)/i);
+  if (cut2 !== -1) return body.slice(0, cut2).trimEnd();
+  return body.trimEnd();
+}
+
 function renderReleaseLines(body: string) {
-  const lines = body.split(/\r?\n/);
+  const lines = stripDownloadsSection(body).split(/\r?\n/);
   return lines.map((line, idx) => {
     const t = line.trim();
     if (!t) return <div key={idx} className="rel-spacer" />;

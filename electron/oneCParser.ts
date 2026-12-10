@@ -21,24 +21,37 @@ import { format1CType } from './typeFormat';
 const execFileAsync = promisify(execFile);
 
 export const METADATA_CATEGORIES: { key: MetadataCategoryKey; label: string }[] = [
-  { key: 'CommonModules', label: 'Общие модули' },
+  // Общие
   { key: 'Subsystems', label: 'Подсистемы' },
-  { key: 'Roles', label: 'Роли' },
+  { key: 'CommonModules', label: 'Общие модули' },
   { key: 'SessionParameters', label: 'Параметры сеанса' },
+  { key: 'Roles', label: 'Роли' },
   { key: 'CommonAttributes', label: 'Общие реквизиты' },
   { key: 'ExchangePlans', label: 'Планы обмена' },
+  { key: 'FilterCriteria', label: 'Критерии отбора' },
   { key: 'EventSubscriptions', label: 'Подписки на события' },
   { key: 'ScheduledJobs', label: 'Регламентные задания' },
+  { key: 'Bots', label: 'Боты' },
   { key: 'FunctionalOptions', label: 'Функциональные опции' },
+  { key: 'FunctionalOptionsParameters', label: 'Параметры функциональных опций' },
   { key: 'DefinedTypes', label: 'Определяемые типы' },
+  { key: 'SettingsStorages', label: 'Хранилища настроек' },
   { key: 'CommonCommands', label: 'Общие команды' },
   { key: 'CommandGroups', label: 'Группы команд' },
   { key: 'CommonForms', label: 'Общие формы' },
   { key: 'CommonTemplates', label: 'Общие макеты' },
   { key: 'CommonPictures', label: 'Общие картинки' },
-  { key: 'HTTPServices', label: 'HTTP-сервисы' },
-  { key: 'WebServices', label: 'Web-сервисы' },
   { key: 'XDTOPackages', label: 'XDTO-пакеты' },
+  { key: 'WebServices', label: 'Web-сервисы' },
+  { key: 'HTTPServices', label: 'HTTP-сервисы' },
+  { key: 'WSReferences', label: 'WS-ссылки' },
+  { key: 'WebSocketClients', label: 'WebSocket-клиенты' },
+  { key: 'IntegrationServices', label: 'Сервисы интеграции' },
+  { key: 'PaletteColors', label: 'Цвета палитры' },
+  { key: 'StyleItems', label: 'Элементы стиля' },
+  { key: 'Styles', label: 'Стили' },
+  { key: 'Languages', label: 'Языки' },
+  // Основные разделы
   { key: 'Constants', label: 'Константы' },
   { key: 'Catalogs', label: 'Справочники' },
   { key: 'Documents', label: 'Документы' },
@@ -55,6 +68,7 @@ export const METADATA_CATEGORIES: { key: MetadataCategoryKey; label: string }[] 
   { key: 'CalculationRegisters', label: 'Регистры расчета' },
   { key: 'BusinessProcesses', label: 'Бизнес-процессы' },
   { key: 'Tasks', label: 'Задачи' },
+  { key: 'ExternalDataSources', label: 'Внешние источники данных' },
 ];
 
 const xmlParser = new XMLParser({
@@ -71,6 +85,17 @@ const xmlParser = new XMLParser({
       'Form',
       'Command',
       'Template',
+      'URLTemplate',
+      'Method',
+      'Operation',
+      'Parameter',
+      'IntegrationServiceChannel',
+      'Column',
+      'AccountingFlag',
+      'ExtDimensionAccountingFlag',
+      'AddressingAttribute',
+      'Subsystem',
+      'Item',
       'item',
       'Type',
       'ContainedObject',
@@ -312,28 +337,27 @@ export async function indexSourceSet(sourceSet: SourceSetInfo): Promise<Category
   await Promise.all(
     METADATA_CATEGORIES.map(async (cat) => {
       const catDir = path.join(sourceSet.absPath, cat.key);
-      if (!(await exists(catDir))) return;
+      let objects: IndexedObject[] = [];
+      if (await exists(catDir)) {
+        const entries = await fsp.readdir(catDir, { withFileTypes: true });
+        const xmlFiles = entries.filter((e) => e.isFile() && e.name.endsWith('.xml'));
+        objects = xmlFiles.map((f) => {
+          const baseName = f.name.slice(0, -4);
+          return {
+            id: `${sourceSet.name}:${cat.key}.${baseName}`,
+            sourceSetName: sourceSet.name,
+            category: cat.key,
+            categoryLabel: cat.label,
+            name: baseName,
+            synonym: humanizeCamelCase(baseName),
+            xmlPath: path.join(catDir, f.name),
+            dirPath: path.join(catDir, baseName),
+            isLocked: sourceSet.isSupportLocked,
+          } satisfies IndexedObject;
+        });
+        objects.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+      }
 
-      const entries = await fsp.readdir(catDir, { withFileTypes: true });
-      const xmlFiles = entries.filter((e) => e.isFile() && e.name.endsWith('.xml'));
-      if (xmlFiles.length === 0) return;
-
-      const objects: IndexedObject[] = xmlFiles.map((f) => {
-        const baseName = f.name.slice(0, -4);
-        return {
-          id: `${sourceSet.name}:${cat.key}.${baseName}`,
-          sourceSetName: sourceSet.name,
-          category: cat.key,
-          categoryLabel: cat.label,
-          name: baseName,
-          synonym: humanizeCamelCase(baseName),
-          xmlPath: path.join(catDir, f.name),
-          dirPath: path.join(catDir, baseName),
-          isLocked: sourceSet.isSupportLocked,
-        } satisfies IndexedObject;
-      });
-
-      objects.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
       results.push({
         key: cat.key,
         label: cat.label,
@@ -443,6 +467,160 @@ export async function loadObjectDetails(obj: IndexedObject): Promise<ObjectDetai
         for (const tpl of tpls) {
           const tName = typeof tpl === 'string' ? tpl : String((tpl as Record<string, unknown>)?.Properties ? ((tpl as Record<string, unknown>).Properties as Record<string, unknown>).Name : '');
           if (tName) details.templates.push({ name: tName, synonym: tName });
+        }
+
+        // HTTPService: URLTemplate -> Method
+        const urlTemplatesRaw = Array.isArray(childObjects.URLTemplate) ? childObjects.URLTemplate : [];
+        if (urlTemplatesRaw.length > 0 || obj.category === 'HTTPServices') {
+          details.urlTemplates = [];
+          for (const ut of urlTemplatesRaw) {
+            const uo = ut as Record<string, unknown>;
+            const uProps = (uo.Properties ?? {}) as Record<string, unknown>;
+            const uCo = (uo.ChildObjects ?? {}) as Record<string, unknown>;
+            const methodsRaw = Array.isArray(uCo.Method) ? uCo.Method : [];
+            const methods = methodsRaw.map((m) => {
+              const mo = m as Record<string, unknown>;
+              const mp = (mo.Properties ?? {}) as Record<string, unknown>;
+              return {
+                uuid: String(mo['@_uuid'] ?? ''),
+                name: String(mp.Name ?? ''),
+                synonym: extractRuText(mp.Synonym) || String(mp.Name ?? ''),
+                comment: typeof mp.Comment === 'string' ? mp.Comment : '',
+                httpMethod: String(mp.HTTPMethod ?? 'GET'),
+                handler: String(mp.Handler ?? ''),
+              };
+            });
+            details.urlTemplates.push({
+              uuid: String(uo['@_uuid'] ?? ''),
+              name: String(uProps.Name ?? ''),
+              synonym: extractRuText(uProps.Synonym) || String(uProps.Name ?? ''),
+              comment: typeof uProps.Comment === 'string' ? uProps.Comment : '',
+              template: String(uProps.Template ?? ''),
+              methods,
+            });
+          }
+        }
+
+        // WebService: Operation -> Parameter
+        const opsRaw = Array.isArray(childObjects.Operation) ? childObjects.Operation : [];
+        if (opsRaw.length > 0 || obj.category === 'WebServices') {
+          details.wsOperations = [];
+          for (const op of opsRaw) {
+            const oo = op as Record<string, unknown>;
+            const opProps = (oo.Properties ?? {}) as Record<string, unknown>;
+            const opCo = (oo.ChildObjects ?? {}) as Record<string, unknown>;
+            const paramsRaw = Array.isArray(opCo.Parameter) ? opCo.Parameter : [];
+            const parameters = paramsRaw.map((p) => {
+              const po = p as Record<string, unknown>;
+              const pp = (po.Properties ?? {}) as Record<string, unknown>;
+              return {
+                uuid: String(po['@_uuid'] ?? ''),
+                name: String(pp.Name ?? ''),
+                synonym: extractRuText(pp.Synonym) || String(pp.Name ?? ''),
+                comment: typeof pp.Comment === 'string' ? pp.Comment : '',
+                valueType: String(pp.XDTOValueType ?? 'xs:string'),
+                nillable: pp.Nillable === true || pp.Nillable === 'true',
+                direction: String(pp.TransferDirection ?? 'In'),
+              };
+            });
+            details.wsOperations.push({
+              uuid: String(oo['@_uuid'] ?? ''),
+              name: String(opProps.Name ?? ''),
+              synonym: extractRuText(opProps.Synonym) || String(opProps.Name ?? ''),
+              comment: typeof opProps.Comment === 'string' ? opProps.Comment : '',
+              returnType: String(opProps.XDTOReturningValueType ?? 'xs:string'),
+              nillable: opProps.Nillable === true || opProps.Nillable === 'true',
+              transactioned: opProps.Transactioned === true || opProps.Transactioned === 'true',
+              procedureName: String(opProps.ProcedureName ?? ''),
+              parameters,
+            });
+          }
+        }
+
+        // IntegrationService: IntegrationServiceChannel
+        const chRaw = Array.isArray(childObjects.IntegrationServiceChannel) ? childObjects.IntegrationServiceChannel : [];
+        if (chRaw.length > 0 || obj.category === 'IntegrationServices') {
+          details.integrationChannels = chRaw.map((c) => {
+            const co = c as Record<string, unknown>;
+            const cp = (co.Properties ?? {}) as Record<string, unknown>;
+            return {
+              uuid: String(co['@_uuid'] ?? ''),
+              name: String(cp.Name ?? ''),
+              synonym: extractRuText(cp.Synonym) || String(cp.Name ?? ''),
+              comment: typeof cp.Comment === 'string' ? cp.Comment : '',
+              externalChannelName: String(cp.ExternalIntegrationServiceChannelName ?? ''),
+              direction: String(cp.MessageDirection ?? 'Receive'),
+              receiveHandler: String(cp.ReceiveMessageProcessing ?? ''),
+              transactioned: cp.Transactioned === true || cp.Transactioned === 'true',
+            };
+          });
+        }
+
+        // DocumentJournal: Column
+        const colsRaw = Array.isArray(childObjects.Column) ? childObjects.Column : [];
+        if (colsRaw.length > 0 || obj.category === 'DocumentJournals') {
+          details.journalColumns = colsRaw.map((c) => {
+            const co = c as Record<string, unknown>;
+            const cp = (co.Properties ?? {}) as Record<string, unknown>;
+            const refsNode = (cp.References ?? {}) as Record<string, unknown>;
+            const refItems = Array.isArray(refsNode.Item) ? refsNode.Item : refsNode.Item ? [refsNode.Item] : [];
+            const references = refItems
+              .map((it) => (typeof it === 'string' ? it : String((it as Record<string, unknown>)?.['#text'] ?? '')))
+              .filter(Boolean);
+            return {
+              uuid: String(co['@_uuid'] ?? ''),
+              name: String(cp.Name ?? ''),
+              synonym: extractRuText(cp.Synonym) || String(cp.Name ?? ''),
+              comment: typeof cp.Comment === 'string' ? cp.Comment : '',
+              references,
+            };
+          });
+        }
+
+        // ChartOfAccounts: AccountingFlag & ExtDimensionAccountingFlag
+        const afRaw = Array.isArray(childObjects.AccountingFlag) ? childObjects.AccountingFlag : [];
+        if (afRaw.length > 0 || obj.category === 'ChartsOfAccounts') {
+          details.accountingFlags = afRaw.map((f) => {
+            const fo = f as Record<string, unknown>;
+            const fp = (fo.Properties ?? {}) as Record<string, unknown>;
+            return {
+              uuid: String(fo['@_uuid'] ?? ''),
+              name: String(fp.Name ?? ''),
+              synonym: extractRuText(fp.Synonym) || String(fp.Name ?? ''),
+              comment: typeof fp.Comment === 'string' ? fp.Comment : '',
+            };
+          });
+        }
+        const eafRaw = Array.isArray(childObjects.ExtDimensionAccountingFlag) ? childObjects.ExtDimensionAccountingFlag : [];
+        if (eafRaw.length > 0 || obj.category === 'ChartsOfAccounts') {
+          details.extDimensionAccountingFlags = eafRaw.map((f) => {
+            const fo = f as Record<string, unknown>;
+            const fp = (fo.Properties ?? {}) as Record<string, unknown>;
+            return {
+              uuid: String(fo['@_uuid'] ?? ''),
+              name: String(fp.Name ?? ''),
+              synonym: extractRuText(fp.Synonym) || String(fp.Name ?? ''),
+              comment: typeof fp.Comment === 'string' ? fp.Comment : '',
+            };
+          });
+        }
+
+        // Task: AddressingAttribute
+        const addrRaw = Array.isArray(childObjects.AddressingAttribute) ? childObjects.AddressingAttribute : [];
+        if (addrRaw.length > 0 || obj.category === 'Tasks') {
+          details.addressingAttributes = [];
+          for (const a of addrRaw) {
+            const built = buildAttrProps(a, obj.xmlPath, obj.isLocked);
+            if (built) details.addressingAttributes.push(built);
+          }
+        }
+
+        // Subsystem: child Subsystems
+        const subRaw = Array.isArray(childObjects.Subsystem) ? childObjects.Subsystem : [];
+        if (subRaw.length > 0 || obj.category === 'Subsystems') {
+          details.childSubsystems = subRaw
+            .map((s) => (typeof s === 'string' ? s : String((s as Record<string, unknown>)?.['#text'] ?? '')))
+            .filter(Boolean);
         }
       }
     }

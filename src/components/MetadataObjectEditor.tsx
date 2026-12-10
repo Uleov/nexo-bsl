@@ -16,6 +16,7 @@ import {
   MetadataTabularSectionProps,
 } from '../types';
 import { IconAttributePill, IconCategory, IconDimension, IconResource, IconTabularSection } from './MetaIcons';
+import { MetadataTypeSections } from './MetadataTypeSections';
 
 interface MetadataObjectEditorProps {
   model: MetadataObjectModel;
@@ -44,21 +45,121 @@ type SectionKey =
   | 'hierarchy'
   | 'data'
   | 'numbering'
+  | 'posting'
   | 'moduleProps'
+  | 'httpService'
+  | 'webService'
+  | 'integrationService'
+  | 'eventSubscription'
+  | 'scheduledJob'
+  | 'subsystemCfg'
+  | 'commandCfg'
+  | 'functionalOption'
+  | 'valueType'
+  | 'journal'
+  | 'exchangePlan'
+  | 'chartOfAccounts'
+  | 'chartOfCalc'
+  | 'accCalcRegister'
+  | 'bpTask'
+  | 'miscProps'
   | 'forms'
   | 'modules';
 
 const CATEGORY_RU_SINGLE: Record<string, string> = {
+  Subsystems: 'Подсистема',
+  CommonModules: 'Общий модуль',
+  SessionParameters: 'Параметр сеанса',
+  Roles: 'Роль',
+  CommonAttributes: 'Общий реквизит',
+  ExchangePlans: 'План обмена',
+  FilterCriteria: 'Критерий отбора',
+  EventSubscriptions: 'Подписка на событие',
+  ScheduledJobs: 'Регламентное задание',
+  Bots: 'Бот',
+  FunctionalOptions: 'Функциональная опция',
+  FunctionalOptionsParameters: 'Параметр функциональных опций',
+  DefinedTypes: 'Определяемый тип',
+  SettingsStorages: 'Хранилище настроек',
+  CommonCommands: 'Общая команда',
+  CommandGroups: 'Группа команд',
+  CommonForms: 'Общая форма',
+  CommonTemplates: 'Общий макет',
+  CommonPictures: 'Общая картинка',
+  XDTOPackages: 'XDTO-пакет',
+  WebServices: 'Web-сервис',
+  HTTPServices: 'HTTP-сервис',
+  WSReferences: 'WS-ссылка',
+  WebSocketClients: 'WebSocket-клиент',
+  IntegrationServices: 'Сервис интеграции',
+  PaletteColors: 'Цвет палитры',
+  StyleItems: 'Элемент стиля',
+  Styles: 'Стиль',
+  Languages: 'Язык',
+  Constants: 'Константа',
   Catalogs: 'Справочник',
   Documents: 'Документ',
-  CommonModules: 'Общий модуль',
+  DocumentJournals: 'Журнал документов',
+  Enums: 'Перечисление',
+  Reports: 'Отчёт',
+  DataProcessors: 'Обработка',
+  ChartsOfCharacteristicTypes: 'План видов характеристик',
+  ChartsOfAccounts: 'План счетов',
+  ChartsOfCalculationTypes: 'План видов расчета',
   InformationRegisters: 'Регистр сведений',
   AccumulationRegisters: 'Регистр накопления',
-  Enums: 'Перечисление',
-  Constants: 'Константа',
-  DataProcessors: 'Обработка',
-  Reports: 'Отчёт',
+  AccountingRegisters: 'Регистр бухгалтерии',
+  CalculationRegisters: 'Регистр расчета',
+  BusinessProcesses: 'Бизнес-процесс',
+  Tasks: 'Задача',
+  ExternalDataSources: 'Внешний источник данных',
 };
+
+const DATA_CATEGORIES = new Set([
+  'Catalogs',
+  'Documents',
+  'Enums',
+  'Reports',
+  'DataProcessors',
+  'ChartsOfCharacteristicTypes',
+  'ChartsOfAccounts',
+  'ChartsOfCalculationTypes',
+  'InformationRegisters',
+  'AccumulationRegisters',
+  'AccountingRegisters',
+  'CalculationRegisters',
+  'BusinessProcesses',
+  'Tasks',
+  'ExchangePlans',
+]);
+
+const FORM_CATEGORIES = new Set([
+  ...DATA_CATEGORIES,
+  'DocumentJournals',
+  'FilterCriteria',
+  'SettingsStorages',
+  'Constants',
+]);
+
+const TYPED_CATEGORIES = new Set([
+  'Constants',
+  'SessionParameters',
+  'DefinedTypes',
+  'CommonAttributes',
+  'FilterCriteria',
+  'ChartsOfCharacteristicTypes',
+]);
+
+const MISC_CATEGORIES = new Set([
+  'XDTOPackages',
+  'WSReferences',
+  'CommonTemplates',
+  'CommonPictures',
+  'CommonForms',
+  'StyleItems',
+  'Languages',
+  'Bots',
+]);
 
 export const MetadataObjectEditor: React.FC<MetadataObjectEditorProps> = ({
   model,
@@ -74,39 +175,73 @@ export const MetadataObjectEditor: React.FC<MetadataObjectEditorProps> = ({
   onOpenRawXml,
 }) => {
   const sections = useMemo<{ key: SectionKey; label: string }[]>(() => {
+    const c = model.category;
     const list: { key: SectionKey; label: string }[] = [{ key: 'main', label: 'Основные' }];
-    if (model.category !== 'CommonModules') {
-      list.push({ key: 'subsystems', label: 'Подсистемы' });
+
+    if (c === 'HTTPServices') list.push({ key: 'httpService', label: 'Шаблоны URL и настройки' });
+    if (c === 'WebServices') list.push({ key: 'webService', label: 'Операции и публикация' });
+    if (c === 'IntegrationServices') list.push({ key: 'integrationService', label: 'Каналы интеграции' });
+    if (c === 'EventSubscriptions') list.push({ key: 'eventSubscription', label: 'Подписка на событие' });
+    if (c === 'ScheduledJobs') list.push({ key: 'scheduledJob', label: 'Регламентное задание' });
+    if (c === 'Subsystems') list.push({ key: 'subsystemCfg', label: 'Состав и интерфейс' });
+    if (c === 'CommonCommands' || c === 'CommandGroups') list.push({ key: 'commandCfg', label: 'Параметры команды' });
+    if (c === 'FunctionalOptions' || c === 'FunctionalOptionsParameters') {
+      list.push({ key: 'functionalOption', label: 'Состав и хранение' });
     }
-    if (model.category === 'Catalogs') {
+    if (TYPED_CATEGORIES.has(c)) {
+      list.push({ key: 'valueType', label: c === 'CommonAttributes' ? 'Тип и разделение' : 'Тип значения' });
+    }
+    if (c === 'DocumentJournals') list.push({ key: 'journal', label: 'Документы и графы' });
+    if (c === 'ExchangePlans') list.push({ key: 'exchangePlan', label: 'Обмен данными' });
+    if (c === 'ChartsOfAccounts') list.push({ key: 'chartOfAccounts', label: 'Счета и признаки учета' });
+    if (c === 'ChartsOfCalculationTypes') list.push({ key: 'chartOfCalc', label: 'Расчет и база' });
+    if (c === 'AccountingRegisters' || c === 'CalculationRegisters') {
+      list.push({ key: 'accCalcRegister', label: 'Настройки регистра' });
+    }
+    if (c === 'BusinessProcesses' || c === 'Tasks') {
+      list.push({ key: 'bpTask', label: c === 'BusinessProcesses' ? 'Бизнес-процесс' : 'Адресация задачи' });
+    }
+    if (MISC_CATEGORIES.has(c)) list.push({ key: 'miscProps', label: 'Параметры' });
+
+    if (c === 'Catalogs' || c === 'ChartsOfCharacteristicTypes') {
       list.push({ key: 'hierarchy', label: 'Иерархия' });
     }
-    if (model.category !== 'CommonModules' && model.category !== 'Constants') {
+    if (DATA_CATEGORIES.has(c)) {
       list.push({ key: 'data', label: 'Данные' });
     }
+    if (c === 'Documents') {
+      list.push({ key: 'posting', label: 'Движения' });
+    }
     if (
-      model.category === 'Catalogs' ||
-      model.category === 'Documents' ||
-      model.category === 'InformationRegisters' ||
-      model.category === 'AccumulationRegisters'
+      c === 'Catalogs' ||
+      c === 'Documents' ||
+      c === 'BusinessProcesses' ||
+      c === 'Tasks' ||
+      c === 'InformationRegisters' ||
+      c === 'AccumulationRegisters'
     ) {
       list.push({
         key: 'numbering',
         label:
-          model.category === 'InformationRegisters' || model.category === 'AccumulationRegisters'
+          c === 'InformationRegisters' || c === 'AccumulationRegisters'
             ? 'Режим и периодичность'
             : 'Нумерация',
       });
     }
-    if (model.category === 'CommonModules') {
+    if (c === 'CommonModules') {
       list.push({ key: 'moduleProps', label: 'Контекст выполнения' });
     }
-    if (model.category !== 'CommonModules') {
+    if (c !== 'CommonModules' && c !== 'Subsystems' && c !== 'Languages' && c !== 'Roles') {
+      list.push({ key: 'subsystems', label: 'Подсистемы' });
+    }
+    if (FORM_CATEGORIES.has(c)) {
       list.push({ key: 'forms', label: 'Формы' });
     }
-    list.push({ key: 'modules', label: 'Модули' });
+    if (model.modules.length > 0) {
+      list.push({ key: 'modules', label: 'Модули' });
+    }
     return list;
-  }, [model.category]);
+  }, [model.category, model.modules.length]);
 
   const [activeSection, setActiveSection] = useState<SectionKey>('main');
   const [selectedUuid, setSelectedUuid] = useState<string | null>(null);
@@ -126,7 +261,10 @@ export const MetadataObjectEditor: React.FC<MetadataObjectEditorProps> = ({
 
   const titlePrefix = CATEGORY_RU_SINGLE[model.category] ?? model.category;
   const isRegister =
-    model.category === 'InformationRegisters' || model.category === 'AccumulationRegisters';
+    model.category === 'InformationRegisters' ||
+    model.category === 'AccumulationRegisters' ||
+    model.category === 'AccountingRegisters' ||
+    model.category === 'CalculationRegisters';
 
   return (
     <div className="md-editor-root">
@@ -525,8 +663,38 @@ export const MetadataObjectEditor: React.FC<MetadataObjectEditorProps> = ({
                 />
                 <span>Клиент (обычное приложение)</span>
               </label>
+              <div className="md-field-row" style={{ marginTop: 8 }}>
+                <label>Повторное использование возвращаемых значений:</label>
+                <select
+                  value={model.returnValuesReuse ?? 'DontUse'}
+                  disabled={readOnly}
+                  onChange={(e) =>
+                    patch({ returnValuesReuse: e.target.value as MetadataObjectModel['returnValuesReuse'] })
+                  }
+                >
+                  <option value="DontUse">Не использовать</option>
+                  <option value="DuringRequest">На время вызова</option>
+                  <option value="DuringSession">На время сеанса</option>
+                </select>
+              </div>
             </div>
           )}
+
+          <MetadataTypeSections
+            section={currentSection}
+            model={model}
+            readOnly={readOnly}
+            patch={patch}
+            onOpenPrimaryModule={
+              model.modules[0]
+                ? () => {
+                    const m = model.modules[0];
+                    if (m.exists) onOpenModule(m.filePath, m.label);
+                    else if (!readOnly) onAddChild('Module', { moduleKind: m.kind });
+                  }
+                : undefined
+            }
+          />
 
           {currentSection === 'data' && (
             <div className="md-data-pane">

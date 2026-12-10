@@ -4,7 +4,12 @@ import {
   Bug,
   CheckCircle2,
   Code2,
+  Database,
+  FileDown,
+  FileUp,
+  FolderDown,
   FolderOpen,
+  FolderUp,
   GitBranch,
   LayoutTemplate,
   Lock,
@@ -18,6 +23,7 @@ import {
   Save,
   Search,
   Settings,
+  ShieldAlert,
   Sun,
   Terminal,
   Unlock,
@@ -40,6 +46,7 @@ import {
   GitStatusResult,
   IdeLogEntry,
   IndexedObject,
+  MainConfigActionKind,
   MetadataAttributeProps,
   MetadataCategoryKey,
   MetadataObjectModel,
@@ -172,9 +179,13 @@ export const App: React.FC = () => {
   const [savedMetaAttrJson, setSavedMetaAttrJson] = useState<string>('');
   const [selectedMetaTs, setSelectedMetaTs] = useState<MetadataTabularSectionProps | null>(null);
   const [savedMetaTsJson, setSavedMetaTsJson] = useState<string>('');
+  const [selectedMetaObj, setSelectedMetaObj] = useState<MetadataObjectModel | null>(null);
+  const [selectedMetaObjCtx, setSelectedMetaObjCtx] = useState<{ obj: IndexedObject; ss: SourceSetInfo } | null>(null);
+  const [savedMetaObjJson, setSavedMetaObjJson] = useState<string>('');
 
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [configMenuOpen, setConfigMenuOpen] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [appVersion, setAppVersion] = useState<string>('');
   const [hasUpdateAvailable, setHasUpdateAvailable] = useState<boolean>(false);
@@ -871,6 +882,30 @@ export const App: React.FC = () => {
   }, [activeTab]);
 
   const propertyTarget: PropertyTarget = useMemo(() => {
+    if (selectedMetaTs) {
+      return {
+        source: 'metadata-ts',
+        ts: selectedMetaTs,
+        dirty: JSON.stringify(selectedMetaTs) !== savedMetaTsJson,
+      };
+    }
+
+    if (selectedMetaAttr) {
+      return {
+        source: 'metadata-attr',
+        attr: selectedMetaAttr,
+        dirty: JSON.stringify(selectedMetaAttr) !== savedMetaAttrJson,
+      };
+    }
+
+    if (selectedMetaObj) {
+      return {
+        source: 'metadata-obj',
+        model: selectedMetaObj,
+        dirty: JSON.stringify(selectedMetaObj) !== savedMetaObjJson,
+      };
+    }
+
     if (activeTab?.kind === 'form' && activeTab.formModel && formSubViews[activeTab.id] === 'design') {
       const model = activeTab.formModel;
       const readOnly = activeTab.isLocked && !activeTab.editUnlocked;
@@ -975,24 +1010,18 @@ export const App: React.FC = () => {
       };
     }
 
-    if (selectedMetaTs) {
-      return {
-        source: 'metadata-ts',
-        ts: selectedMetaTs,
-        dirty: JSON.stringify(selectedMetaTs) !== savedMetaTsJson,
-      };
-    }
-
-    if (selectedMetaAttr) {
-      return {
-        source: 'metadata-attr',
-        attr: selectedMetaAttr,
-        dirty: JSON.stringify(selectedMetaAttr) !== savedMetaAttrJson,
-      };
-    }
-
     return null;
-  }, [activeTab, formSubViews, formSelections, selectedMetaAttr, savedMetaAttrJson, selectedMetaTs, savedMetaTsJson]);
+  }, [
+    activeTab,
+    formSubViews,
+    formSelections,
+    selectedMetaAttr,
+    savedMetaAttrJson,
+    selectedMetaTs,
+    savedMetaTsJson,
+    selectedMetaObj,
+    savedMetaObjJson,
+  ]);
 
   const availableRefTypes = useMemo(() => {
     const out: { value: string; label: string }[] = [];
@@ -1302,6 +1331,89 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleSelectMetadataObject = useCallback(
+    async (obj: IndexedObject, ss: SourceSetInfo) => {
+      try {
+        const model = await window.ideApi.loadMetadataObjectModel(obj, ss);
+        setSelectedMetaAttr(null);
+        setSelectedMetaTs(null);
+        setSelectedMetaObj(model);
+        setSelectedMetaObjCtx({ obj, ss });
+        setSavedMetaObjJson(JSON.stringify(model));
+        setRightTab('properties');
+        toggleRightPanel(false);
+      } catch (err) {
+        addLog('error', `Не удалось загрузить свойства «${obj.name}»: ${String(err)}`);
+      }
+    },
+    [addLog, toggleRightPanel]
+  );
+
+  const handleSaveSelectedMetaObj = useCallback(async () => {
+    if (!selectedMetaObj || !selectedMetaObjCtx) return;
+    try {
+      markSelfWrite(selectedMetaObj.xmlPath);
+      const res = await window.ideApi.saveMetadataObjectModel(selectedMetaObj);
+      const updatedObj: IndexedObject = res.renamed
+        ? {
+            ...selectedMetaObjCtx.obj,
+            id: `${selectedMetaObjCtx.ss.name}:${selectedMetaObj.category}.${selectedMetaObj.name}`,
+            name: selectedMetaObj.name,
+            synonym: selectedMetaObj.synonym || selectedMetaObj.name,
+            xmlPath: res.newXmlPath,
+            dirPath: res.newDirPath,
+          }
+        : selectedMetaObjCtx.obj;
+      const reloaded = await window.ideApi.loadMetadataObjectModel(updatedObj, selectedMetaObjCtx.ss);
+      setSelectedMetaObj(reloaded);
+      setSelectedMetaObjCtx({ obj: updatedObj, ss: selectedMetaObjCtx.ss });
+      setSavedMetaObjJson(JSON.stringify(reloaded));
+      if (res.renamed) {
+        const cats = await window.ideApi.indexSourceSet(selectedMetaObjCtx.ss);
+        setCategoriesBySet((prev) => ({ ...prev, [selectedMetaObjCtx.ss.name]: cats }));
+      }
+      setDetailsCache((prev) => {
+        const next = { ...prev };
+        delete next[selectedMetaObjCtx.obj.id];
+        delete next[updatedObj.id];
+        return next;
+      });
+      const openMetaTab = tabs.find(
+        (t) => t.kind === 'metadata' && (t.filePath === selectedMetaObj.xmlPath || t.filePath === res.newXmlPath)
+      );
+      if (openMetaTab) {
+        await refreshMetadataTab(openMetaTab.id, updatedObj, selectedMetaObjCtx.ss);
+      }
+      addLog('info', `Сохранены свойства объекта «${reloaded.name}»`);
+      await maybeAutoExportCfe(res.newXmlPath);
+    } catch (err) {
+      addLog('error', `Ошибка сохранения свойств: ${String(err)}`);
+    }
+  }, [selectedMetaObj, selectedMetaObjCtx, tabs, refreshMetadataTab, markSelfWrite, addLog, maybeAutoExportCfe]);
+
+  const handleOpenMetadataObjModule = useCallback(
+    async (model: MetadataObjectModel, filePath: string, label: string, exists: boolean, kind: string) => {
+      try {
+        if (exists) {
+          await openBslFile(filePath, `${model.name}: ${label}`, model.synonym || model.name, model.isLocked);
+        } else if (!model.isLocked) {
+          const added = await window.ideApi.addMetadataChild(model.xmlPath, 'Module', { moduleKind: kind });
+          if (added.filePath) {
+            await openBslFile(added.filePath, `${model.name}: ${label}`, model.synonym || model.name, false);
+          }
+          if (selectedMetaObjCtx) {
+            const reloaded = await window.ideApi.loadMetadataObjectModel(selectedMetaObjCtx.obj, selectedMetaObjCtx.ss);
+            setSelectedMetaObj(reloaded);
+            setSavedMetaObjJson(JSON.stringify(reloaded));
+          }
+        }
+      } catch (err) {
+        addLog('error', `Не удалось открыть модуль: ${String(err)}`);
+      }
+    },
+    [openBslFile, selectedMetaObjCtx, addLog]
+  );
+
   const handlePickProject = async () => {
     const dir = await window.ideApi.pickProjectFolder();
     if (dir) await loadProjectPath(dir);
@@ -1479,6 +1591,28 @@ export const App: React.FC = () => {
     [project, addLog]
   );
 
+  const handleRemoveExtensionFromTree = useCallback(
+    (ss: SourceSetInfo) => {
+      setProject((prev) =>
+        prev
+          ? {
+              ...prev,
+              sourceSets: prev.sourceSets.filter(
+                (s) => s.absPath.toLowerCase() !== ss.absPath.toLowerCase()
+              ),
+            }
+          : prev
+      );
+      setCategoriesBySet((prev) => {
+        const next = { ...prev };
+        delete next[ss.name];
+        return next;
+      });
+      addLog('info', `Расширение «${ss.configName || ss.name}» убрано из дерева конфигурации (файлы на диске сохранены).`);
+    },
+    [addLog]
+  );
+
   const handleAddExtensionFolder = useCallback(async () => {
     const dir = await window.ideApi.pickDirectory('Выберите папку XML исходников расширения');
     if (!dir) return;
@@ -1510,6 +1644,135 @@ export const App: React.FC = () => {
       ]);
     }
   }, []);
+
+  const handleCreateExtension = useCallback(
+    async (params: {
+      parentDir: string;
+      folderName: string;
+      name: string;
+      synonym: string;
+      namePrefix: string;
+      purpose: 'Customization' | 'AddOn' | 'Patch';
+    }) => {
+      const mainConfigAbsPath = project?.sourceSets.find((s) => s.type === 'CONFIGURATION')?.absPath;
+      const res = await window.ideApi.createExtension({
+        ...params,
+        mainConfigAbsPath,
+      });
+      const purposeLabels: Record<string, string> = {
+        Customization: 'Адаптация',
+        AddOn: 'Дополнение',
+        Patch: 'Исправление',
+      };
+      const newEntry: ExtensionListEntry = {
+        id: `local:${res.absPath}`,
+        name: res.name,
+        synonym: res.synonym,
+        version: '1.0.0.1',
+        purpose: purposeLabels[res.purpose] || 'Дополнение',
+        namePrefix: res.namePrefix,
+        xmlPath: res.absPath,
+        relPath: params.folderName,
+        inDatabase: false,
+        active: true,
+        safeMode: false,
+        unsafeActionProtection: false,
+        scope: 'Информационная база',
+      };
+      setExtensionsList((prev) => {
+        const exists = prev.some((x) => x.xmlPath.toLowerCase() === res.absPath.toLowerCase());
+        return exists ? prev : [...prev, newEntry].sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+      });
+      const cats = await window.ideApi.indexSourceSet(res.sourceSet);
+      setProject((prev) => {
+        if (!prev) return prev;
+        const hasSet = prev.sourceSets.some(
+          (s) => s.absPath.toLowerCase() === res.sourceSet.absPath.toLowerCase()
+        );
+        return hasSet ? prev : { ...prev, sourceSets: [...prev.sourceSets, res.sourceSet] };
+      });
+      setCategoriesBySet((prev) => ({ ...prev, [res.sourceSet.name]: cats }));
+      addLog('info', `Создано новое расширение «${res.name}» (${res.absPath}).`);
+    },
+    [project, addLog]
+  );
+
+  const handleBorrowObjectToExtension = useCallback(
+    async (
+      obj: IndexedObject,
+      targetExt: { name: string; absPath: string },
+      formName?: string
+    ) => {
+      try {
+        const res = await window.ideApi.borrowObjectToExtension({
+          sourceObj: obj,
+          targetExtAbsPath: targetExt.absPath,
+          targetExtName: targetExt.name,
+          formName,
+        });
+        addLog('info', res.message);
+
+        // Ensure target extension is mounted in project.sourceSets and re-indexed
+        let targetSet = project?.sourceSets.find(
+          (s) => s.absPath.toLowerCase() === targetExt.absPath.toLowerCase()
+        );
+        if (!targetSet) {
+          const extInfo = extensionsList.find(
+            (e) => e.xmlPath.toLowerCase() === targetExt.absPath.toLowerCase()
+          );
+          targetSet = {
+            name: extInfo?.relPath || targetExt.name,
+            type: 'EXTENSION',
+            path: extInfo?.relPath || targetExt.absPath,
+            absPath: targetExt.absPath,
+            configName: targetExt.name,
+            configSynonym: extInfo?.synonym || targetExt.name,
+            vendor: '',
+            version: extInfo?.version || '',
+            isSupportLocked: false,
+          };
+          setProject((prev) =>
+            prev ? { ...prev, sourceSets: [...prev.sourceSets, targetSet!] } : prev
+          );
+        }
+
+        const cats = await window.ideApi.indexSourceSet(targetSet);
+        setCategoriesBySet((prev) => ({ ...prev, [targetSet!.name]: cats }));
+
+        // Invalidate details cache for borrowed object in target extension
+        const borrowedObjId = `${targetSet.name}:${obj.category}.${obj.name}`;
+        setDetailsCache((prev) => {
+          if (!prev[borrowedObjId]) return prev;
+          const next = { ...prev };
+          delete next[borrowedObjId];
+          return next;
+        });
+
+        // Open borrowed form or module immediately
+        if (res.openedFormXmlPath && res.openedModulePath) {
+          await openFormTab(
+            res.openedFormXmlPath,
+            res.openedModulePath,
+            `${obj.name}.Форма ${formName} (${targetExt.name})`,
+            `Расширение «${targetExt.name}»`,
+            false
+          );
+        } else if (res.openedModulePath) {
+          await openBslFile(
+            res.openedModulePath,
+            `${obj.name} (${targetExt.name})`,
+            `Расширение «${targetExt.name}»`,
+            false
+          );
+        }
+      } catch (err) {
+        addLog('error', err instanceof Error ? err.message : String(err));
+        setBottomOpen(true);
+        setBottomTab('logs');
+      }
+    },
+    [project, extensionsList, addLog, openFormTab, openBslFile]
+  );
 
   const handleCheckExtensionModules = useCallback(
     async (ext: ExtensionListEntry) => {
@@ -2046,6 +2309,79 @@ export const App: React.FC = () => {
     window.addEventListener('mouseup', onUp);
   }, [rightWidth]);
 
+  const handleMainConfigAction = useCallback(
+    async (action: MainConfigActionKind) => {
+      setConfigMenuOpen(false);
+      if (!oneCSettings.platformExePath.trim()) {
+        addLog('warn', 'Сначала укажите путь к 1cv8.exe и базе в Настройках 1С.');
+        setSettingsOpen(true);
+        return;
+      }
+      let dirPath: string | undefined;
+      if (action === 'dump-xml') {
+        const picked = await window.ideApi.pickDirectory('Выберите папку для выгрузки конфигурации (XML)');
+        if (!picked) return;
+        dirPath = picked;
+      } else if (action === 'load-xml') {
+        const picked = await window.ideApi.pickDirectory('Выберите папку с XML-файлами конфигурации');
+        if (!picked) return;
+        dirPath = picked;
+      }
+
+      const labels: Record<MainConfigActionKind, string> = {
+        'update-db-cfg': 'Обновление конфигурации БД (F7)...',
+        'dump-xml': 'Выгрузка конфигурации в файлы (XML)...',
+        'load-xml': 'Загрузка конфигурации из файлов (XML)...',
+        'check-config': 'Проверка конфигурации (1cv8)...',
+      };
+      beginTask(`cfg_${action}`, labels[action]);
+      setBottomOpen(true);
+      setBottomTab('logs');
+      let ok = false;
+      let msg = 'Готово';
+      try {
+        const res = await window.ideApi.runMainConfigAction(oneCSettings, action, dirPath);
+        ok = res.ok;
+        msg = res.message;
+        addLog(res.ok ? 'info' : 'error', res.message + (res.log ? `\n${res.log}` : ''));
+        if (res.ok && action === 'dump-xml' && project) {
+          await loadProjectPath(project.rootPath);
+        }
+      } finally {
+        endTask(`cfg_${action}`, ok, msg);
+      }
+    },
+    [oneCSettings, project, addLog, beginTask, endTask, loadProjectPath]
+  );
+
+  useEffect(() => {
+    if (!configMenuOpen) return;
+    const close = () => setConfigMenuOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setConfigMenuOpen(false);
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [configMenuOpen]);
+
+  useEffect(() => {
+    const onShortcut = (e: KeyboardEvent) => {
+      if (e.key === 'F7' && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        void handleMainConfigAction('update-db-cfg');
+      } else if (e.ctrlKey && e.shiftKey && e.code === 'KeyC') {
+        e.preventDefault();
+        setLeftActivity('tree');
+      }
+    };
+    window.addEventListener('keydown', onShortcut);
+    return () => window.removeEventListener('keydown', onShortcut);
+  }, [handleMainConfigAction]);
+
   const startResizeBottom = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     const startY = e.clientY;
@@ -2071,7 +2407,148 @@ export const App: React.FC = () => {
         <div className="menu-items">
           <button onClick={handlePickProject}>Файл</button>
           <button onClick={() => activeTab && handleSaveTab(activeTab)}>Сохранить</button>
-          <button onClick={() => setQuickSearchOpen(true)}>Конфигурация</button>
+          <div className="menu-dropdown-wrap" onClick={(e) => e.stopPropagation()}>
+            <button
+              className={configMenuOpen ? 'active' : ''}
+              onClick={() => setConfigMenuOpen((o) => !o)}
+            >
+              Конфигурация
+            </button>
+            {configMenuOpen && (
+              <div className="onec-ctx-menu onec-ctx-drop cfg-top-menu">
+                <div
+                  className="onec-ctx-item"
+                  onClick={() => {
+                    setConfigMenuOpen(false);
+                    handlePickProject();
+                  }}
+                >
+                  <FolderOpen size={13} />
+                  <span>Открыть конфигурацию...</span>
+                </div>
+                <div
+                  className={`onec-ctx-item ${!project ? 'disabled' : ''}`}
+                  onClick={() => {
+                    if (!project) return;
+                    setConfigMenuOpen(false);
+                    loadProjectPath(project.rootPath);
+                  }}
+                >
+                  <RefreshCw size={13} />
+                  <span>Обновить дерево конфигурации</span>
+                </div>
+                <div
+                  className={`onec-ctx-item ${busyTask ? 'disabled' : ''}`}
+                  onClick={() => !busyTask && handleMainConfigAction('update-db-cfg')}
+                >
+                  <Database size={13} color="#3574f0" />
+                  <span>Обновить конфигурацию базы данных</span>
+                  <span className="onec-ctx-key">F7</span>
+                </div>
+                <div className="onec-ctx-sep" />
+                <div
+                  className="onec-ctx-item"
+                  onClick={() => {
+                    setConfigMenuOpen(false);
+                    openExtensionsTab();
+                  }}
+                >
+                  <Puzzle size={13} color="#ca8a04" />
+                  <span>Расширения конфигурации</span>
+                </div>
+                <div className="onec-ctx-sep" />
+                <div
+                  className={`onec-ctx-item ${busyTask ? 'disabled' : ''}`}
+                  onClick={() => {
+                    if (busyTask) return;
+                    setConfigMenuOpen(false);
+                    handleExportCfe();
+                  }}
+                >
+                  <FileDown size={13} />
+                  <span>Сохранить расширение в файл (.cfe)...</span>
+                </div>
+                <div
+                  className={`onec-ctx-item ${busyTask ? 'disabled' : ''}`}
+                  onClick={() => {
+                    if (busyTask) return;
+                    setConfigMenuOpen(false);
+                    const ext =
+                      extensionsList.find(
+                        (x) =>
+                          x.name.trim().toLowerCase() ===
+                          oneCSettings.extensionName.trim().toLowerCase()
+                      ) ?? extensionsList[0];
+                    if (ext) {
+                      handleRunExtensionAction(ext, 'load-cfe');
+                    } else {
+                      openExtensionsTab();
+                    }
+                  }}
+                >
+                  <FileUp size={13} />
+                  <span>Загрузить расширение из файла (.cfe)...</span>
+                </div>
+                <div className="onec-ctx-sep" />
+                <div
+                  className={`onec-ctx-item ${busyTask ? 'disabled' : ''}`}
+                  onClick={() => !busyTask && handleMainConfigAction('dump-xml')}
+                >
+                  <FolderDown size={13} />
+                  <span>Выгрузить конфигурацию в файлы (XML)...</span>
+                </div>
+                <div
+                  className={`onec-ctx-item ${busyTask ? 'disabled' : ''}`}
+                  onClick={() => !busyTask && handleMainConfigAction('load-xml')}
+                >
+                  <FolderUp size={13} />
+                  <span>Загрузить конфигурацию из файлов (XML)...</span>
+                </div>
+                <div className="onec-ctx-sep" />
+                <div
+                  className={`onec-ctx-item ${busyTask ? 'disabled' : ''}`}
+                  onClick={() => {
+                    if (busyTask) return;
+                    setConfigMenuOpen(false);
+                    handleSyntaxCheck();
+                  }}
+                >
+                  <CheckCircle2 size={13} color="#16a34a" />
+                  <span>Проверка модулей (BSL)</span>
+                </div>
+                <div
+                  className={`onec-ctx-item ${busyTask ? 'disabled' : ''}`}
+                  onClick={() => !busyTask && handleMainConfigAction('check-config')}
+                >
+                  <ShieldAlert size={13} color="#ca8a04" />
+                  <span>Проверка конфигурации (1cv8)...</span>
+                </div>
+                <div className="onec-ctx-sep" />
+                <div
+                  className="onec-ctx-item"
+                  onClick={() => {
+                    setConfigMenuOpen(false);
+                    setQuickSearchOpen(true);
+                  }}
+                >
+                  <Search size={13} />
+                  <span>Найти объект метаданных...</span>
+                  <span className="onec-ctx-key">Ctrl+P</span>
+                </div>
+                <div
+                  className="onec-ctx-item"
+                  onClick={() => {
+                    setConfigMenuOpen(false);
+                    setLeftActivity('tree');
+                  }}
+                >
+                  <LayoutTemplate size={13} />
+                  <span>Окно конфигурации</span>
+                  <span className="onec-ctx-key">Ctrl+Shift+C</span>
+                </div>
+              </div>
+            )}
+          </div>
           <button onClick={() => handleLaunchOneC('debug')}>Отладка</button>
           <button onClick={() => setSettingsOpen(true)}>Настройки 1С</button>
           <button onClick={() => setBottomOpen((o) => !o)}>Окна</button>
@@ -2222,7 +2699,9 @@ export const App: React.FC = () => {
               detailsCache={detailsCache}
               loadingObjectIds={loadingObjectIds}
               onExpandObject={handleExpandObject}
+              onSelectMetadataObject={handleSelectMetadataObject}
               onSelectMetadataAttr={(attr) => {
+                setSelectedMetaObj(null);
                 setSelectedMetaTs(null);
                 setSelectedMetaAttr(attr);
                 setSavedMetaAttrJson(JSON.stringify(attr));
@@ -2237,6 +2716,9 @@ export const App: React.FC = () => {
               onOpenMetadataEditor={handleOpenMetadataEditor}
               onDeleteMetadataObject={handleDeleteMetadataObject}
               onAddMetadataChildToObj={handleAddMetadataChildToObj}
+              extensions={extensionsList}
+              onBorrowObjectToExtension={handleBorrowObjectToExtension}
+              onRemoveSourceSetFromTree={handleRemoveExtensionFromTree}
               onRunSourceSetExtAction={(ss, action, forcePickDir) => {
                 handleRunExtensionAction(
                   {
@@ -2438,6 +2920,7 @@ export const App: React.FC = () => {
                   addLog('info', `Активное расширение для .cfe и запуска: «${ext.name}»`);
                 }}
                 onAddExtensionFolder={handleAddExtensionFolder}
+                onCreateExtension={handleCreateExtension}
                 onCheckModules={handleCheckExtensionModules}
                 onRunExtensionAction={handleRunExtensionAction}
               />
@@ -2532,6 +3015,9 @@ export const App: React.FC = () => {
                 selection={formSelections[activeTab.id] ?? { kind: 'form' }}
                 subView={formSubViews[activeTab.id] ?? 'design'}
                 onSelect={(sel) => {
+                  setSelectedMetaObj(null);
+                  setSelectedMetaAttr(null);
+                  setSelectedMetaTs(null);
                   setFormSelections((p) => ({ ...p, [activeTab.id]: sel }));
                   setRightTab('properties');
                 }}
@@ -2798,6 +3284,14 @@ export const App: React.FC = () => {
                 {rightTab === 'properties' ? (
                   <PropertyPalette
                     target={propertyTarget}
+                    onChangeMetadataObj={setSelectedMetaObj}
+                    onSaveMetadataObj={handleSaveSelectedMetaObj}
+                    onOpenMetadataObjModule={handleOpenMetadataObjModule}
+                    onOpenMetadataObjEditor={() => {
+                      if (selectedMetaObjCtx) {
+                        handleOpenMetadataEditor(selectedMetaObjCtx.obj, selectedMetaObjCtx.ss);
+                      }
+                    }}
                     onChangeMetadataAttr={setSelectedMetaAttr}
                     onSaveMetadataAttr={handleSaveMetaAttr}
                     onChangeMetadataTs={setSelectedMetaTs}

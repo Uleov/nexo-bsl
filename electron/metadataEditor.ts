@@ -4,13 +4,18 @@ import fsp from 'fs/promises';
 import path from 'path';
 import { XMLBuilder, XMLParser } from 'fast-xml-parser';
 import {
+  AccountingFlagInfo,
+  HttpUrlTemplateInfo,
   IndexedObject,
+  IntegrationChannelInfo,
+  JournalColumnInfo,
   MetadataAttributeProps,
   MetadataCategoryKey,
   MetadataObjectModel,
   MetadataSubsystemEntry,
   MetadataTabularSectionProps,
   SourceSetInfo,
+  WebServiceOperationInfo,
 } from './types';
 import { format1CType } from './typeFormat';
 
@@ -171,6 +176,421 @@ export const CATEGORY_SPECS: Partial<Record<MetadataCategoryKey, CategoryMetaSpe
       { kind: 'ObjectModule', label: 'Модуль объекта', fileName: 'ObjectModule.bsl' },
       { kind: 'ManagerModule', label: 'Модуль менеджера', fileName: 'ManagerModule.bsl' },
     ],
+  },
+  Subsystems: {
+    category: 'Subsystems',
+    xmlTag: 'Subsystem',
+    ruSingle: 'Подсистема',
+    ruPlural: 'Подсистемы',
+    defaultBaseName: 'Подсистема',
+    generatedTypes: [],
+    modules: [],
+  },
+  SessionParameters: {
+    category: 'SessionParameters',
+    xmlTag: 'SessionParameter',
+    ruSingle: 'Параметр сеанса',
+    ruPlural: 'Параметры сеанса',
+    defaultBaseName: 'ПараметрСеанса',
+    generatedTypes: [],
+    modules: [],
+  },
+  Roles: {
+    category: 'Roles',
+    xmlTag: 'Role',
+    ruSingle: 'Роль',
+    ruPlural: 'Роли',
+    defaultBaseName: 'Роль',
+    generatedTypes: [],
+    modules: [],
+  },
+  CommonAttributes: {
+    category: 'CommonAttributes',
+    xmlTag: 'CommonAttribute',
+    ruSingle: 'Общий реквизит',
+    ruPlural: 'Общие реквизиты',
+    defaultBaseName: 'ОбщийРеквизит',
+    generatedTypes: [],
+    modules: [],
+  },
+  ExchangePlans: {
+    category: 'ExchangePlans',
+    xmlTag: 'ExchangePlan',
+    ruSingle: 'План обмена',
+    ruPlural: 'Планы обмена',
+    defaultBaseName: 'ПланОбмена',
+    generatedTypes: [
+      { prefix: 'ExchangePlanObject', category: 'Object' },
+      { prefix: 'ExchangePlanRef', category: 'Ref' },
+      { prefix: 'ExchangePlanSelection', category: 'Selection' },
+      { prefix: 'ExchangePlanList', category: 'List' },
+      { prefix: 'ExchangePlanManager', category: 'Manager' },
+    ],
+    modules: [
+      { kind: 'ObjectModule', label: 'Модуль объекта', fileName: 'ObjectModule.bsl' },
+      { kind: 'ManagerModule', label: 'Модуль менеджера', fileName: 'ManagerModule.bsl' },
+    ],
+  },
+  FilterCriteria: {
+    category: 'FilterCriteria',
+    xmlTag: 'FilterCriterion',
+    ruSingle: 'Критерий отбора',
+    ruPlural: 'Критерии отбора',
+    defaultBaseName: 'КритерийОтбора',
+    generatedTypes: [
+      { prefix: 'FilterCriterionManager', category: 'Manager' },
+      { prefix: 'FilterCriterionList', category: 'List' },
+    ],
+    modules: [{ kind: 'ManagerModule', label: 'Модуль менеджера', fileName: 'ManagerModule.bsl' }],
+  },
+  EventSubscriptions: {
+    category: 'EventSubscriptions',
+    xmlTag: 'EventSubscription',
+    ruSingle: 'Подписка на событие',
+    ruPlural: 'Подписки на события',
+    defaultBaseName: 'ПодпискаНаСобытие',
+    generatedTypes: [],
+    modules: [],
+  },
+  ScheduledJobs: {
+    category: 'ScheduledJobs',
+    xmlTag: 'ScheduledJob',
+    ruSingle: 'Регламентное задание',
+    ruPlural: 'Регламентные задания',
+    defaultBaseName: 'РегламентноеЗадание',
+    generatedTypes: [],
+    modules: [],
+  },
+  Bots: {
+    category: 'Bots',
+    xmlTag: 'Bot',
+    ruSingle: 'Бот',
+    ruPlural: 'Боты',
+    defaultBaseName: 'Бот',
+    generatedTypes: [],
+    modules: [{ kind: 'Module', label: 'Модуль бота', fileName: 'Module.bsl' }],
+  },
+  FunctionalOptions: {
+    category: 'FunctionalOptions',
+    xmlTag: 'FunctionalOption',
+    ruSingle: 'Функциональная опция',
+    ruPlural: 'Функциональные опции',
+    defaultBaseName: 'ФункциональнаяОпция',
+    generatedTypes: [],
+    modules: [],
+  },
+  FunctionalOptionsParameters: {
+    category: 'FunctionalOptionsParameters',
+    xmlTag: 'FunctionalOptionsParameter',
+    ruSingle: 'Параметр функциональных опций',
+    ruPlural: 'Параметры функциональных опций',
+    defaultBaseName: 'ПараметрФункциональныхОпций',
+    generatedTypes: [],
+    modules: [],
+  },
+  DefinedTypes: {
+    category: 'DefinedTypes',
+    xmlTag: 'DefinedType',
+    ruSingle: 'Определяемый тип',
+    ruPlural: 'Определяемые типы',
+    defaultBaseName: 'ОпределяемыйТип',
+    generatedTypes: [],
+    modules: [],
+  },
+  SettingsStorages: {
+    category: 'SettingsStorages',
+    xmlTag: 'SettingsStorage',
+    ruSingle: 'Хранилище настроек',
+    ruPlural: 'Хранилища настроек',
+    defaultBaseName: 'ХранилищеНастроек',
+    generatedTypes: [{ prefix: 'SettingsStorageManager', category: 'Manager' }],
+    modules: [{ kind: 'ManagerModule', label: 'Модуль менеджера', fileName: 'ManagerModule.bsl' }],
+  },
+  CommonCommands: {
+    category: 'CommonCommands',
+    xmlTag: 'CommonCommand',
+    ruSingle: 'Общая команда',
+    ruPlural: 'Общие команды',
+    defaultBaseName: 'ОбщаяКоманда',
+    generatedTypes: [],
+    modules: [{ kind: 'CommandModule', label: 'Модуль команды', fileName: 'CommandModule.bsl' }],
+  },
+  CommandGroups: {
+    category: 'CommandGroups',
+    xmlTag: 'CommandGroup',
+    ruSingle: 'Группа команд',
+    ruPlural: 'Группы команд',
+    defaultBaseName: 'ГруппаКоманд',
+    generatedTypes: [],
+    modules: [],
+  },
+  CommonForms: {
+    category: 'CommonForms',
+    xmlTag: 'CommonForm',
+    ruSingle: 'Общая форма',
+    ruPlural: 'Общие формы',
+    defaultBaseName: 'ОбщаяФорма',
+    generatedTypes: [],
+    modules: [],
+  },
+  CommonTemplates: {
+    category: 'CommonTemplates',
+    xmlTag: 'CommonTemplate',
+    ruSingle: 'Общий макет',
+    ruPlural: 'Общие макеты',
+    defaultBaseName: 'ОбщийМакет',
+    generatedTypes: [],
+    modules: [],
+  },
+  CommonPictures: {
+    category: 'CommonPictures',
+    xmlTag: 'CommonPicture',
+    ruSingle: 'Общая картинка',
+    ruPlural: 'Общие картинки',
+    defaultBaseName: 'ОбщаяКартинка',
+    generatedTypes: [],
+    modules: [],
+  },
+  XDTOPackages: {
+    category: 'XDTOPackages',
+    xmlTag: 'XDTOPackage',
+    ruSingle: 'XDTO-пакет',
+    ruPlural: 'XDTO-пакеты',
+    defaultBaseName: 'XDTOПакет',
+    generatedTypes: [],
+    modules: [],
+  },
+  WebServices: {
+    category: 'WebServices',
+    xmlTag: 'WebService',
+    ruSingle: 'Web-сервис',
+    ruPlural: 'Web-сервисы',
+    defaultBaseName: 'WebСервис',
+    generatedTypes: [],
+    modules: [{ kind: 'Module', label: 'Модуль', fileName: 'Module.bsl' }],
+  },
+  HTTPServices: {
+    category: 'HTTPServices',
+    xmlTag: 'HTTPService',
+    ruSingle: 'HTTP-сервис',
+    ruPlural: 'HTTP-сервисы',
+    defaultBaseName: 'HTTPСервис',
+    generatedTypes: [],
+    modules: [{ kind: 'Module', label: 'Модуль', fileName: 'Module.bsl' }],
+  },
+  WSReferences: {
+    category: 'WSReferences',
+    xmlTag: 'WSReference',
+    ruSingle: 'WS-ссылка',
+    ruPlural: 'WS-ссылки',
+    defaultBaseName: 'WSСсылка',
+    generatedTypes: [],
+    modules: [],
+  },
+  WebSocketClients: {
+    category: 'WebSocketClients',
+    xmlTag: 'WebSocketClient',
+    ruSingle: 'WebSocket-клиент',
+    ruPlural: 'WebSocket-клиенты',
+    defaultBaseName: 'WebSocketКлиент',
+    generatedTypes: [],
+    modules: [{ kind: 'Module', label: 'Модуль', fileName: 'Module.bsl' }],
+  },
+  IntegrationServices: {
+    category: 'IntegrationServices',
+    xmlTag: 'IntegrationService',
+    ruSingle: 'Сервис интеграции',
+    ruPlural: 'Сервисы интеграции',
+    defaultBaseName: 'СервисИнтеграции',
+    generatedTypes: [],
+    modules: [{ kind: 'Module', label: 'Модуль', fileName: 'Module.bsl' }],
+  },
+  PaletteColors: {
+    category: 'PaletteColors',
+    xmlTag: 'PaletteColor',
+    ruSingle: 'Цвет палитры',
+    ruPlural: 'Цвета палитры',
+    defaultBaseName: 'ЦветПалитры',
+    generatedTypes: [],
+    modules: [],
+  },
+  StyleItems: {
+    category: 'StyleItems',
+    xmlTag: 'StyleItem',
+    ruSingle: 'Элемент стиля',
+    ruPlural: 'Элементы стиля',
+    defaultBaseName: 'ЭлементСтиля',
+    generatedTypes: [],
+    modules: [],
+  },
+  Styles: {
+    category: 'Styles',
+    xmlTag: 'Style',
+    ruSingle: 'Стиль',
+    ruPlural: 'Стили',
+    defaultBaseName: 'Стиль',
+    generatedTypes: [],
+    modules: [],
+  },
+  Languages: {
+    category: 'Languages',
+    xmlTag: 'Language',
+    ruSingle: 'Язык',
+    ruPlural: 'Языки',
+    defaultBaseName: 'Язык',
+    generatedTypes: [],
+    modules: [],
+  },
+  DocumentJournals: {
+    category: 'DocumentJournals',
+    xmlTag: 'DocumentJournal',
+    ruSingle: 'Журнал документов',
+    ruPlural: 'Журналы документов',
+    defaultBaseName: 'ЖурналДокументов',
+    generatedTypes: [
+      { prefix: 'DocumentJournalSelection', category: 'Selection' },
+      { prefix: 'DocumentJournalList', category: 'List' },
+      { prefix: 'DocumentJournalManager', category: 'Manager' },
+    ],
+    modules: [{ kind: 'ManagerModule', label: 'Модуль менеджера', fileName: 'ManagerModule.bsl' }],
+  },
+  ChartsOfCharacteristicTypes: {
+    category: 'ChartsOfCharacteristicTypes',
+    xmlTag: 'ChartOfCharacteristicTypes',
+    ruSingle: 'План видов характеристик',
+    ruPlural: 'Планы видов характеристик',
+    defaultBaseName: 'ПланВидовХарактеристик',
+    generatedTypes: [
+      { prefix: 'ChartOfCharacteristicTypesObject', category: 'Object' },
+      { prefix: 'ChartOfCharacteristicTypesRef', category: 'Ref' },
+      { prefix: 'ChartOfCharacteristicTypesSelection', category: 'Selection' },
+      { prefix: 'ChartOfCharacteristicTypesList', category: 'List' },
+      { prefix: 'ChartOfCharacteristicTypesManager', category: 'Manager' },
+    ],
+    modules: [
+      { kind: 'ObjectModule', label: 'Модуль объекта', fileName: 'ObjectModule.bsl' },
+      { kind: 'ManagerModule', label: 'Модуль менеджера', fileName: 'ManagerModule.bsl' },
+    ],
+  },
+  ChartsOfAccounts: {
+    category: 'ChartsOfAccounts',
+    xmlTag: 'ChartOfAccounts',
+    ruSingle: 'План счетов',
+    ruPlural: 'Планы счетов',
+    defaultBaseName: 'ПланСчетов',
+    generatedTypes: [
+      { prefix: 'ChartOfAccountsObject', category: 'Object' },
+      { prefix: 'ChartOfAccountsRef', category: 'Ref' },
+      { prefix: 'ChartOfAccountsSelection', category: 'Selection' },
+      { prefix: 'ChartOfAccountsList', category: 'List' },
+      { prefix: 'ChartOfAccountsManager', category: 'Manager' },
+    ],
+    modules: [
+      { kind: 'ObjectModule', label: 'Модуль объекта', fileName: 'ObjectModule.bsl' },
+      { kind: 'ManagerModule', label: 'Модуль менеджера', fileName: 'ManagerModule.bsl' },
+    ],
+  },
+  ChartsOfCalculationTypes: {
+    category: 'ChartsOfCalculationTypes',
+    xmlTag: 'ChartOfCalculationTypes',
+    ruSingle: 'План видов расчета',
+    ruPlural: 'Планы видов расчета',
+    defaultBaseName: 'ПланВидовРасчета',
+    generatedTypes: [
+      { prefix: 'ChartOfCalculationTypesObject', category: 'Object' },
+      { prefix: 'ChartOfCalculationTypesRef', category: 'Ref' },
+      { prefix: 'ChartOfCalculationTypesSelection', category: 'Selection' },
+      { prefix: 'ChartOfCalculationTypesList', category: 'List' },
+      { prefix: 'ChartOfCalculationTypesManager', category: 'Manager' },
+    ],
+    modules: [
+      { kind: 'ObjectModule', label: 'Модуль объекта', fileName: 'ObjectModule.bsl' },
+      { kind: 'ManagerModule', label: 'Модуль менеджера', fileName: 'ManagerModule.bsl' },
+    ],
+  },
+  AccountingRegisters: {
+    category: 'AccountingRegisters',
+    xmlTag: 'AccountingRegister',
+    ruSingle: 'Регистр бухгалтерии',
+    ruPlural: 'Регистры бухгалтерии',
+    defaultBaseName: 'РегистрБухгалтерии',
+    generatedTypes: [
+      { prefix: 'AccountingRegisterRecord', category: 'Record' },
+      { prefix: 'AccountingRegisterManager', category: 'Manager' },
+      { prefix: 'AccountingRegisterSelection', category: 'Selection' },
+      { prefix: 'AccountingRegisterList', category: 'List' },
+      { prefix: 'AccountingRegisterRecordSet', category: 'RecordSet' },
+      { prefix: 'AccountingRegisterRecordKey', category: 'RecordKey' },
+    ],
+    modules: [
+      { kind: 'RecordSetModule', label: 'Модуль набора записей', fileName: 'RecordSetModule.bsl' },
+      { kind: 'ManagerModule', label: 'Модуль менеджера', fileName: 'ManagerModule.bsl' },
+    ],
+  },
+  CalculationRegisters: {
+    category: 'CalculationRegisters',
+    xmlTag: 'CalculationRegister',
+    ruSingle: 'Регистр расчета',
+    ruPlural: 'Регистры расчета',
+    defaultBaseName: 'РегистрРасчета',
+    generatedTypes: [
+      { prefix: 'CalculationRegisterRecord', category: 'Record' },
+      { prefix: 'CalculationRegisterManager', category: 'Manager' },
+      { prefix: 'CalculationRegisterSelection', category: 'Selection' },
+      { prefix: 'CalculationRegisterList', category: 'List' },
+      { prefix: 'CalculationRegisterRecordSet', category: 'RecordSet' },
+      { prefix: 'CalculationRegisterRecordKey', category: 'RecordKey' },
+    ],
+    modules: [
+      { kind: 'RecordSetModule', label: 'Модуль набора записей', fileName: 'RecordSetModule.bsl' },
+      { kind: 'ManagerModule', label: 'Модуль менеджера', fileName: 'ManagerModule.bsl' },
+    ],
+  },
+  BusinessProcesses: {
+    category: 'BusinessProcesses',
+    xmlTag: 'BusinessProcess',
+    ruSingle: 'Бизнес-процесс',
+    ruPlural: 'Бизнес-процессы',
+    defaultBaseName: 'БизнесПроцесс',
+    generatedTypes: [
+      { prefix: 'BusinessProcessObject', category: 'Object' },
+      { prefix: 'BusinessProcessRef', category: 'Ref' },
+      { prefix: 'BusinessProcessSelection', category: 'Selection' },
+      { prefix: 'BusinessProcessList', category: 'List' },
+      { prefix: 'BusinessProcessManager', category: 'Manager' },
+      { prefix: 'BusinessProcessRoutePointRef', category: 'RoutePointRef' },
+    ],
+    modules: [
+      { kind: 'ObjectModule', label: 'Модуль объекта', fileName: 'ObjectModule.bsl' },
+      { kind: 'ManagerModule', label: 'Модуль менеджера', fileName: 'ManagerModule.bsl' },
+    ],
+  },
+  Tasks: {
+    category: 'Tasks',
+    xmlTag: 'Task',
+    ruSingle: 'Задача',
+    ruPlural: 'Задачи',
+    defaultBaseName: 'Задача',
+    generatedTypes: [
+      { prefix: 'TaskObject', category: 'Object' },
+      { prefix: 'TaskRef', category: 'Ref' },
+      { prefix: 'TaskSelection', category: 'Selection' },
+      { prefix: 'TaskList', category: 'List' },
+      { prefix: 'TaskManager', category: 'Manager' },
+    ],
+    modules: [
+      { kind: 'ObjectModule', label: 'Модуль объекта', fileName: 'ObjectModule.bsl' },
+      { kind: 'ManagerModule', label: 'Модуль менеджера', fileName: 'ManagerModule.bsl' },
+    ],
+  },
+  ExternalDataSources: {
+    category: 'ExternalDataSources',
+    xmlTag: 'ExternalDataSource',
+    ruSingle: 'Внешний источник данных',
+    ruPlural: 'Внешние источники данных',
+    defaultBaseName: 'ВнешнийИсточникДанных',
+    generatedTypes: [{ prefix: 'ExternalDataSourceManager', category: 'Manager' }],
+    modules: [{ kind: 'ManagerModule', label: 'Модуль менеджера', fileName: 'ManagerModule.bsl' }],
   },
 };
 
@@ -449,6 +869,83 @@ function buildNewObjectXml(spec: CategoryMetaSpec, name: string, synonym: string
       `\t\t\t<IncludeHelpInContents>false</IncludeHelpInContents>\r\n` +
       `\t\t\t<ExtendedPresentation/>\r\n` +
       `\t\t\t<Explanation/>\r\n`;
+  } else if (spec.category === 'Subsystems') {
+    extraProps =
+      `\t\t\t<IncludeHelpInContents>true</IncludeHelpInContents>\r\n` +
+      `\t\t\t<IncludeInCommandInterface>true</IncludeInCommandInterface>\r\n` +
+      `\t\t\t<UseOneCommand>false</UseOneCommand>\r\n` +
+      `\t\t\t<Explanation/>\r\n` +
+      `\t\t\t<Picture/>\r\n` +
+      `\t\t\t<Content/>\r\n`;
+  } else if (spec.category === 'CommonForms') {
+    extraProps =
+      `\t\t\t<FormType>Managed</FormType>\r\n` +
+      `\t\t\t<IncludeHelpInContents>false</IncludeHelpInContents>\r\n` +
+      `\t\t\t<UsePurposes>\r\n` +
+      `\t\t\t\t<v8:Value xsi:type="app:ApplicationUsePurpose">PlatformApplication</v8:Value>\r\n` +
+      `\t\t\t</UsePurposes>\r\n` +
+      `\t\t\t<UseStandardCommands>true</UseStandardCommands>\r\n` +
+      `\t\t\t<ExtendedPresentation/>\r\n` +
+      `\t\t\t<Explanation/>\r\n`;
+    childObjects = '';
+  } else if (spec.category === 'CommonCommands') {
+    extraProps =
+      `\t\t\t<Group>ActionsPanelTools</Group>\r\n` +
+      `\t\t\t<Representation>Auto</Representation>\r\n` +
+      `\t\t\t<ToolTip/>\r\n` +
+      `\t\t\t<Picture/>\r\n` +
+      `\t\t\t<Shortcut/>\r\n` +
+      `\t\t\t<IncludeHelpInContents>false</IncludeHelpInContents>\r\n` +
+      `\t\t\t<CommandParameterType/>\r\n` +
+      `\t\t\t<ParameterUseMode>Single</ParameterUseMode>\r\n` +
+      `\t\t\t<ModifiesData>false</ModifiesData>\r\n`;
+    childObjects = '';
+  } else if (spec.category === 'HTTPServices') {
+    extraProps =
+      `\t\t\t<RootURL>${escXml(name)}</RootURL>\r\n` +
+      `\t\t\t<ReuseSessions>DontUse</ReuseSessions>\r\n` +
+      `\t\t\t<SessionMaxAge>20</SessionMaxAge>\r\n`;
+  } else if (spec.category === 'WebServices') {
+    extraProps =
+      `\t\t\t<Namespace>http://example.org/${escXml(name)}</Namespace>\r\n` +
+      `\t\t\t<XDTOPackages/>\r\n` +
+      `\t\t\t<DescriptorFileName>${escXml(name)}.1cws</DescriptorFileName>\r\n` +
+      `\t\t\t<ReuseSessions>DontUse</ReuseSessions>\r\n` +
+      `\t\t\t<SessionMaxAge>20</SessionMaxAge>\r\n`;
+  } else if (
+    spec.category === 'SessionParameters' ||
+    spec.category === 'DefinedTypes' ||
+    spec.category === 'CommonAttributes'
+  ) {
+    extraProps =
+      `\t\t\t<Type>\r\n` +
+      `\t\t\t\t<v8:Type>xs:string</v8:Type>\r\n` +
+      `\t\t\t\t<v8:StringQualifiers>\r\n` +
+      `\t\t\t\t\t<v8:Length>50</v8:Length>\r\n` +
+      `\t\t\t\t\t<v8:AllowedLength>Variable</v8:AllowedLength>\r\n` +
+      `\t\t\t\t</v8:StringQualifiers>\r\n` +
+      `\t\t\t</Type>\r\n`;
+    childObjects = '';
+  } else if (spec.category === 'Languages') {
+    extraProps = `\t\t\t<LanguageCode>ru</LanguageCode>\r\n`;
+    childObjects = '';
+  } else if (
+    spec.category === 'Roles' ||
+    spec.category === 'EventSubscriptions' ||
+    spec.category === 'ScheduledJobs' ||
+    spec.category === 'FunctionalOptions' ||
+    spec.category === 'FunctionalOptionsParameters' ||
+    spec.category === 'CommandGroups' ||
+    spec.category === 'CommonTemplates' ||
+    spec.category === 'CommonPictures' ||
+    spec.category === 'XDTOPackages' ||
+    spec.category === 'WSReferences' ||
+    spec.category === 'WebSocketClients' ||
+    spec.category === 'PaletteColors' ||
+    spec.category === 'StyleItems' ||
+    spec.category === 'Styles'
+  ) {
+    childObjects = '';
   }
 
   return (
@@ -703,6 +1200,46 @@ export async function createMetadataObject(
       `#Область ПрограммныйИнтерфейс\r\n\r\n#КонецОбласти\r\n\r\n` +
       `#Область СлужебныеПроцедурыИФункции\r\n\r\n#КонецОбласти\r\n`;
     await fsp.writeFile(bslPath, UTF8_BOM + bslStub, 'utf8');
+  } else if (category === 'CommonForms') {
+    const formDir = path.join(dirPath, 'Ext', 'Form');
+    await fsp.mkdir(formDir, { recursive: true });
+    await fsp.writeFile(
+      path.join(dirPath, 'Ext', 'Form.xml'),
+      UTF8_BOM +
+        `${MD_XML_HEADER}\r\n<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.18">\r\n\t<AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>\r\n\t<ChildItems/>\r\n\t<Attributes/>\r\n</Form>\r\n`,
+      'utf8'
+    );
+    await fsp.writeFile(
+      path.join(formDir, 'Module.bsl'),
+      UTF8_BOM + `#Область ОбработчикиСобытийФормы\r\n\r\n#КонецОбласти\r\n`,
+      'utf8'
+    );
+  } else if (category === 'CommonCommands') {
+    const extDir = path.join(dirPath, 'Ext');
+    await fsp.mkdir(extDir, { recursive: true });
+    await fsp.writeFile(
+      path.join(extDir, 'CommandModule.bsl'),
+      UTF8_BOM +
+        `#Область ОбработчикиСобытий\r\n\r\n&НаКлиенте\r\nПроцедура ОбработкаКоманды(ПараметрКоманды, ПараметрыВыполненияКоманды)\r\n\t\r\nКонецПроцедуры\r\n\r\n#КонецОбласти\r\n`,
+      'utf8'
+    );
+  } else if (category === 'Roles') {
+    const extDir = path.join(dirPath, 'Ext');
+    await fsp.mkdir(extDir, { recursive: true });
+    await fsp.writeFile(
+      path.join(extDir, 'Rights.xml'),
+      UTF8_BOM +
+        `${MD_XML_HEADER}\r\n<Rights xmlns="http://v8.1c.ru/8.2/roles" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="Rights" version="2.18">\r\n\t<setForNewObjects>false</setForNewObjects>\r\n\t<setForAttributesByDefault>true</setForAttributesByDefault>\r\n\t<independentRightsOfChildObjects>false</independentRightsOfChildObjects>\r\n</Rights>\r\n`,
+      'utf8'
+    );
+  } else if (category === 'HTTPServices' || category === 'WebServices') {
+    const extDir = path.join(dirPath, 'Ext');
+    await fsp.mkdir(extDir, { recursive: true });
+    await fsp.writeFile(
+      path.join(extDir, 'Module.bsl'),
+      UTF8_BOM + `#Область СлужебныеПроцедурыИФункции\r\n\r\n#КонецОбласти\r\n`,
+      'utf8'
+    );
   }
 
   await updateConfigurationChildObjects(sourceSet.absPath, spec.xmlTag, { type: 'add', name });
@@ -807,6 +1344,142 @@ export async function loadMetadataObjectModel(
   const mdRef = `${xmlTag}.${name}`;
   const subsystems = await scanSubsystemsForObject(sourceSet.absPath, mdRef);
 
+  const readXrItems = (nodeVal: unknown): string[] => {
+    if (!nodeVal || typeof nodeVal !== 'object') return [];
+    const o = nodeVal as Record<string, unknown>;
+    return asArray(o['xr:Item'] ?? o['Item'])
+      .map((it) => (typeof it === 'string' ? it : String((it as Record<string, unknown>)?.['#text'] ?? '')))
+      .filter(Boolean);
+  };
+
+  const readV8Types = (nodeVal: unknown): {
+    types: string[];
+    strLen: string;
+    numDigits: string;
+    numFrac: string;
+    dateFractions: 'Date' | 'Time' | 'DateTime';
+  } => {
+    const tObj = (nodeVal ?? {}) as Record<string, unknown>;
+    const types = asArray(tObj['v8:Type']).map((t) =>
+      typeof t === 'string' ? t : String((t as Record<string, unknown>)['#text'] ?? '')
+    ).filter(Boolean);
+    const strQ = (tObj['v8:StringQualifiers'] ?? {}) as Record<string, unknown>;
+    const numQ = (tObj['v8:NumberQualifiers'] ?? {}) as Record<string, unknown>;
+    const dateQ = (tObj['v8:DateQualifiers'] ?? {}) as Record<string, unknown>;
+    return {
+      types,
+      strLen: strQ['v8:Length'] !== undefined ? String(strQ['v8:Length']) : '50',
+      numDigits: numQ['v8:Digits'] !== undefined ? String(numQ['v8:Digits']) : '10',
+      numFrac: numQ['v8:FractionDigits'] !== undefined ? String(numQ['v8:FractionDigits']) : '0',
+      dateFractions: (String(dateQ['v8:DateFractions'] ?? 'DateTime') as 'Date' | 'Time' | 'DateTime'),
+    };
+  };
+
+  const valTypeInfo = readV8Types(props.Type);
+  const srcTypeInfo = readV8Types(props.Source);
+
+  const urlTemplates: HttpUrlTemplateInfo[] = asArray(co.URLTemplate).map((ut) => {
+    const uo = ut as Record<string, unknown>;
+    const up = (uo.Properties ?? {}) as Record<string, unknown>;
+    const uco = (uo.ChildObjects ?? {}) as Record<string, unknown>;
+    return {
+      uuid: String(uo['@_uuid'] ?? ''),
+      name: String(up.Name ?? ''),
+      synonym: getRuText(up.Synonym),
+      comment: String(up.Comment ?? ''),
+      template: String(up.Template ?? ''),
+      methods: asArray(uco.Method).map((m) => {
+        const mo = m as Record<string, unknown>;
+        const mp = (mo.Properties ?? {}) as Record<string, unknown>;
+        return {
+          uuid: String(mo['@_uuid'] ?? ''),
+          name: String(mp.Name ?? ''),
+          synonym: getRuText(mp.Synonym),
+          comment: String(mp.Comment ?? ''),
+          httpMethod: String(mp.HTTPMethod ?? 'GET'),
+          handler: String(mp.Handler ?? ''),
+        };
+      }),
+    };
+  });
+
+  const wsOperations: WebServiceOperationInfo[] = asArray(co.Operation).map((op) => {
+    const oo = op as Record<string, unknown>;
+    const opP = (oo.Properties ?? {}) as Record<string, unknown>;
+    const opCo = (oo.ChildObjects ?? {}) as Record<string, unknown>;
+    return {
+      uuid: String(oo['@_uuid'] ?? ''),
+      name: String(opP.Name ?? ''),
+      synonym: getRuText(opP.Synonym),
+      comment: String(opP.Comment ?? ''),
+      returnType: String(opP.XDTOReturningValueType ?? 'xs:string'),
+      nillable: String(opP.Nillable ?? 'false') === 'true',
+      transactioned: String(opP.Transactioned ?? 'false') === 'true',
+      procedureName: String(opP.ProcedureName ?? ''),
+      parameters: asArray(opCo.Parameter).map((p) => {
+        const po = p as Record<string, unknown>;
+        const pp = (po.Properties ?? {}) as Record<string, unknown>;
+        return {
+          uuid: String(po['@_uuid'] ?? ''),
+          name: String(pp.Name ?? ''),
+          synonym: getRuText(pp.Synonym),
+          comment: String(pp.Comment ?? ''),
+          valueType: String(pp.XDTOValueType ?? 'xs:string'),
+          nillable: String(pp.Nillable ?? 'false') === 'true',
+          direction: String(pp.TransferDirection ?? 'In'),
+        };
+      }),
+    };
+  });
+
+  const integrationChannels: IntegrationChannelInfo[] = asArray(co.IntegrationServiceChannel).map((ch) => {
+    const cho = ch as Record<string, unknown>;
+    const chp = (cho.Properties ?? {}) as Record<string, unknown>;
+    return {
+      uuid: String(cho['@_uuid'] ?? ''),
+      name: String(chp.Name ?? ''),
+      synonym: getRuText(chp.Synonym),
+      comment: String(chp.Comment ?? ''),
+      externalChannelName: String(chp.ExternalIntegrationServiceChannelName ?? ''),
+      direction: String(chp.MessageDirection ?? 'Receive'),
+      receiveHandler: String(chp.ReceiveMessageProcessing ?? ''),
+      transactioned: String(chp.Transactioned ?? 'false') === 'true',
+    };
+  });
+
+  const journalColumns: JournalColumnInfo[] = asArray(co.Column).map((col) => {
+    const colo = col as Record<string, unknown>;
+    const colp = (colo.Properties ?? {}) as Record<string, unknown>;
+    return {
+      uuid: String(colo['@_uuid'] ?? ''),
+      name: String(colp.Name ?? ''),
+      synonym: getRuText(colp.Synonym),
+      comment: String(colp.Comment ?? ''),
+      references: readXrItems(colp.References),
+    };
+  });
+
+  const parseFlags = (arr: unknown[]): AccountingFlagInfo[] =>
+    arr.map((f) => {
+      const fo = f as Record<string, unknown>;
+      const fp = (fo.Properties ?? {}) as Record<string, unknown>;
+      return {
+        uuid: String(fo['@_uuid'] ?? ''),
+        name: String(fp.Name ?? ''),
+        synonym: getRuText(fp.Synonym),
+        comment: String(fp.Comment ?? ''),
+      };
+    });
+
+  const accountingFlags = parseFlags(asArray(co.AccountingFlag));
+  const extDimensionAccountingFlags = parseFlags(asArray(co.ExtDimensionAccountingFlag));
+  const addressingAttributes = asArray(co.AddressingAttribute).map((a) =>
+    parseAttrFromParsedObj(a as Record<string, unknown>, obj.xmlPath, obj.isLocked)
+  );
+  const childSubsystems = asArray(co.Subsystem)
+    .map((s) => (typeof s === 'string' ? s : String((s as Record<string, unknown>)['#text'] ?? '')))
+    .filter(Boolean);
+
   return {
     sourceSetAbsPath: sourceSet.absPath,
     sourceSetName: sourceSet.name,
@@ -830,6 +1503,7 @@ export async function loadMetadataObjectModel(
       (String(props.HierarchyType ?? 'HierarchyFoldersAndItems') as
         | 'HierarchyFoldersAndItems'
         | 'HierarchyOfItems'),
+    foldersOnTop: String(props.FoldersOnTop ?? 'true') === 'true',
     codeLength: props.CodeLength !== undefined ? Number(props.CodeLength) : 9,
     descriptionLength: props.DescriptionLength !== undefined ? Number(props.DescriptionLength) : 25,
     codeType: (String(props.CodeType ?? 'String') as 'String' | 'Number'),
@@ -837,9 +1511,16 @@ export async function loadMetadataObjectModel(
     numberType: (String(props.NumberType ?? 'String') as 'String' | 'Number'),
     numberPeriodicity: (String(props.NumberPeriodicity ?? 'Nonperiodical') as MetadataObjectModel['numberPeriodicity']),
     posting: (String(props.Posting ?? 'Allow') as 'Allow' | 'Deny'),
+    realTimePosting: (String(props.RealTimePosting ?? 'Allow') as 'Allow' | 'Deny'),
+    registerRecordsDeletion: (String(props.RegisterRecordsDeletion ?? 'AutoDeleteOnUnpost') as MetadataObjectModel['registerRecordsDeletion']),
+    registerRecordsWritingOnPost: (String(props.RegisterRecordsWritingOnPost ?? 'WriteModified') as MetadataObjectModel['registerRecordsWritingOnPost']),
+    registerRecords: readXrItems(props.RegisterRecords),
+    postInPrivilegedMode: String(props.PostInPrivilegedMode ?? 'true') === 'true',
+    unpostInPrivilegedMode: String(props.UnpostInPrivilegedMode ?? 'true') === 'true',
     periodicity: (String(props.InformationRegisterPeriodicity ?? 'Nonperiodical') as MetadataObjectModel['periodicity']),
     writeMode: (String(props.WriteMode ?? 'Independent') as 'Independent' | 'RecorderSubordinate'),
     registerType: (String(props.RegisterType ?? 'Balance') as 'Balance' | 'Turnovers'),
+    enableTotalsSplitting: String(props.EnableTotalsSplitting ?? 'true') === 'true',
     global: String(props.Global ?? 'false') === 'true',
     clientManagedApplication: String(props.ClientManagedApplication ?? 'false') === 'true',
     server: String(props.Server ?? 'true') === 'true',
@@ -847,6 +1528,105 @@ export async function loadMetadataObjectModel(
     privileged: String(props.Privileged ?? 'false') === 'true',
     externalConnection: String(props.ExternalConnection ?? 'false') === 'true',
     clientOrdinaryApplication: String(props.ClientOrdinaryApplication ?? 'false') === 'true',
+    returnValuesReuse: (String(props.ReturnValuesReuse ?? 'DontUse') as MetadataObjectModel['returnValuesReuse']),
+    // HTTP Service
+    rootURL: String(props.RootURL ?? ''),
+    reuseSessions: (String(props.ReuseSessions ?? 'DontUse') as MetadataObjectModel['reuseSessions']),
+    sessionMaxAge: props.SessionMaxAge !== undefined ? Number(props.SessionMaxAge) : 20,
+    urlTemplates,
+    // Web Service / XDTO / WSReference
+    namespace: String(props.Namespace ?? ''),
+    descriptorFileName: String(props.DescriptorFileName ?? ''),
+    wsOperations,
+    locationURL: String(props.LocationURL ?? ''),
+    // Integration Service
+    externalIntegrationServiceAddress: String(props.ExternalIntegrationServiceAddress ?? ''),
+    integrationChannels,
+    // Event Subscription
+    eventSourceTypes: srcTypeInfo.types,
+    eventName: String(props.Event ?? 'BeforeWrite'),
+    eventHandler: String(props.Handler ?? ''),
+    // Scheduled Job
+    methodName: String(props.MethodName ?? ''),
+    jobDescription: String(props.Description ?? ''),
+    jobKey: String(props.Key ?? ''),
+    jobUse: String(props.Use ?? 'false') === 'true',
+    jobPredefined: String(props.Predefined ?? 'false') === 'true',
+    restartCountOnFailure: props.RestartCountOnFailure !== undefined ? Number(props.RestartCountOnFailure) : 3,
+    restartIntervalOnFailure: props.RestartIntervalOnFailure !== undefined ? Number(props.RestartIntervalOnFailure) : 10,
+    // Subsystem
+    includeInCommandInterface: String(props.IncludeInCommandInterface ?? 'true') === 'true',
+    useOneCommand: String(props.UseOneCommand ?? 'false') === 'true',
+    includeHelpInContents: String(props.IncludeHelpInContents ?? 'true') === 'true',
+    subsystemContent: readXrItems(props.Content),
+    childSubsystems,
+    // CommonCommand / CommandGroup
+    commandGroup: String(props.Group ?? 'ActionsPanelTools'),
+    representation: String(props.Representation ?? 'Auto'),
+    toolTip: getRuText(props.ToolTip),
+    shortcut: String(props.Shortcut ?? ''),
+    parameterUseMode: String(props.ParameterUseMode ?? 'Single'),
+    modifiesData: String(props.ModifiesData ?? 'false') === 'true',
+    commandCategory: String(props.Category ?? 'ActionsPanel'),
+    // FunctionalOption / Parameter
+    foLocation: String(props.Location ?? ''),
+    foPrivilegedGetMode: String(props.PrivilegedGetMode ?? 'true') === 'true',
+    foContent: readXrItems(props.Content),
+    fopUse: readXrItems(props.Use),
+    // Typed objects
+    valueTypes: valTypeInfo.types,
+    valueStringLength: valTypeInfo.strLen,
+    valueNumberDigits: valTypeInfo.numDigits,
+    valueNumberFraction: valTypeInfo.numFrac,
+    valueDateFractions: valTypeInfo.dateFractions,
+    autoUse: String(props.AutoUse ?? 'DontUse'),
+    dataSeparation: String(props.DataSeparation ?? 'DontUse'),
+    separatedDataUse: String(props.SeparatedDataUse ?? 'Independently'),
+    indexing: String(props.Indexing ?? 'DontIndex'),
+    fullTextSearch: String(props.FullTextSearch ?? 'Use'),
+    filterContent: readXrItems(props.Content),
+    // Document Journal
+    registeredDocuments: readXrItems(props.RegisteredDocuments),
+    journalColumns,
+    // Exchange Plan
+    distributedInfoBase: String(props.DistributedInfoBase ?? 'false') === 'true',
+    includeConfigurationExtensions: String(props.IncludeConfigurationExtensions ?? 'false') === 'true',
+    // Chart of Accounts & Accounting Register
+    extDimensionTypes: String(props.ExtDimensionTypes ?? ''),
+    maxExtDimensionCount: props.MaxExtDimensionCount !== undefined ? Number(props.MaxExtDimensionCount) : 3,
+    codeMask: String(props.CodeMask ?? ''),
+    autoOrderByCode: String(props.AutoOrderByCode ?? 'true') === 'true',
+    orderLength: props.OrderLength !== undefined ? Number(props.OrderLength) : 5,
+    accountingFlags,
+    extDimensionAccountingFlags,
+    chartOfAccounts: String(props.ChartOfAccounts ?? ''),
+    correspondence: String(props.Correspondence ?? 'true') === 'true',
+    periodAdjustmentLength: props.PeriodAdjustmentLength !== undefined ? Number(props.PeriodAdjustmentLength) : 0,
+    // Chart of Calculation Types & Calculation Register
+    dependenceOnCalculationTypes: String(props.DependenceOnCalculationTypes ?? 'DontUse'),
+    actionPeriodUse: String(props.ActionPeriodUse ?? 'false') === 'true',
+    chartOfCalculationTypes: String(props.ChartOfCalculationTypes ?? ''),
+    calcPeriodicity: String(props.Periodicity ?? 'Month'),
+    actionPeriod: String(props.ActionPeriod ?? 'true') === 'true',
+    basePeriod: String(props.BasePeriod ?? 'true') === 'true',
+    schedule: String(props.Schedule ?? ''),
+    // BusinessProcess & Task
+    bpTask: String(props.Task ?? ''),
+    createTaskInPrivilegedMode: String(props.CreateTaskInPrivilegedMode ?? 'false') === 'true',
+    taskAddressing: String(props.Addressing ?? ''),
+    mainAddressingAttribute: String(props.MainAddressingAttribute ?? ''),
+    currentPerformer: String(props.CurrentPerformer ?? ''),
+    addressingAttributes,
+    // Misc
+    templateType: String(props.TemplateType ?? 'SpreadsheetDocument'),
+    availabilityForChoice: String(props.AvailabilityForChoice ?? 'true') === 'true',
+    availabilityForAppearance: String(props.AvailabilityForAppearance ?? 'true') === 'true',
+    formType: String(props.FormType ?? 'Managed'),
+    useStandardCommands: String(props.UseStandardCommands ?? 'true') === 'true',
+    styleItemType: String(props.Type ?? 'Color'),
+    styleItemValue: typeof props.Value === 'string' ? props.Value : String((props.Value as Record<string, unknown>)?.['#text'] ?? ''),
+    languageCode: String(props.LanguageCode ?? 'ru'),
+    botPredefined: String(props.Predefined ?? 'false') === 'true',
     subsystems,
     attributes,
     dimensions,
@@ -900,27 +1680,114 @@ export async function saveMetadataObjectModel(
     else if (val) propsCh.push({ [tag]: nodeVal });
   };
 
+  const setXrItems = (tag: string, items: string[], itemType = 'xr:MDObjectRef') => {
+    const clean = items.map((s) => s.trim()).filter(Boolean);
+    const nodeVal: OrdNode[] = clean.map((val) => ({
+      'xr:Item': [{ '#text': val }],
+      ':@': { '@_xsi:type': itemType },
+    }));
+    const existing = findCh(propsCh, tag);
+    if (existing) existing[tag] = nodeVal;
+    else if (clean.length > 0) propsCh.push({ [tag]: nodeVal });
+  };
+
+  const setV8Types = (tag: string, types: string[], includeQualifiers: boolean) => {
+    const clean = types.map((s) => s.trim()).filter(Boolean);
+    const nodeVal: OrdNode[] = clean.map((t) => ({ 'v8:Type': [{ '#text': t }] }));
+    if (includeQualifiers) {
+      if (clean.includes('xs:string')) {
+        const len = String(Number(model.valueStringLength ?? 50) || 50);
+        nodeVal.push({
+          'v8:StringQualifiers': [
+            { 'v8:Length': [{ '#text': len }] },
+            { 'v8:AllowedLength': [{ '#text': 'Variable' }] },
+          ],
+        });
+      }
+      if (clean.includes('xs:decimal')) {
+        nodeVal.push({
+          'v8:NumberQualifiers': [
+            { 'v8:Digits': [{ '#text': String(Number(model.valueNumberDigits ?? 10) || 10) }] },
+            { 'v8:FractionDigits': [{ '#text': String(Number(model.valueNumberFraction ?? 0) || 0) }] },
+            { 'v8:AllowedSign': [{ '#text': 'Any' }] },
+          ],
+        });
+      }
+      if (clean.includes('xs:dateTime')) {
+        nodeVal.push({
+          'v8:DateQualifiers': [
+            { 'v8:DateFractions': [{ '#text': model.valueDateFractions || 'DateTime' }] },
+          ],
+        });
+      }
+    }
+    const existing = findCh(propsCh, tag);
+    if (existing) existing[tag] = nodeVal;
+    else if (clean.length > 0) propsCh.push({ [tag]: nodeVal });
+  };
+
+  const makeRuOrd = (val: string): OrdNode[] =>
+    val ? [{ 'v8:item': [{ 'v8:lang': [{ '#text': 'ru' }] }, { 'v8:content': [{ '#text': val }] }] }] : [];
+
+  const getOrCreateChildObjects = (): OrdNode[] => {
+    let coNode = findCh(objCh, 'ChildObjects');
+    if (!coNode) {
+      coNode = { ChildObjects: [] };
+      objCh.push(coNode);
+    }
+    return chOf(coNode, 'ChildObjects');
+  };
+
+  const CATEGORIES_WITH_PRESENTATIONS = new Set<MetadataCategoryKey>([
+    'Catalogs',
+    'Documents',
+    'DocumentJournals',
+    'Enums',
+    'Reports',
+    'DataProcessors',
+    'ChartsOfCharacteristicTypes',
+    'ChartsOfAccounts',
+    'ChartsOfCalculationTypes',
+    'InformationRegisters',
+    'AccumulationRegisters',
+    'AccountingRegisters',
+    'CalculationRegisters',
+    'BusinessProcesses',
+    'Tasks',
+    'ExchangePlans',
+    'FilterCriteria',
+  ]);
+
   setSimple('Name', newName);
   setRu('Synonym', model.synonym);
   setSimple('Comment', model.comment);
   if (model.category === 'InformationRegisters') {
     setRu('RecordPresentation', model.objectPresentation);
     setRu('ExtendedRecordPresentation', model.extendedObjectPresentation);
-  } else if (model.category !== 'CommonModules' && model.category !== 'Constants') {
-    setRu('ObjectPresentation', model.objectPresentation);
-    setRu('ExtendedObjectPresentation', model.extendedObjectPresentation);
+  } else if (CATEGORIES_WITH_PRESENTATIONS.has(model.category)) {
+    if (model.objectPresentation || findCh(propsCh, 'ObjectPresentation')) {
+      setRu('ObjectPresentation', model.objectPresentation);
+    }
+    if (model.extendedObjectPresentation || findCh(propsCh, 'ExtendedObjectPresentation')) {
+      setRu('ExtendedObjectPresentation', model.extendedObjectPresentation);
+    }
   }
-  if (model.category !== 'CommonModules' && model.category !== 'Constants') {
-    setRu('ListPresentation', model.listPresentation);
-    setRu('ExtendedListPresentation', model.extendedListPresentation);
+  if (CATEGORIES_WITH_PRESENTATIONS.has(model.category)) {
+    if (model.listPresentation || findCh(propsCh, 'ListPresentation')) {
+      setRu('ListPresentation', model.listPresentation);
+    }
+    if (model.extendedListPresentation || findCh(propsCh, 'ExtendedListPresentation')) {
+      setRu('ExtendedListPresentation', model.extendedListPresentation);
+    }
   }
-  if (model.category !== 'CommonModules') {
+  if (model.explanation || findCh(propsCh, 'Explanation')) {
     setRu('Explanation', model.explanation);
   }
 
   if (model.category === 'Catalogs') {
     setSimple('Hierarchical', String(Boolean(model.hierarchical)));
     setSimple('HierarchyType', model.hierarchyType || 'HierarchyFoldersAndItems');
+    setSimple('FoldersOnTop', String(model.foldersOnTop !== false));
     setSimple('CodeLength', String(model.codeLength ?? 9));
     setSimple('DescriptionLength', String(model.descriptionLength ?? 25));
     setSimple('CodeType', model.codeType || 'String');
@@ -929,11 +1796,29 @@ export async function saveMetadataObjectModel(
     setSimple('NumberType', model.numberType || 'String');
     setSimple('NumberPeriodicity', model.numberPeriodicity || 'Nonperiodical');
     setSimple('Posting', model.posting || 'Allow');
+    setSimple('RealTimePosting', model.realTimePosting || 'Allow');
+    setSimple('RegisterRecordsDeletion', model.registerRecordsDeletion || 'AutoDeleteOnUnpost');
+    setSimple('RegisterRecordsWritingOnPost', model.registerRecordsWritingOnPost || 'WriteModified');
+    setSimple('PostInPrivilegedMode', String(model.postInPrivilegedMode !== false));
+    setSimple('UnpostInPrivilegedMode', String(model.unpostInPrivilegedMode !== false));
+    if (model.registerRecords) setXrItems('RegisterRecords', model.registerRecords);
   } else if (model.category === 'InformationRegisters') {
     setSimple('InformationRegisterPeriodicity', model.periodicity || 'Nonperiodical');
     setSimple('WriteMode', model.writeMode || 'Independent');
   } else if (model.category === 'AccumulationRegisters') {
     setSimple('RegisterType', model.registerType || 'Balance');
+    setSimple('EnableTotalsSplitting', String(model.enableTotalsSplitting !== false));
+  } else if (model.category === 'AccountingRegisters') {
+    if (model.chartOfAccounts !== undefined) setSimple('ChartOfAccounts', model.chartOfAccounts);
+    setSimple('Correspondence', String(model.correspondence !== false));
+    setSimple('PeriodAdjustmentLength', String(model.periodAdjustmentLength ?? 0));
+    setSimple('EnableTotalsSplitting', String(model.enableTotalsSplitting !== false));
+  } else if (model.category === 'CalculationRegisters') {
+    if (model.chartOfCalculationTypes !== undefined) setSimple('ChartOfCalculationTypes', model.chartOfCalculationTypes);
+    if (model.calcPeriodicity) setSimple('Periodicity', model.calcPeriodicity);
+    setSimple('ActionPeriod', String(model.actionPeriod !== false));
+    setSimple('BasePeriod', String(model.basePeriod !== false));
+    if (model.schedule !== undefined) setSimple('Schedule', model.schedule);
   } else if (model.category === 'CommonModules') {
     setSimple('Global', String(Boolean(model.global)));
     setSimple('ClientManagedApplication', String(Boolean(model.clientManagedApplication)));
@@ -942,6 +1827,330 @@ export async function saveMetadataObjectModel(
     setSimple('Privileged', String(Boolean(model.privileged)));
     setSimple('ExternalConnection', String(Boolean(model.externalConnection)));
     setSimple('ClientOrdinaryApplication', String(Boolean(model.clientOrdinaryApplication)));
+    if (model.returnValuesReuse) setSimple('ReturnValuesReuse', model.returnValuesReuse);
+  } else if (model.category === 'HTTPServices') {
+    setSimple('RootURL', model.rootURL || '');
+    setSimple('ReuseSessions', model.reuseSessions || 'DontUse');
+    setSimple('SessionMaxAge', String(model.sessionMaxAge ?? 20));
+    if (model.urlTemplates) {
+      const coItems = getOrCreateChildObjects();
+      for (let i = coItems.length - 1; i >= 0; i--) {
+        if (tagOf(coItems[i]) === 'URLTemplate') coItems.splice(i, 1);
+      }
+      for (const ut of model.urlTemplates) {
+        const utUuid = ut.uuid || crypto.randomUUID();
+        const methodNodes: OrdNode[] = (ut.methods || []).map((mt) => ({
+          Method: [
+            {
+              Properties: [
+                { Name: [{ '#text': mt.name || 'Метод' }] },
+                { Synonym: makeRuOrd(mt.synonym || mt.name) },
+                { Comment: mt.comment ? [{ '#text': mt.comment }] : [] },
+                { HTTPMethod: [{ '#text': mt.httpMethod || 'GET' }] },
+                { Handler: mt.handler ? [{ '#text': mt.handler }] : [] },
+              ],
+            },
+          ],
+          ':@': { '@_uuid': mt.uuid || crypto.randomUUID() },
+        }));
+        coItems.push({
+          URLTemplate: [
+            {
+              Properties: [
+                { Name: [{ '#text': ut.name || 'ШаблонURL' }] },
+                { Synonym: makeRuOrd(ut.synonym || ut.name) },
+                { Comment: ut.comment ? [{ '#text': ut.comment }] : [] },
+                { Template: [{ '#text': ut.template || '/*' }] },
+              ],
+            },
+            { ChildObjects: methodNodes },
+          ],
+          ':@': { '@_uuid': utUuid },
+        });
+      }
+    }
+  } else if (model.category === 'WebServices') {
+    setSimple('Namespace', model.namespace || '');
+    setSimple('DescriptorFileName', model.descriptorFileName || '');
+    setSimple('ReuseSessions', model.reuseSessions || 'DontUse');
+    setSimple('SessionMaxAge', String(model.sessionMaxAge ?? 20));
+    if (model.wsOperations) {
+      const coItems = getOrCreateChildObjects();
+      for (let i = coItems.length - 1; i >= 0; i--) {
+        if (tagOf(coItems[i]) === 'Operation') coItems.splice(i, 1);
+      }
+      for (const op of model.wsOperations) {
+        const paramNodes: OrdNode[] = (op.parameters || []).map((pm) => ({
+          Parameter: [
+            {
+              Properties: [
+                { Name: [{ '#text': pm.name || 'Параметр' }] },
+                { Synonym: makeRuOrd(pm.synonym || pm.name) },
+                { Comment: pm.comment ? [{ '#text': pm.comment }] : [] },
+                { XDTOValueType: [{ '#text': pm.valueType || 'xs:string' }] },
+                { Nillable: [{ '#text': String(Boolean(pm.nillable)) }] },
+                { TransferDirection: [{ '#text': pm.direction || 'In' }] },
+              ],
+            },
+          ],
+          ':@': { '@_uuid': pm.uuid || crypto.randomUUID() },
+        }));
+        coItems.push({
+          Operation: [
+            {
+              Properties: [
+                { Name: [{ '#text': op.name || 'Операция' }] },
+                { Synonym: makeRuOrd(op.synonym || op.name) },
+                { Comment: op.comment ? [{ '#text': op.comment }] : [] },
+                { XDTOReturningValueType: [{ '#text': op.returnType || 'xs:string' }] },
+                { Nillable: [{ '#text': String(Boolean(op.nillable)) }] },
+                { Transactioned: [{ '#text': String(Boolean(op.transactioned)) }] },
+                { ProcedureName: [{ '#text': op.procedureName || op.name }] },
+                { DataLockControlMode: [{ '#text': 'Managed' }] },
+              ],
+            },
+            { ChildObjects: paramNodes },
+          ],
+          ':@': { '@_uuid': op.uuid || crypto.randomUUID() },
+        });
+      }
+    }
+  } else if (model.category === 'IntegrationServices') {
+    setSimple('ExternalIntegrationServiceAddress', model.externalIntegrationServiceAddress || '');
+    if (model.integrationChannels) {
+      const coItems = getOrCreateChildObjects();
+      for (let i = coItems.length - 1; i >= 0; i--) {
+        if (tagOf(coItems[i]) === 'IntegrationServiceChannel') coItems.splice(i, 1);
+      }
+      for (const ch of model.integrationChannels) {
+        coItems.push({
+          IntegrationServiceChannel: [
+            { InternalInfo: [] },
+            {
+              Properties: [
+                { Name: [{ '#text': ch.name || 'Канал' }] },
+                { Synonym: makeRuOrd(ch.synonym || ch.name) },
+                { Comment: ch.comment ? [{ '#text': ch.comment }] : [] },
+                { ExternalIntegrationServiceChannelName: ch.externalChannelName ? [{ '#text': ch.externalChannelName }] : [] },
+                { MessageDirection: [{ '#text': ch.direction || 'Receive' }] },
+                { ReceiveMessageProcessing: ch.receiveHandler ? [{ '#text': ch.receiveHandler }] : [] },
+                { Transactioned: [{ '#text': String(Boolean(ch.transactioned)) }] },
+              ],
+            },
+          ],
+          ':@': { '@_uuid': ch.uuid || crypto.randomUUID() },
+        });
+      }
+    }
+  } else if (model.category === 'EventSubscriptions') {
+    if (model.eventSourceTypes) setV8Types('Source', model.eventSourceTypes, false);
+    setSimple('Event', model.eventName || 'BeforeWrite');
+    setSimple('Handler', model.eventHandler || '');
+  } else if (model.category === 'ScheduledJobs') {
+    setSimple('MethodName', model.methodName || '');
+    setSimple('Description', model.jobDescription || '');
+    setSimple('Key', model.jobKey || '');
+    setSimple('Use', String(Boolean(model.jobUse)));
+    setSimple('Predefined', String(Boolean(model.jobPredefined)));
+    setSimple('RestartCountOnFailure', String(model.restartCountOnFailure ?? 3));
+    setSimple('RestartIntervalOnFailure', String(model.restartIntervalOnFailure ?? 10));
+  } else if (model.category === 'Subsystems') {
+    setSimple('IncludeHelpInContents', String(model.includeHelpInContents !== false));
+    setSimple('IncludeInCommandInterface', String(model.includeInCommandInterface !== false));
+    setSimple('UseOneCommand', String(Boolean(model.useOneCommand)));
+    if (model.subsystemContent) setXrItems('Content', model.subsystemContent);
+  } else if (model.category === 'CommonCommands') {
+    setSimple('Group', model.commandGroup || 'ActionsPanelTools');
+    setSimple('Representation', model.representation || 'Auto');
+    setRu('ToolTip', model.toolTip || '');
+    setSimple('Shortcut', model.shortcut || '');
+    setSimple('ParameterUseMode', model.parameterUseMode || 'Single');
+    setSimple('ModifiesData', String(Boolean(model.modifiesData)));
+  } else if (model.category === 'CommandGroups') {
+    setSimple('Representation', model.representation || 'Auto');
+    setRu('ToolTip', model.toolTip || '');
+    setSimple('Category', model.commandCategory || 'ActionsPanel');
+  } else if (model.category === 'FunctionalOptions') {
+    setSimple('Location', model.foLocation || '');
+    setSimple('PrivilegedGetMode', String(model.foPrivilegedGetMode !== false));
+    if (model.foContent) setXrItems('Content', model.foContent);
+  } else if (model.category === 'FunctionalOptionsParameters') {
+    if (model.fopUse) setXrItems('Use', model.fopUse);
+  } else if (
+    model.category === 'Constants' ||
+    model.category === 'SessionParameters' ||
+    model.category === 'DefinedTypes' ||
+    model.category === 'CommonAttributes' ||
+    model.category === 'FilterCriteria' ||
+    model.category === 'ChartsOfCharacteristicTypes'
+  ) {
+    if (model.valueTypes && model.valueTypes.length > 0) {
+      setV8Types('Type', model.valueTypes, true);
+    }
+    if (model.category === 'CommonAttributes') {
+      setSimple('AutoUse', model.autoUse || 'DontUse');
+      setSimple('DataSeparation', model.dataSeparation || 'DontUse');
+      setSimple('SeparatedDataUse', model.separatedDataUse || 'Independently');
+      setSimple('Indexing', model.indexing || 'DontIndex');
+      setSimple('FullTextSearch', model.fullTextSearch || 'Use');
+    } else if (model.category === 'FilterCriteria') {
+      setSimple('UseStandardCommands', String(model.useStandardCommands !== false));
+      if (model.filterContent) setXrItems('Content', model.filterContent);
+    } else if (model.category === 'ChartsOfCharacteristicTypes') {
+      setSimple('Hierarchical', String(Boolean(model.hierarchical)));
+      setSimple('FoldersOnTop', String(model.foldersOnTop !== false));
+      setSimple('CodeLength', String(model.codeLength ?? 9));
+      setSimple('DescriptionLength', String(model.descriptionLength ?? 25));
+    }
+  } else if (model.category === 'DocumentJournals') {
+    if (model.registeredDocuments) setXrItems('RegisteredDocuments', model.registeredDocuments);
+    if (model.journalColumns) {
+      const coItems = getOrCreateChildObjects();
+      for (let i = coItems.length - 1; i >= 0; i--) {
+        if (tagOf(coItems[i]) === 'Column') coItems.splice(i, 1);
+      }
+      for (const col of model.journalColumns) {
+        coItems.push({
+          Column: [
+            {
+              Properties: [
+                { Name: [{ '#text': col.name || 'Графа' }] },
+                { Synonym: makeRuOrd(col.synonym || col.name) },
+                { Comment: col.comment ? [{ '#text': col.comment }] : [] },
+                {
+                  Indexing: [{ '#text': 'DontIndex' }],
+                },
+                {
+                  References: (col.references || [])
+                    .map((r) => r.trim())
+                    .filter(Boolean)
+                    .map((r) => ({ 'xr:Item': [{ '#text': r }], ':@': { '@_xsi:type': 'xr:MDObjectRef' } })),
+                },
+              ],
+            },
+          ],
+          ':@': { '@_uuid': col.uuid || crypto.randomUUID() },
+        });
+      }
+    }
+  } else if (model.category === 'ExchangePlans') {
+    setSimple('CodeLength', String(model.codeLength ?? 9));
+    setSimple('DescriptionLength', String(model.descriptionLength ?? 25));
+    setSimple('DistributedInfoBase', String(Boolean(model.distributedInfoBase)));
+    setSimple('IncludeConfigurationExtensions', String(Boolean(model.includeConfigurationExtensions)));
+  } else if (model.category === 'ChartsOfAccounts') {
+    setSimple('ExtDimensionTypes', model.extDimensionTypes || '');
+    setSimple('MaxExtDimensionCount', String(model.maxExtDimensionCount ?? 3));
+    setSimple('CodeMask', model.codeMask || '');
+    setSimple('CodeLength', String(model.codeLength ?? 8));
+    setSimple('DescriptionLength', String(model.descriptionLength ?? 120));
+    setSimple('AutoOrderByCode', String(model.autoOrderByCode !== false));
+    setSimple('OrderLength', String(model.orderLength ?? 5));
+    const syncFlags = (tag: string, flags?: AccountingFlagInfo[]) => {
+      if (!flags) return;
+      const coItems = getOrCreateChildObjects();
+      for (let i = coItems.length - 1; i >= 0; i--) {
+        if (tagOf(coItems[i]) === tag) coItems.splice(i, 1);
+      }
+      for (const fl of flags) {
+        coItems.push({
+          [tag]: [
+            {
+              Properties: [
+                { Name: [{ '#text': fl.name || 'Признак' }] },
+                { Synonym: makeRuOrd(fl.synonym || fl.name) },
+                { Comment: fl.comment ? [{ '#text': fl.comment }] : [] },
+              ],
+            },
+          ],
+          ':@': { '@_uuid': fl.uuid || crypto.randomUUID() },
+        });
+      }
+    };
+    syncFlags('AccountingFlag', model.accountingFlags);
+    syncFlags('ExtDimensionAccountingFlag', model.extDimensionAccountingFlags);
+  } else if (model.category === 'ChartsOfCalculationTypes') {
+    setSimple('CodeLength', String(model.codeLength ?? 9));
+    setSimple('DescriptionLength', String(model.descriptionLength ?? 25));
+    setSimple('DependenceOnCalculationTypes', model.dependenceOnCalculationTypes || 'DontUse');
+    setSimple('ActionPeriodUse', String(Boolean(model.actionPeriodUse)));
+  } else if (model.category === 'BusinessProcesses') {
+    setSimple('NumberLength', String(model.numberLength ?? 9));
+    setSimple('NumberType', model.numberType || 'String');
+    setSimple('NumberPeriodicity', model.numberPeriodicity || 'Nonperiodical');
+    setSimple('Task', model.bpTask || '');
+    setSimple('CreateTaskInPrivilegedMode', String(Boolean(model.createTaskInPrivilegedMode)));
+  } else if (model.category === 'Tasks') {
+    setSimple('NumberLength', String(model.numberLength ?? 9));
+    setSimple('NumberType', model.numberType || 'String');
+    setSimple('DescriptionLength', String(model.descriptionLength ?? 150));
+    setSimple('Addressing', model.taskAddressing || '');
+    setSimple('MainAddressingAttribute', model.mainAddressingAttribute || '');
+    setSimple('CurrentPerformer', model.currentPerformer || '');
+  } else if (model.category === 'XDTOPackages') {
+    setSimple('Namespace', model.namespace || '');
+  } else if (model.category === 'WSReferences') {
+    setSimple('LocationURL', model.locationURL || '');
+  } else if (model.category === 'CommonTemplates') {
+    setSimple('TemplateType', model.templateType || 'SpreadsheetDocument');
+  } else if (model.category === 'CommonPictures') {
+    setSimple('AvailabilityForChoice', String(model.availabilityForChoice !== false));
+    setSimple('AvailabilityForAppearance', String(model.availabilityForAppearance !== false));
+  } else if (model.category === 'CommonForms') {
+    setSimple('FormType', model.formType || 'Managed');
+    setSimple('UseStandardCommands', String(model.useStandardCommands !== false));
+  } else if (model.category === 'StyleItems') {
+    setSimple('Type', model.styleItemType || 'Color');
+  } else if (model.category === 'Languages') {
+    setSimple('LanguageCode', model.languageCode || 'ru');
+  } else if (model.category === 'Bots') {
+    setSimple('Predefined', String(Boolean(model.botPredefined)));
+  }
+
+  // Auto-generate missing BSL handlers for HTTPService methods & WebService operations
+  if (model.category === 'HTTPServices' && model.urlTemplates) {
+    const modPath = path.join(model.dirPath, 'Ext', 'Module.bsl');
+    const handlers = model.urlTemplates.flatMap((u) => (u.methods || []).map((m) => m.handler.trim())).filter(Boolean);
+    if (handlers.length > 0) {
+      await fsp.mkdir(path.dirname(modPath), { recursive: true });
+      let bsl = fs.existsSync(modPath) ? await fsp.readFile(modPath, 'utf8') : UTF8_BOM + `#Область ОбработчикиЗапросов\r\n\r\n#КонецОбласти\r\n`;
+      let changed = false;
+      for (const h of handlers) {
+        if (!new RegExp(`Функция\\s+${h}\\s*\\(`, 'i').test(bsl)) {
+          const stub =
+            `\r\nФункция ${h}(Запрос)\r\n` +
+            `\tОтвет = Новый HTTPСервисОтвет(200);\r\n` +
+            `\tВозврат Ответ;\r\n` +
+            `КонецФункции\r\n`;
+          const idx = bsl.lastIndexOf('#КонецОбласти');
+          bsl = idx !== -1 ? bsl.slice(0, idx) + stub + '\r\n' + bsl.slice(idx) : bsl + stub;
+          changed = true;
+        }
+      }
+      if (changed) await fsp.writeFile(modPath, bsl.startsWith(UTF8_BOM) ? bsl : UTF8_BOM + bsl, 'utf8');
+    }
+  } else if (model.category === 'WebServices' && model.wsOperations) {
+    const modPath = path.join(model.dirPath, 'Ext', 'Module.bsl');
+    const ops = model.wsOperations.filter((o) => (o.procedureName || o.name).trim());
+    if (ops.length > 0) {
+      await fsp.mkdir(path.dirname(modPath), { recursive: true });
+      let bsl = fs.existsSync(modPath) ? await fsp.readFile(modPath, 'utf8') : UTF8_BOM + `#Область ОперацииWebСервиса\r\n\r\n#КонецОбласти\r\n`;
+      let changed = false;
+      for (const op of ops) {
+        const fn = (op.procedureName || op.name).trim();
+        const paramList = (op.parameters || []).map((p) => p.name).filter(Boolean).join(', ');
+        if (!new RegExp(`(Функция|Процедура)\\s+${fn}\\s*\\(`, 'i').test(bsl)) {
+          const stub =
+            `\r\nФункция ${fn}(${paramList})\r\n` +
+            `\tВозврат Неопределено;\r\n` +
+            `КонецФункции\r\n`;
+          const idx = bsl.lastIndexOf('#КонецОбласти');
+          bsl = idx !== -1 ? bsl.slice(0, idx) + stub + '\r\n' + bsl.slice(idx) : bsl + stub;
+          changed = true;
+        }
+      }
+      if (changed) await fsp.writeFile(modPath, bsl.startsWith(UTF8_BOM) ? bsl : UTF8_BOM + bsl, 'utf8');
+    }
   }
 
   // Update GeneratedType names inside InternalInfo if renamed
@@ -1516,4 +2725,544 @@ export async function deleteMetadataObject(
       name: obj.name,
     });
   }
+}
+
+export interface CreateExtensionParams {
+  parentDir: string;
+  folderName: string;
+  name: string;
+  synonym?: string;
+  namePrefix: string;
+  purpose: 'Customization' | 'AddOn' | 'Patch';
+  mainConfigAbsPath?: string;
+}
+
+export interface CreateExtensionResult {
+  absPath: string;
+  name: string;
+  synonym: string;
+  namePrefix: string;
+  purpose: 'Customization' | 'AddOn' | 'Patch';
+  sourceSet: SourceSetInfo;
+}
+
+const CFE_CONTAINED_CLASS_IDS = [
+  '9cd510cd-abfc-11d4-9434-004095e12fc7',
+  '9fcd25a0-4822-11d4-9414-008048da11f9',
+  'e3687481-0a87-462c-a166-9f34594f9bba',
+  '9de14907-ec23-4a07-96f0-85521cb6b53b',
+  '51f2d5d8-ea4d-4064-8892-82951750031e',
+  'e68182ea-4237-4383-967f-90c1e3370bc7',
+  'fb282519-d103-4dd3-bc12-cb271d631dfc',
+];
+
+function buildRootAttrsWithVersion(version: string): string {
+  return MD_ROOT_ATTRS.replace(/version="[^"]+"/, `version="${escXml(version)}"`);
+}
+
+export async function createExtension(params: CreateExtensionParams): Promise<CreateExtensionResult> {
+  const cleanName = params.name.trim();
+  if (!cleanName || !/^[А-Яа-яЁёA-Za-z_][А-Яа-яЁёA-Za-z0-9_]*$/.test(cleanName)) {
+    throw new Error('Имя расширения должно быть корректным идентификатором 1С (буквы, цифры, «_», не с цифры).');
+  }
+  const cleanFolder = (params.folderName || cleanName).trim();
+  if (!cleanFolder || /[<>:"/\\|?*]/.test(cleanFolder)) {
+    throw new Error('Некорректное имя папки для расширения.');
+  }
+  let prefix = (params.namePrefix || '').trim();
+  if (!prefix) {
+    prefix = 'Расш_';
+  } else if (!prefix.endsWith('_')) {
+    prefix += '_';
+  }
+  if (!/^[А-Яа-яЁёA-Za-z_][А-Яа-яЁёA-Za-z0-9_]*$/.test(prefix)) {
+    throw new Error('Префикс имён должен содержать только буквы, цифры и «_».');
+  }
+
+  const targetDir = path.join(params.parentDir, cleanFolder);
+  const targetCfgPath = path.join(targetDir, 'Configuration.xml');
+  if (fs.existsSync(targetCfgPath)) {
+    throw new Error(`В папке «${targetDir}» уже существует Configuration.xml.`);
+  }
+
+  // Detect XML version, compatibility mode, and Russian language UUID from main configuration
+  let xmlVersion = '2.18';
+  let compatMode = 'Version8_3_24';
+  let mainRuLangUuid = '';
+
+  if (params.mainConfigAbsPath) {
+    const mainCfgPath = path.join(params.mainConfigAbsPath, 'Configuration.xml');
+    if (fs.existsSync(mainCfgPath)) {
+      try {
+        const mainRaw = await fsp.readFile(mainCfgPath, 'utf8');
+        const vm = mainRaw.match(/<MetaDataObject[^>]*\bversion="([^"]+)"/);
+        if (vm?.[1]) xmlVersion = vm[1];
+        const cm = mainRaw.match(/<CompatibilityMode>([^<]+)<\/CompatibilityMode>/);
+        if (cm?.[1]) compatMode = cm[1].trim();
+      } catch {
+        // use defaults
+      }
+    }
+    const mainRuLangPath = path.join(params.mainConfigAbsPath, 'Languages', 'Русский.xml');
+    if (fs.existsSync(mainRuLangPath)) {
+      try {
+        const langRaw = await fsp.readFile(mainRuLangPath, 'utf8');
+        const lm = langRaw.match(/<Language\s+uuid="([^"]+)"/);
+        if (lm?.[1]) mainRuLangUuid = lm[1];
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const synonym = (params.synonym || '').trim() || humanizeSynonym(cleanName);
+  const purpose = params.purpose || 'AddOn';
+  const rootAttrs = buildRootAttrsWithVersion(xmlVersion);
+
+  const containedObjectsXml = CFE_CONTAINED_CLASS_IDS.map(
+    (classId) =>
+      `\t\t\t<xr:ContainedObject>\r\n` +
+      `\t\t\t\t<xr:ClassId>${classId}</xr:ClassId>\r\n` +
+      `\t\t\t\t<xr:ObjectId>${crypto.randomUUID()}</xr:ObjectId>\r\n` +
+      `\t\t\t</xr:ContainedObject>`
+  ).join('\r\n');
+
+  const cfgXml =
+    `${MD_XML_HEADER}\r\n` +
+    `<MetaDataObject ${rootAttrs}>\r\n` +
+    `\t<Configuration uuid="${crypto.randomUUID()}">\r\n` +
+    `\t\t<InternalInfo>\r\n` +
+    `${containedObjectsXml}\r\n` +
+    `\t\t</InternalInfo>\r\n` +
+    `\t\t<Properties>\r\n` +
+    `\t\t\t<ObjectBelonging>Adopted</ObjectBelonging>\r\n` +
+    `\t\t\t<Name>${escXml(cleanName)}</Name>\r\n` +
+    `${ruXmlTag('Synonym', synonym)}\r\n` +
+    `\t\t\t<Comment/>\r\n` +
+    `\t\t\t<ConfigurationExtensionPurpose>${purpose}</ConfigurationExtensionPurpose>\r\n` +
+    `\t\t\t<KeepMappingToExtendedConfigurationObjectsByIDs>true</KeepMappingToExtendedConfigurationObjectsByIDs>\r\n` +
+    `\t\t\t<NamePrefix>${escXml(prefix)}</NamePrefix>\r\n` +
+    `\t\t\t<ConfigurationExtensionCompatibilityMode>${escXml(compatMode)}</ConfigurationExtensionCompatibilityMode>\r\n` +
+    `\t\t\t<DefaultRunMode>ManagedApplication</DefaultRunMode>\r\n` +
+    `\t\t\t<UsePurposes>\r\n` +
+    `\t\t\t\t<v8:Value xsi:type="app:ApplicationUsePurpose">PlatformApplication</v8:Value>\r\n` +
+    `\t\t\t</UsePurposes>\r\n` +
+    `\t\t\t<ScriptVariant>Russian</ScriptVariant>\r\n` +
+    `\t\t\t<DefaultRoles/>\r\n` +
+    `\t\t\t<Vendor/>\r\n` +
+    `\t\t\t<Version>1.0.0.1</Version>\r\n` +
+    `\t\t\t<DefaultLanguage>Language.Русский</DefaultLanguage>\r\n` +
+    `\t\t\t<BriefInformation/>\r\n` +
+    `\t\t\t<DetailedInformation/>\r\n` +
+    `\t\t\t<Copyright/>\r\n` +
+    `\t\t\t<VendorInformationAddress/>\r\n` +
+    `\t\t\t<ConfigurationInformationAddress/>\r\n` +
+    `\t\t\t<InterfaceCompatibilityMode>TaxiEnableVersion8_2</InterfaceCompatibilityMode>\r\n` +
+    `\t\t</Properties>\r\n` +
+    `\t\t<ChildObjects>\r\n` +
+    `\t\t\t<Language>Русский</Language>\r\n` +
+    `\t\t</ChildObjects>\r\n` +
+    `\t</Configuration>\r\n` +
+    `</MetaDataObject>\r\n`;
+
+  const langXml =
+    `${MD_XML_HEADER}\r\n` +
+    `<MetaDataObject ${rootAttrs}>\r\n` +
+    `\t<Language uuid="${crypto.randomUUID()}">\r\n` +
+    `\t\t<InternalInfo/>\r\n` +
+    `\t\t<Properties>\r\n` +
+    (mainRuLangUuid ? `\t\t\t<ObjectBelonging>Adopted</ObjectBelonging>\r\n` : '') +
+    `\t\t\t<Name>Русский</Name>\r\n` +
+    (mainRuLangUuid
+      ? `\t\t\t<Comment/>\r\n\t\t\t<ExtendedConfigurationObject>${mainRuLangUuid}</ExtendedConfigurationObject>\r\n`
+      : `${ruXmlTag('Synonym', 'Русский')}\r\n\t\t\t<Comment/>\r\n`) +
+    `\t\t\t<LanguageCode>ru</LanguageCode>\r\n` +
+    `\t\t</Properties>\r\n` +
+    `\t</Language>\r\n` +
+    `</MetaDataObject>\r\n`;
+
+  await fsp.mkdir(path.join(targetDir, 'Languages'), { recursive: true });
+  await fsp.writeFile(targetCfgPath, UTF8_BOM + cfgXml, 'utf8');
+  await fsp.writeFile(path.join(targetDir, 'Languages', 'Русский.xml'), UTF8_BOM + langXml, 'utf8');
+
+  const sourceSet: SourceSetInfo = {
+    name: cleanFolder,
+    type: 'EXTENSION',
+    path: cleanFolder,
+    absPath: targetDir,
+    configName: cleanName,
+    configSynonym: synonym,
+    vendor: '',
+    version: '1.0.0.1',
+    isSupportLocked: false,
+  };
+
+  return {
+    absPath: targetDir,
+    name: cleanName,
+    synonym,
+    namePrefix: prefix,
+    purpose,
+    sourceSet,
+  };
+}
+
+export interface BorrowObjectParams {
+  sourceObj: IndexedObject;
+  targetExtAbsPath: string;
+  targetExtName: string;
+  formName?: string;
+}
+
+export interface BorrowObjectResult {
+  ok: boolean;
+  alreadyExisted: boolean;
+  objectXmlPath: string;
+  openedModulePath?: string;
+  openedFormXmlPath?: string;
+  message: string;
+}
+
+const CATEGORY_TO_XML_TAG: Partial<Record<MetadataCategoryKey, string>> = {
+  Subsystems: 'Subsystem',
+  CommonModules: 'CommonModule',
+  SessionParameters: 'SessionParameter',
+  Roles: 'Role',
+  CommonAttributes: 'CommonAttribute',
+  ExchangePlans: 'ExchangePlan',
+  FilterCriteria: 'FilterCriterion',
+  EventSubscriptions: 'EventSubscription',
+  ScheduledJobs: 'ScheduledJob',
+  Bots: 'Bot',
+  FunctionalOptions: 'FunctionalOption',
+  FunctionalOptionsParameters: 'FunctionalOptionsParameter',
+  DefinedTypes: 'DefinedType',
+  SettingsStorages: 'SettingsStorage',
+  CommonCommands: 'CommonCommand',
+  CommandGroups: 'CommandGroup',
+  CommonForms: 'CommonForm',
+  CommonTemplates: 'CommonTemplate',
+  CommonPictures: 'CommonPicture',
+  XDTOPackages: 'XDTOPackage',
+  WebServices: 'WebService',
+  HTTPServices: 'HTTPService',
+  WSReferences: 'WSReference',
+  WebSocketClients: 'WebSocketClient',
+  IntegrationServices: 'IntegrationService',
+  PaletteColors: 'PaletteColor',
+  StyleItems: 'StyleItem',
+  Styles: 'Style',
+  Languages: 'Language',
+  Constants: 'Constant',
+  Catalogs: 'Catalog',
+  Documents: 'Document',
+  DocumentJournals: 'DocumentJournal',
+  Enums: 'Enum',
+  Reports: 'Report',
+  DataProcessors: 'DataProcessor',
+  ChartsOfCharacteristicTypes: 'ChartOfCharacteristicTypes',
+  ChartsOfAccounts: 'ChartOfAccounts',
+  ChartsOfCalculationTypes: 'ChartOfCalculationTypes',
+  InformationRegisters: 'InformationRegister',
+  AccumulationRegisters: 'AccumulationRegister',
+  AccountingRegisters: 'AccountingRegister',
+  CalculationRegisters: 'CalculationRegister',
+  BusinessProcesses: 'BusinessProcess',
+  Tasks: 'Task',
+  ExternalDataSources: 'ExternalDataSource',
+};
+
+function extractGeneratedTypesFromSource(sourceRaw: string): string[] {
+  const out: string[] = [];
+  const re = /<xr:GeneratedType\s+name="([^"]+)"\s+category="([^"]+)"/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(sourceRaw)) !== null) {
+    out.push(
+      `\t\t\t<xr:GeneratedType name="${escXml(m[1])}" category="${escXml(m[2])}">\r\n` +
+        `\t\t\t\t<xr:TypeId>${crypto.randomUUID()}</xr:TypeId>\r\n` +
+        `\t\t\t\t<xr:ValueId>${crypto.randomUUID()}</xr:ValueId>\r\n` +
+        `\t\t\t</xr:GeneratedType>`
+    );
+  }
+  return out;
+}
+
+async function addFormRefToObjectXml(objectXmlPath: string, formName: string): Promise<void> {
+  const raw = await fsp.readFile(objectXmlPath, 'utf8');
+  const parser = makeOrderedParser();
+  const builder = makeOrderedBuilder();
+  const ast = parser.parse(raw) as OrdNode[];
+  const mdo = ast.find((n) => tagOf(n) === 'MetaDataObject');
+  if (!mdo) return;
+  const objNode = chOf(mdo, 'MetaDataObject').find((n) => {
+    const t = tagOf(n);
+    return t && t !== '#text';
+  });
+  if (!objNode) return;
+  const objChildren = chOf(objNode);
+  let coNode = findCh(objChildren, 'ChildObjects');
+  if (!coNode) {
+    coNode = { ChildObjects: [] };
+    objChildren.push(coNode);
+  }
+  const items = chOf(coNode, 'ChildObjects');
+  const exists = items.some((c) => tagOf(c) === 'Form' && chOf(c, 'Form')[0]?.['#text'] === formName);
+  if (!exists) {
+    items.push({ Form: [{ '#text': formName }] });
+    let out = builder.build(ast);
+    if (!out.startsWith('<?xml')) out = `${MD_XML_HEADER}\r\n` + out;
+    await fsp.writeFile(objectXmlPath, UTF8_BOM + out.replace(/^\uFEFF/, ''), 'utf8');
+  }
+}
+
+export async function borrowObjectToExtension(params: BorrowObjectParams): Promise<BorrowObjectResult> {
+  const { sourceObj, targetExtAbsPath, targetExtName, formName } = params;
+  if (!fs.existsSync(sourceObj.xmlPath)) {
+    throw new Error(`Не найден XML исходного объекта: ${sourceObj.xmlPath}`);
+  }
+  const extCfgPath = path.join(targetExtAbsPath, 'Configuration.xml');
+  if (!fs.existsSync(extCfgPath)) {
+    throw new Error(`Не найден Configuration.xml расширения: ${extCfgPath}`);
+  }
+
+  const sourceRaw = await fsp.readFile(sourceObj.xmlPath, 'utf8');
+  const extCfgRaw = await fsp.readFile(extCfgPath, 'utf8');
+
+  const xmlVersion =
+    extCfgRaw.match(/<MetaDataObject[^>]*\bversion="([^"]+)"/)?.[1] ||
+    sourceRaw.match(/<MetaDataObject[^>]*\bversion="([^"]+)"/)?.[1] ||
+    '2.18';
+  const rootAttrs = buildRootAttrsWithVersion(xmlVersion);
+
+  // Extract root tag and uuid from source object XML
+  const rootMatch = sourceRaw.match(/<([A-Za-z][A-Za-z0-9]*)\s+uuid="([^"]+)"/);
+  const xmlTag = CATEGORY_TO_XML_TAG[sourceObj.category] || rootMatch?.[1];
+  const extendedUuid = rootMatch?.[2];
+  if (!xmlTag || !extendedUuid) {
+    throw new Error(`Не удалось определить тип и UUID объекта «${sourceObj.name}» в основной конфигурации.`);
+  }
+
+  const targetCatDir = path.join(targetExtAbsPath, sourceObj.category);
+  const targetXmlPath = path.join(targetCatDir, `${sourceObj.name}.xml`);
+  const targetObjDir = path.join(targetCatDir, sourceObj.name);
+  const alreadyExisted = fs.existsSync(targetXmlPath);
+
+  let openedModulePath: string | undefined;
+  let openedFormXmlPath: string | undefined;
+
+  if (!alreadyExisted) {
+    await fsp.mkdir(targetCatDir, { recursive: true });
+    const genTypes = extractGeneratedTypesFromSource(sourceRaw);
+    const propStates: string[] = [];
+    if (sourceObj.category === 'CommonModules') {
+      propStates.push(
+        `\t\t\t<xr:PropertyState>\r\n` +
+          `\t\t\t\t<xr:Property>Module</xr:Property>\r\n` +
+          `\t\t\t\t<xr:State>Extended</xr:State>\r\n` +
+          `\t\t\t</xr:PropertyState>`
+      );
+    }
+
+    const internalItems = [...genTypes, ...propStates];
+    const internalInfoXml =
+      internalItems.length > 0
+        ? `\t\t<InternalInfo>\r\n${internalItems.join('\r\n')}\r\n\t\t</InternalInfo>\r\n`
+        : `\t\t<InternalInfo/>\r\n`;
+
+    let extraProps = '';
+    if (sourceObj.category === 'CommonModules') {
+      const copyFlag = (tag: string, fallback: string) => {
+        const m = sourceRaw.match(new RegExp(`<${tag}>([^<]+)</${tag}>`));
+        return `\t\t\t<${tag}>${m ? m[1].trim() : fallback}</${tag}>\r\n`;
+      };
+      extraProps =
+        copyFlag('Global', 'false') +
+        copyFlag('ClientManagedApplication', 'false') +
+        copyFlag('Server', 'true') +
+        copyFlag('ExternalConnection', 'false') +
+        copyFlag('ClientOrdinaryApplication', 'false') +
+        copyFlag('ServerCall', 'false');
+    } else if (sourceObj.category === 'Documents') {
+      const copyProp = (tag: string) => {
+        const m = sourceRaw.match(new RegExp(`<${tag}>([^<]+)</${tag}>`));
+        return m ? `\t\t\t<${tag}>${m[1].trim()}</${tag}>\r\n` : '';
+      };
+      extraProps =
+        copyProp('NumberType') +
+        copyProp('NumberLength') +
+        copyProp('NumberAllowedLength') +
+        `\t\t\t<RegisterRecords/>\r\n`;
+    } else if (sourceObj.category === 'CommonForms') {
+      extraProps = `\t\t\t<FormType>Managed</FormType>\r\n`;
+    }
+
+    const hasChildObjects =
+      sourceObj.category !== 'CommonModules' &&
+      sourceObj.category !== 'Constants' &&
+      sourceObj.category !== 'CommonForms' &&
+      sourceObj.category !== 'CommonTemplates' &&
+      sourceObj.category !== 'CommonPictures' &&
+      sourceObj.category !== 'Roles' &&
+      sourceObj.category !== 'SessionParameters' &&
+      sourceObj.category !== 'EventSubscriptions' &&
+      sourceObj.category !== 'ScheduledJobs';
+
+    const adoptedXml =
+      `${MD_XML_HEADER}\r\n` +
+      `<MetaDataObject ${rootAttrs}>\r\n` +
+      `\t<${xmlTag} uuid="${crypto.randomUUID()}">\r\n` +
+      internalInfoXml +
+      `\t\t<Properties>\r\n` +
+      `\t\t\t<ObjectBelonging>Adopted</ObjectBelonging>\r\n` +
+      `\t\t\t<Name>${escXml(sourceObj.name)}</Name>\r\n` +
+      `\t\t\t<Comment/>\r\n` +
+      `\t\t\t<ExtendedConfigurationObject>${extendedUuid}</ExtendedConfigurationObject>\r\n` +
+      extraProps +
+      `\t\t</Properties>\r\n` +
+      (hasChildObjects ? `\t\t<ChildObjects/>\r\n` : '') +
+      `\t</${xmlTag}>\r\n` +
+      `</MetaDataObject>\r\n`;
+
+    await fsp.writeFile(targetXmlPath, UTF8_BOM + adoptedXml, 'utf8');
+    await updateConfigurationChildObjects(targetExtAbsPath, xmlTag, { type: 'add', name: sourceObj.name });
+
+    // Create starter BSL module for immediate editing if not borrowing a specific form
+    if (!formName) {
+      const extDir = path.join(targetObjDir, 'Ext');
+      if (sourceObj.category === 'CommonModules') {
+        await fsp.mkdir(extDir, { recursive: true });
+        const modPath = path.join(extDir, 'Module.bsl');
+        if (!fs.existsSync(modPath)) {
+          await fsp.writeFile(
+            modPath,
+            UTF8_BOM +
+              `// Заимствованный общий модуль: ${sourceObj.name}\r\n` +
+              `// Используйте аннотации &Перед("ИмяМетода"), &После("ИмяМетода") или &Вместо("ИмяМетода")\r\n\r\n` +
+              `#Область СлужебныеПроцедурыИФункции\r\n\r\n#КонецОбласти\r\n`,
+            'utf8'
+          );
+        }
+        openedModulePath = modPath;
+      } else if (
+        sourceObj.category === 'Catalogs' ||
+        sourceObj.category === 'Documents' ||
+        sourceObj.category === 'DataProcessors' ||
+        sourceObj.category === 'Reports'
+      ) {
+        await fsp.mkdir(extDir, { recursive: true });
+        const modPath = path.join(extDir, 'ObjectModule.bsl');
+        if (!fs.existsSync(modPath)) {
+          await fsp.writeFile(
+            modPath,
+            UTF8_BOM +
+              `// Модуль объекта (расширение): ${sourceObj.name}\r\n` +
+              `// Используйте &Перед("ПередЗаписью"), &После("ОбработкаПроведения") и т.д.\r\n\r\n` +
+              `#Область ОбработчикиСобытий\r\n\r\n#КонецОбласти\r\n`,
+            'utf8'
+          );
+        }
+        openedModulePath = modPath;
+      } else if (
+        sourceObj.category === 'InformationRegisters' ||
+        sourceObj.category === 'AccumulationRegisters'
+      ) {
+        await fsp.mkdir(extDir, { recursive: true });
+        const modPath = path.join(extDir, 'RecordSetModule.bsl');
+        if (!fs.existsSync(modPath)) {
+          await fsp.writeFile(
+            modPath,
+            UTF8_BOM +
+              `// Модуль набора записей (расширение): ${sourceObj.name}\r\n\r\n` +
+              `#Область ОбработчикиСобытий\r\n\r\n#КонецОбласти\r\n`,
+            'utf8'
+          );
+        }
+        openedModulePath = modPath;
+      }
+    }
+  }
+
+  // Borrow a specific Form if requested
+  if (formName) {
+    const srcFormDescPath = path.join(sourceObj.dirPath, 'Forms', `${formName}.xml`);
+    if (!fs.existsSync(srcFormDescPath)) {
+      throw new Error(`Не найдено описание формы «${formName}»: ${srcFormDescPath}`);
+    }
+    const srcFormDescRaw = await fsp.readFile(srcFormDescPath, 'utf8');
+    const formUuidMatch = srcFormDescRaw.match(/<Form\s+uuid="([^"]+)"/);
+    if (!formUuidMatch?.[1]) {
+      throw new Error(`Не удалось прочитать UUID формы «${formName}».`);
+    }
+    const formExtendedUuid = formUuidMatch[1];
+    const formType = srcFormDescRaw.match(/<FormType>([^<]+)<\/FormType>/)?.[1]?.trim() || 'Managed';
+
+    const targetFormsDir = path.join(targetObjDir, 'Forms');
+    const targetFormDescPath = path.join(targetFormsDir, `${formName}.xml`);
+    const targetFormExtDir = path.join(targetFormsDir, formName, 'Ext');
+    const targetFormXmlPath = path.join(targetFormExtDir, 'Form.xml');
+    const targetFormModDir = path.join(targetFormExtDir, 'Form');
+    const targetFormModPath = path.join(targetFormModDir, 'Module.bsl');
+
+    if (!fs.existsSync(targetFormDescPath)) {
+      await fsp.mkdir(targetFormModDir, { recursive: true });
+      const adoptedFormDesc =
+        `${MD_XML_HEADER}\r\n` +
+        `<MetaDataObject ${rootAttrs}>\r\n` +
+        `\t<Form uuid="${crypto.randomUUID()}">\r\n` +
+        `\t\t<InternalInfo>\r\n` +
+        `\t\t\t<xr:PropertyState>\r\n` +
+        `\t\t\t\t<xr:Property>Form</xr:Property>\r\n` +
+        `\t\t\t\t<xr:State>Extended</xr:State>\r\n` +
+        `\t\t\t</xr:PropertyState>\r\n` +
+        `\t\t</InternalInfo>\r\n` +
+        `\t\t<Properties>\r\n` +
+        `\t\t\t<ObjectBelonging>Adopted</ObjectBelonging>\r\n` +
+        `\t\t\t<Name>${escXml(formName)}</Name>\r\n` +
+        `\t\t\t<Comment/>\r\n` +
+        `\t\t\t<ExtendedConfigurationObject>${formExtendedUuid}</ExtendedConfigurationObject>\r\n` +
+        `\t\t\t<FormType>${escXml(formType)}</FormType>\r\n` +
+        `\t\t</Properties>\r\n` +
+        `\t</Form>\r\n` +
+        `</MetaDataObject>\r\n`;
+      await fsp.writeFile(targetFormDescPath, UTF8_BOM + adoptedFormDesc, 'utf8');
+      await addFormRefToObjectXml(targetXmlPath, formName);
+
+      // Copy Form.xml from main configuration so the visual Form Editor works immediately
+      const srcFormXmlPath = path.join(sourceObj.dirPath, 'Forms', formName, 'Ext', 'Form.xml');
+      if (fs.existsSync(srcFormXmlPath)) {
+        await fsp.copyFile(srcFormXmlPath, targetFormXmlPath);
+      } else {
+        await fsp.writeFile(
+          targetFormXmlPath,
+          UTF8_BOM +
+            `${MD_XML_HEADER}\r\n<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="${escXml(xmlVersion)}">\r\n\t<AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>\r\n\t<ChildItems/>\r\n\t<Attributes/>\r\n</Form>\r\n`,
+          'utf8'
+        );
+      }
+
+      await fsp.writeFile(
+        targetFormModPath,
+        UTF8_BOM +
+          `// Заимствованная форма: ${sourceObj.name}.${formName}\r\n` +
+          `// Пример: &После("ПриСозданииНаСервере")\r\n\r\n` +
+          `#Область ОбработчикиСобытийФормы\r\n\r\n#КонецОбласти\r\n`,
+        'utf8'
+      );
+    }
+    openedFormXmlPath = targetFormXmlPath;
+    openedModulePath = targetFormModPath;
+  }
+
+  return {
+    ok: true,
+    alreadyExisted: alreadyExisted && !formName,
+    objectXmlPath: targetXmlPath,
+    openedModulePath,
+    openedFormXmlPath,
+    message: formName
+      ? `Форма «${sourceObj.name}.${formName}» добавлена в расширение «${targetExtName}».`
+      : alreadyExisted
+      ? `Объект «${sourceObj.name}» уже присутствует в расширении «${targetExtName}».`
+      : `Объект «${sourceObj.name}» добавлен в расширение «${targetExtName}».`,
+  };
 }

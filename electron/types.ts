@@ -1,22 +1,33 @@
 export type MetadataCategoryKey =
-  | 'CommonModules'
   | 'Subsystems'
-  | 'Roles'
+  | 'CommonModules'
   | 'SessionParameters'
+  | 'Roles'
   | 'CommonAttributes'
   | 'ExchangePlans'
+  | 'FilterCriteria'
   | 'EventSubscriptions'
   | 'ScheduledJobs'
+  | 'Bots'
   | 'FunctionalOptions'
+  | 'FunctionalOptionsParameters'
   | 'DefinedTypes'
+  | 'SettingsStorages'
   | 'CommonCommands'
   | 'CommandGroups'
   | 'CommonForms'
   | 'CommonTemplates'
   | 'CommonPictures'
-  | 'HTTPServices'
-  | 'WebServices'
   | 'XDTOPackages'
+  | 'WebServices'
+  | 'HTTPServices'
+  | 'WSReferences'
+  | 'WebSocketClients'
+  | 'IntegrationServices'
+  | 'PaletteColors'
+  | 'StyleItems'
+  | 'Styles'
+  | 'Languages'
   | 'Constants'
   | 'Catalogs'
   | 'Documents'
@@ -32,7 +43,8 @@ export type MetadataCategoryKey =
   | 'AccountingRegisters'
   | 'CalculationRegisters'
   | 'BusinessProcesses'
-  | 'Tasks';
+  | 'Tasks'
+  | 'ExternalDataSources';
 
 export interface SourceSetInfo {
   name: string;
@@ -123,6 +135,72 @@ export interface MetadataSubsystemEntry {
   included: boolean;
 }
 
+export interface HttpMethodInfo {
+  uuid: string;
+  name: string;
+  synonym: string;
+  comment: string;
+  httpMethod: string;
+  handler: string;
+}
+
+export interface HttpUrlTemplateInfo {
+  uuid: string;
+  name: string;
+  synonym: string;
+  comment: string;
+  template: string;
+  methods: HttpMethodInfo[];
+}
+
+export interface WebServiceParamInfo {
+  uuid: string;
+  name: string;
+  synonym: string;
+  comment: string;
+  valueType: string;
+  nillable: boolean;
+  direction: string;
+}
+
+export interface WebServiceOperationInfo {
+  uuid: string;
+  name: string;
+  synonym: string;
+  comment: string;
+  returnType: string;
+  nillable: boolean;
+  transactioned: boolean;
+  procedureName: string;
+  parameters: WebServiceParamInfo[];
+}
+
+export interface IntegrationChannelInfo {
+  uuid: string;
+  name: string;
+  synonym: string;
+  comment: string;
+  externalChannelName: string;
+  direction: string;
+  receiveHandler: string;
+  transactioned: boolean;
+}
+
+export interface JournalColumnInfo {
+  uuid: string;
+  name: string;
+  synonym: string;
+  comment: string;
+  references: string[];
+}
+
+export interface AccountingFlagInfo {
+  uuid: string;
+  name: string;
+  synonym: string;
+  comment: string;
+}
+
 export interface MetadataObjectModel {
   sourceSetAbsPath: string;
   sourceSetName: string;
@@ -142,6 +220,7 @@ export interface MetadataObjectModel {
   explanation: string;
   hierarchical?: boolean;
   hierarchyType?: 'HierarchyFoldersAndItems' | 'HierarchyOfItems';
+  foldersOnTop?: boolean;
   codeLength?: number;
   descriptionLength?: number;
   codeType?: 'String' | 'Number';
@@ -149,9 +228,16 @@ export interface MetadataObjectModel {
   numberType?: 'String' | 'Number';
   numberPeriodicity?: 'Nonperiodical' | 'Year' | 'Quarter' | 'Month' | 'Day';
   posting?: 'Allow' | 'Deny';
+  realTimePosting?: 'Allow' | 'Deny';
+  registerRecordsDeletion?: 'AutoDeleteOnUnpost' | 'AutoDelete' | 'AutoDeleteOff';
+  registerRecordsWritingOnPost?: 'WriteModified' | 'WriteSelected';
+  registerRecords?: string[];
+  postInPrivilegedMode?: boolean;
+  unpostInPrivilegedMode?: boolean;
   periodicity?: 'Nonperiodical' | 'Second' | 'Day' | 'Month' | 'Quarter' | 'Year' | 'RecorderPosition';
   writeMode?: 'Independent' | 'RecorderSubordinate';
   registerType?: 'Balance' | 'Turnovers';
+  enableTotalsSplitting?: boolean;
   global?: boolean;
   clientManagedApplication?: boolean;
   server?: boolean;
@@ -159,6 +245,105 @@ export interface MetadataObjectModel {
   privileged?: boolean;
   externalConnection?: boolean;
   clientOrdinaryApplication?: boolean;
+  returnValuesReuse?: 'DontUse' | 'DuringRequest' | 'DuringSession';
+  // HTTP Service
+  rootURL?: string;
+  reuseSessions?: 'DontUse' | 'AutoUse' | 'Use';
+  sessionMaxAge?: number;
+  urlTemplates?: HttpUrlTemplateInfo[];
+  // Web Service / XDTO / WSReference
+  namespace?: string;
+  descriptorFileName?: string;
+  wsOperations?: WebServiceOperationInfo[];
+  locationURL?: string;
+  // Integration Service
+  externalIntegrationServiceAddress?: string;
+  integrationChannels?: IntegrationChannelInfo[];
+  // Event Subscription
+  eventSourceTypes?: string[];
+  eventName?: string;
+  eventHandler?: string;
+  // Scheduled Job
+  methodName?: string;
+  jobDescription?: string;
+  jobKey?: string;
+  jobUse?: boolean;
+  jobPredefined?: boolean;
+  restartCountOnFailure?: number;
+  restartIntervalOnFailure?: number;
+  // Subsystem
+  includeInCommandInterface?: boolean;
+  useOneCommand?: boolean;
+  includeHelpInContents?: boolean;
+  subsystemContent?: string[];
+  childSubsystems?: string[];
+  // CommonCommand / CommandGroup
+  commandGroup?: string;
+  representation?: string;
+  toolTip?: string;
+  shortcut?: string;
+  parameterUseMode?: string;
+  modifiesData?: boolean;
+  commandCategory?: string;
+  // FunctionalOption / Parameter
+  foLocation?: string;
+  foPrivilegedGetMode?: boolean;
+  foContent?: string[];
+  fopUse?: string[];
+  // Typed objects (Constants, SessionParameters, DefinedTypes, CommonAttributes, FilterCriteria, ChartsOfCharacteristicTypes)
+  valueTypes?: string[];
+  valueStringLength?: string;
+  valueNumberDigits?: string;
+  valueNumberFraction?: string;
+  valueDateFractions?: 'Date' | 'Time' | 'DateTime';
+  autoUse?: string;
+  dataSeparation?: string;
+  separatedDataUse?: string;
+  indexing?: string;
+  fullTextSearch?: string;
+  filterContent?: string[];
+  // Document Journal
+  registeredDocuments?: string[];
+  journalColumns?: JournalColumnInfo[];
+  // Exchange Plan
+  distributedInfoBase?: boolean;
+  includeConfigurationExtensions?: boolean;
+  // Chart of Accounts & Accounting Register
+  extDimensionTypes?: string;
+  maxExtDimensionCount?: number;
+  codeMask?: string;
+  autoOrderByCode?: boolean;
+  orderLength?: number;
+  accountingFlags?: AccountingFlagInfo[];
+  extDimensionAccountingFlags?: AccountingFlagInfo[];
+  chartOfAccounts?: string;
+  correspondence?: boolean;
+  periodAdjustmentLength?: number;
+  // Chart of Calculation Types & Calculation Register
+  dependenceOnCalculationTypes?: string;
+  actionPeriodUse?: boolean;
+  chartOfCalculationTypes?: string;
+  calcPeriodicity?: string;
+  actionPeriod?: boolean;
+  basePeriod?: boolean;
+  schedule?: string;
+  // BusinessProcess & Task
+  bpTask?: string;
+  createTaskInPrivilegedMode?: boolean;
+  taskAddressing?: string;
+  mainAddressingAttribute?: string;
+  currentPerformer?: string;
+  addressingAttributes?: MetadataAttributeProps[];
+  // Misc (Templates, Pictures, Forms, StyleItems, Languages, Bots)
+  templateType?: string;
+  availabilityForChoice?: boolean;
+  availabilityForAppearance?: boolean;
+  formType?: string;
+  useStandardCommands?: boolean;
+  styleItemType?: string;
+  styleItemValue?: string;
+  languageCode?: string;
+  botPredefined?: boolean;
   subsystems: MetadataSubsystemEntry[];
   attributes: MetadataAttributeProps[];
   dimensions: MetadataAttributeProps[];
@@ -203,6 +388,14 @@ export interface ObjectDetails {
     kind: string;
     filePath: string;
   }[];
+  urlTemplates?: HttpUrlTemplateInfo[];
+  wsOperations?: WebServiceOperationInfo[];
+  integrationChannels?: IntegrationChannelInfo[];
+  journalColumns?: JournalColumnInfo[];
+  accountingFlags?: AccountingFlagInfo[];
+  extDimensionAccountingFlags?: AccountingFlagInfo[];
+  addressingAttributes?: MetadataAttributeProps[];
+  childSubsystems?: string[];
 }
 
 export interface CodeSearchMatch {

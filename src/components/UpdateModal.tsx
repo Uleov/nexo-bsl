@@ -76,7 +76,12 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ info, onClose }) => {
           </div>
 
           {info.releaseNotes && (
-            <div className="update-notes-box">{info.releaseNotes}</div>
+            <div className="update-notes-box">
+              {info.releaseNotes
+                .replace(/\r?\n---\s*\r?\n+###\s*[^\n]*(?:Файлы релиза|Downloads)[\s\S]*$/i, '')
+                .replace(/\r?\n###\s*[^\n]*(?:Файлы релиза|Downloads)[\s\S]*$/i, '')
+                .trimEnd()}
+            </div>
           )}
 
           {downloading && (

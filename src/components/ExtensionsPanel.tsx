@@ -6,11 +6,14 @@ import {
   FileUp,
   FolderDown,
   FolderOpen,
+  FolderPlus,
   FolderUp,
   Plus,
   RefreshCw,
   ShieldAlert,
+  Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import { ExtensionActionKind, ExtensionListEntry, OneCSettings } from '../types';
 import { IconConfigRoot } from './MetaIcons';
@@ -24,6 +27,14 @@ interface ExtensionsPanelProps {
   onOpenExtensionInTree: (ext: ExtensionListEntry) => void;
   onSetActiveExtension: (ext: ExtensionListEntry) => void;
   onAddExtensionFolder: () => void;
+  onCreateExtension: (params: {
+    parentDir: string;
+    folderName: string;
+    name: string;
+    synonym: string;
+    namePrefix: string;
+    purpose: 'Customization' | 'AddOn' | 'Patch';
+  }) => Promise<void>;
   onCheckModules: (ext: ExtensionListEntry) => void;
   onRunExtensionAction: (
     ext: ExtensionListEntry,
@@ -40,6 +51,7 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
   onOpenExtensionInTree,
   onSetActiveExtension,
   onAddExtensionFolder,
+  onCreateExtension,
   onCheckModules,
   onRunExtensionAction,
 }) => {
@@ -54,6 +66,16 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
     subOpen: boolean;
   } | null>(null);
   const [cfgToolbarOpen, setCfgToolbarOpen] = useState(false);
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newName, setNewName] = useState('Расширение1');
+  const [newSynonym, setNewSynonym] = useState('');
+  const [newPrefix, setNewPrefix] = useState('Расш1_');
+  const [newPurpose, setNewPurpose] = useState<'AddOn' | 'Customization' | 'Patch'>('AddOn');
+  const [newFolderName, setNewFolderName] = useState('ext_new');
+  const [newParentDir, setNewParentDir] = useState(projectRoot || '');
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
 
   const selectedExt = extensions.find((e) => e.id === selectedId) ?? extensions[0] ?? null;
 
@@ -61,10 +83,48 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
     const close = () => {
       setCtxMenu(null);
       setCfgToolbarOpen(false);
+      setAddMenuOpen(false);
     };
     window.addEventListener('click', close);
     return () => window.removeEventListener('click', close);
   }, []);
+
+  const openCreateModal = () => {
+    const nextNum = extensions.length + 1;
+    setNewName(`Расширение${nextNum}`);
+    setNewSynonym('');
+    setNewPrefix(`Расш${nextNum}_`);
+    setNewPurpose('AddOn');
+    setNewFolderName(`ext${nextNum}`);
+    setNewParentDir(projectRoot || '');
+    setCreateError(null);
+    setCreateOpen(true);
+  };
+
+  const handleCreateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newParentDir.trim()) {
+      setCreateError('Укажите папку, в которой будет создано расширение.');
+      return;
+    }
+    setCreating(true);
+    setCreateError(null);
+    try {
+      await onCreateExtension({
+        parentDir: newParentDir.trim(),
+        folderName: newFolderName.trim() || newName.trim(),
+        name: newName.trim(),
+        synonym: newSynonym.trim(),
+        namePrefix: newPrefix.trim(),
+        purpose: newPurpose,
+      });
+      setCreateOpen(false);
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCreating(false);
+    }
+  };
 
   return (
     <div className="ext-manager-root">
@@ -175,13 +235,40 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
           >
             <RefreshCw size={13} /> Обновить
           </button>
-          <button
-            className="ext-btn ext-btn-primary"
-            onClick={onAddExtensionFolder}
-            title="Добавить папку расширения в список"
-          >
-            <Plus size={14} /> Добавить
-          </button>
+          <div className="ext-tb-dropdown-wrap">
+            <button
+              className="ext-btn ext-btn-primary"
+              onClick={() => {
+                setCfgToolbarOpen(false);
+                setAddMenuOpen((o) => !o);
+              }}
+              title="Создать новое расширение или подключить существующую папку"
+            >
+              <Plus size={14} /> Добавить ▾
+            </button>
+            {addMenuOpen && (
+              <div className="onec-ctx-menu onec-ctx-drop" style={{ left: 'auto', right: 0 }}>
+                <div
+                  className="onec-ctx-item"
+                  onClick={() => {
+                    setAddMenuOpen(false);
+                    openCreateModal();
+                  }}
+                >
+                  <Sparkles size={13} color="#3b82f6" /> Создать новое расширение (CFE)...
+                </div>
+                <div
+                  className="onec-ctx-item"
+                  onClick={() => {
+                    setAddMenuOpen(false);
+                    onAddExtensionFolder();
+                  }}
+                >
+                  <FolderPlus size={13} color="#16a34a" /> Открыть существующую папку...
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -461,6 +548,124 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
           >
             <RefreshCw size={13} color="#16a34a" /> Обновить
             <span className="onec-ctx-key">Ctrl+Shift+R</span>
+          </div>
+        </div>
+      )}
+
+      {createOpen && (
+        <div className="modal-backdrop" onClick={() => !creating && setCreateOpen(false)}>
+          <div className="modal-card" style={{ width: 520 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <span>Новое расширение конфигурации (CFE)</span>
+              <button className="icon-btn" onClick={() => !creating && setCreateOpen(false)}>
+                <X size={15} />
+              </button>
+            </div>
+            <form onSubmit={handleCreateSubmit} className="modal-body" style={{ gap: 12 }}>
+              <div className="form-grid-2">
+                <label className="form-field">
+                  <span>Имя расширения</span>
+                  <input
+                    className="form-input"
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="Например: ДоработкиПродаж"
+                    required
+                    autoFocus
+                  />
+                </label>
+                <label className="form-field">
+                  <span>Префикс имён</span>
+                  <input
+                    className="form-input"
+                    value={newPrefix}
+                    onChange={(e) => setNewPrefix(e.target.value)}
+                    placeholder="Например: Расш1_"
+                    required
+                  />
+                </label>
+              </div>
+
+              <div className="form-grid-2">
+                <label className="form-field">
+                  <span>Синоним (необязательно)</span>
+                  <input
+                    className="form-input"
+                    value={newSynonym}
+                    onChange={(e) => setNewSynonym(e.target.value)}
+                    placeholder="Автоматически из имени"
+                  />
+                </label>
+                <label className="form-field">
+                  <span>Назначение</span>
+                  <select
+                    className="form-input"
+                    value={newPurpose}
+                    onChange={(e) => setNewPurpose(e.target.value as 'AddOn' | 'Customization' | 'Patch')}
+                  >
+                    <option value="AddOn">Дополнение (AddOn)</option>
+                    <option value="Customization">Адаптация (Customization)</option>
+                    <option value="Patch">Исправление (Patch)</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="form-grid-2">
+                <label className="form-field">
+                  <span>Имя подпапки</span>
+                  <input
+                    className="form-input"
+                    value={newFolderName}
+                    onChange={(e) => setNewFolderName(e.target.value)}
+                    placeholder="ext_my"
+                    required
+                  />
+                </label>
+                <label className="form-field">
+                  <span>Родительская папка</span>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      className="form-input"
+                      style={{ flex: 1 }}
+                      value={newParentDir}
+                      onChange={(e) => setNewParentDir(e.target.value)}
+                      placeholder="Папка проекта"
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="ext-btn"
+                      onClick={async () => {
+                        const dir = await window.ideApi.pickDirectory('Выберите папку для нового расширения');
+                        if (dir) setNewParentDir(dir);
+                      }}
+                    >
+                      ...
+                    </button>
+                  </div>
+                </label>
+              </div>
+
+              {createError && (
+                <div className="form-error-box" style={{ color: '#dc2626', fontSize: 12 }}>
+                  {createError}
+                </div>
+              )}
+
+              <div className="modal-footer" style={{ padding: '8px 0 0', borderTop: '1px solid var(--border-subtle)' }}>
+                <button
+                  type="button"
+                  className="ext-btn"
+                  disabled={creating}
+                  onClick={() => setCreateOpen(false)}
+                >
+                  Отмена
+                </button>
+                <button type="submit" className="ext-btn ext-btn-primary" disabled={creating}>
+                  {creating ? 'Создание...' : 'Создать расширение'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

@@ -9,7 +9,7 @@ import {
   OneCSettings,
   SourceSetInfo,
 } from './types';
-import { ExtensionActionKind } from './oneCRunner';
+import { ExtensionActionKind, MainConfigActionKind } from './oneCRunner';
 
 export const ideApi = {
   pickProjectFolder: (): Promise<string | null> => ipcRenderer.invoke('ide:pickProjectFolder'),
@@ -62,7 +62,27 @@ export const ideApi = {
   checkBslContent: (filePath: string, relativePath: string, content: string, hasBom: boolean) =>
     ipcRenderer.invoke('ide:checkBslContent', filePath, relativePath, content, hasBom),
   discoverLocalExtensions: (rootPath: string) => ipcRenderer.invoke('ide:discoverLocalExtensions', rootPath),
+  createExtension: (params: {
+    parentDir: string;
+    folderName: string;
+    name: string;
+    synonym?: string;
+    namePrefix: string;
+    purpose: 'Customization' | 'AddOn' | 'Patch';
+    mainConfigAbsPath?: string;
+  }) => ipcRenderer.invoke('ide:createExtension', params),
+  borrowObjectToExtension: (params: {
+    sourceObj: IndexedObject;
+    targetExtAbsPath: string;
+    targetExtName: string;
+    formName?: string;
+  }) => ipcRenderer.invoke('ide:borrowObjectToExtension', params),
   listInfobaseExtensions: (settings: OneCSettings) => ipcRenderer.invoke('ide:listInfobaseExtensions', settings),
+  runMainConfigAction: (
+    settings: OneCSettings,
+    action: MainConfigActionKind,
+    dirPath?: string
+  ) => ipcRenderer.invoke('ide:runMainConfigAction', settings, action, dirPath),
   runExtensionAction: (
     settings: OneCSettings,
     action: ExtensionActionKind,
