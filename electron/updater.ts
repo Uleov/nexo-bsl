@@ -100,7 +100,10 @@ export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
 
     const latestVersion = tag.replace(/^v/i, '');
     const assets = Array.isArray(data.assets) ? (data.assets as Record<string, unknown>[]) : [];
+    const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
+    const preferredPattern = isPortable ? /portable.*\.exe$/i : /setup.*\.exe$/i;
     const setupAsset =
+      assets.find((a) => preferredPattern.test(String(a.name ?? ''))) ??
       assets.find((a) => /setup.*\.exe$/i.test(String(a.name ?? ''))) ??
       assets.find((a) => /\.exe$/i.test(String(a.name ?? '')));
 
@@ -204,12 +207,45 @@ export async function downloadAndInstallUpdate(
 
     onProgress({ percent: 100, receivedBytes: 1, totalBytes: 1 });
 
-    // Launch downloaded installer detached and exit current app
-    const child = spawn(destPath, [], {
-      detached: true,
-      stdio: 'ignore',
-    });
-    child.unref();
+    const portableExe = process.env.PORTABLE_EXECUTABLE_FILE;
+    if (portableExe && fs.existsSync(portableExe) && /portable/i.test(safeName)) {
+      // Self-replace portable exe after current process exits, then relaunch it
+      const batPath = path.join(os.tmpdir(), `nexo_portable_update_${Date.now()}.cmd`);
+      const batContent = [
+        '@echo off',
+        'chcp 65001 > nul',
+        'set "SRC=' + destPath + '"',
+        'set "DST=' + portableExe + '"',
+        'for /L %%i in (1,1,15) do (',
+        '  ping 127.0.0.1 -n 2 > nul',
+        '  copy /Y "%SRC%" "%DST%" > nul 2>&1',
+        '  if not errorlevel 1 goto launched',
+        ')',
+        ':launched',
+        'del /F /Q "%SRC%" > nul 2>&1',
+        'start "" "%DST%"',
+        'del /F /Q "%~f0" > nul 2>&1',
+      ].join('\r\n');
+      fs.writeFileSync(batPath, batContent, 'utf8');
+      const child = spawn('cmd.exe', ['/c', batPath], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.unref();
+
+      setTimeout(() => {
+        app.quit();
+      }, 400);
+
+      return { ok: true, message: 'Обновление портативной версии, приложение перезапустится...' };
+    }
+
+    // Launch downloaded NSIS installer via Windows ShellExecute so UI/UAC always shows
+    const openErr = await shell.openPath(destPath);
+    if (openErr) {
+      return { ok: false, message: `Не удалось запустить установщик: ${openErr}` };
+    }
 
     setTimeout(() => {
       app.quit();
@@ -285,7 +321,10 @@ export async function listAppReleases(): Promise<{
         const tag = String(r.tag_name ?? '').trim();
         const version = tag.replace(/^v/i, '');
         const assets = Array.isArray(r.assets) ? (r.assets as Record<string, unknown>[]) : [];
+        const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
+        const preferredPattern = isPortable ? /portable.*\.exe$/i : /setup.*\.exe$/i;
         const setupAsset =
+          assets.find((a) => preferredPattern.test(String(a.name ?? ''))) ??
           assets.find((a) => /setup.*\.exe$/i.test(String(a.name ?? ''))) ??
           assets.find((a) => /\.exe$/i.test(String(a.name ?? '')));
         return {
