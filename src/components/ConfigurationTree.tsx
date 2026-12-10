@@ -108,6 +108,23 @@ const CREATABLE_CATEGORIES: { key: MetadataCategoryKey; label: string }[] = [
   { key: 'ExternalDataSources', label: 'Внешний источник данных' },
 ];
 
+export type TreeChildAddKind =
+  | 'Attribute'
+  | 'Dimension'
+  | 'Resource'
+  | 'TabularSection'
+  | 'EnumValue'
+  | 'Form'
+  | 'Command'
+  | 'Template'
+  | 'URLTemplate'
+  | 'Operation'
+  | 'IntegrationServiceChannel'
+  | 'Column'
+  | 'AccountingFlag'
+  | 'ExtDimensionAccountingFlag'
+  | 'AddressingAttribute';
+
 interface ConfigurationTreeProps {
   project: ProjectInfo | null;
   categoriesBySet: Record<string, CategorySummary[]>;
@@ -115,6 +132,11 @@ interface ConfigurationTreeProps {
   loadingObjectIds: Record<string, boolean>;
   onExpandObject: (obj: IndexedObject) => Promise<ObjectDetails> | void;
   onSelectMetadataObject?: (obj: IndexedObject, ss: SourceSetInfo) => void;
+  onSelectMetadataForm?: (
+    obj: IndexedObject,
+    form: { name: string; synonym: string; formXmlPath: string; modulePath: string },
+    ss: SourceSetInfo
+  ) => void;
   onSelectMetadataAttr: (attr: MetadataAttributeProps) => void;
   onOpenBslFile: (filePath: string, title: string, subtitle: string, isLocked: boolean) => void;
   onOpenForm: (
@@ -129,11 +151,15 @@ interface ConfigurationTreeProps {
   onOpenExtensionsPanel?: () => void;
   onCreateMetadataObject?: (ss: SourceSetInfo, category: MetadataCategoryKey) => void;
   onOpenMetadataEditor?: (obj: IndexedObject, ss: SourceSetInfo) => void;
+  onOpenObjectModule?: (obj: IndexedObject, ss: SourceSetInfo, moduleKind: string, label: string) => void;
+  onOpenObjectDefaultForm?: (obj: IndexedObject, ss: SourceSetInfo, role: 'object' | 'list' | 'choice') => void;
+  onSearchObjectReferences?: (obj: IndexedObject) => void;
   onDeleteMetadataObject?: (obj: IndexedObject, ss: SourceSetInfo) => void;
   onAddMetadataChildToObj?: (
     obj: IndexedObject,
     ss: SourceSetInfo,
-    kind: 'Attribute' | 'TabularSection' | 'Form'
+    kind: TreeChildAddKind,
+    options?: { tabularSectionName?: string }
   ) => void;
   extensions?: ExtensionListEntry[];
   onBorrowObjectToExtension?: (
@@ -151,6 +177,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
   loadingObjectIds,
   onExpandObject,
   onSelectMetadataObject,
+  onSelectMetadataForm,
   onSelectMetadataAttr,
   onOpenBslFile,
   onOpenForm,
@@ -159,6 +186,9 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
   onOpenExtensionsPanel,
   onCreateMetadataObject,
   onOpenMetadataEditor,
+  onOpenObjectModule,
+  onOpenObjectDefaultForm,
+  onSearchObjectReferences,
   onDeleteMetadataObject,
   onAddMetadataChildToObj,
   extensions = [],
@@ -185,6 +215,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
     ss: SourceSetInfo;
     obj: IndexedObject;
     borrowSubOpen?: boolean;
+    addSubOpen?: boolean;
   } | null>(null);
   const [formCtxMenu, setFormCtxMenu] = useState<{
     x: number;
@@ -194,7 +225,24 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
     borrowSubOpen?: boolean;
   } | null>(null);
   const [focusedCat, setFocusedCat] = useState<{ ss: SourceSetInfo; category: MetadataCategoryKey } | null>(null);
+  const [focusedSubFolder, setFocusedSubFolder] = useState<{
+    id: string;
+    ss: SourceSetInfo;
+    obj: IndexedObject;
+    kind: TreeChildAddKind;
+    tabularSectionName?: string;
+  } | null>(null);
+  const [subFolderCtxMenu, setSubFolderCtxMenu] = useState<{
+    x: number;
+    y: number;
+    ss: SourceSetInfo;
+    obj: IndexedObject;
+    kind: TreeChildAddKind;
+    tabularSectionName?: string;
+    label: string;
+  } | null>(null);
   const [selectedObjId, setSelectedObjId] = useState<string | null>(null);
+  const [selectedFormKey, setSelectedFormKey] = useState<string | null>(null);
 
   const borrowableExtensions = useMemo(() => {
     const map = new Map<string, { name: string; absPath: string }>();
@@ -220,6 +268,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
       setCatCtxMenu(null);
       setObjCtxMenu(null);
       setFormCtxMenu(null);
+      setSubFolderCtxMenu(null);
     };
     window.addEventListener('click', close);
     return () => window.removeEventListener('click', close);
@@ -227,16 +276,25 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Insert' && focusedCat && !focusedCat.ss.isSupportLocked && onCreateMetadataObject) {
-        const tag = (document.activeElement?.tagName || '').toLowerCase();
-        if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (e.key !== 'Insert') return;
+      const tag = (document.activeElement?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (focusedSubFolder && !focusedSubFolder.obj.isLocked && onAddMetadataChildToObj) {
+        e.preventDefault();
+        onAddMetadataChildToObj(
+          focusedSubFolder.obj,
+          focusedSubFolder.ss,
+          focusedSubFolder.kind,
+          focusedSubFolder.tabularSectionName ? { tabularSectionName: focusedSubFolder.tabularSectionName } : undefined
+        );
+      } else if (focusedCat && !focusedCat.ss.isSupportLocked && onCreateMetadataObject) {
         e.preventDefault();
         onCreateMetadataObject(focusedCat.ss, focusedCat.category);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [focusedCat, onCreateMetadataObject]);
+  }, [focusedCat, focusedSubFolder, onCreateMetadataObject, onAddMetadataChildToObj]);
   const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({
     'set:main': true,
     'files:root': false,
@@ -270,12 +328,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
     return out;
   }, [categoriesBySet, q]);
 
-  const handleToggleObject = async (obj: IndexedObject, e?: React.MouseEvent) => {
-    // Ignore the 2nd click of a double-click so opening an object never immediately collapses it
-    if (e && e.detail > 1) return;
-    // Ignore clicks while this object is currently loading so it never self-collapses
-    if (loadingObjectIds[obj.id]) return;
-
+  const handleToggleObject = async (obj: IndexedObject) => {
     const key = `obj:${obj.id}`;
     const isCurrentlyOpen = Boolean(expandedNodes[key]);
     if (isCurrentlyOpen) {
@@ -283,11 +336,14 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
       return;
     }
 
-    // If details are not cached yet, load first then expand atomically (no height jitter!)
-    if (!detailsCache[obj.id]) {
-      await onExpandObject(obj);
-    }
     setExpandedNodes((prev) => ({ ...prev, [key]: true }));
+    if (!detailsCache[obj.id] && !loadingObjectIds[obj.id]) {
+      try {
+        await onExpandObject(obj);
+      } catch {
+        // handled by UI retry row if needed
+      }
+    }
   };
 
   const handleOpenObjectDoubleClick = async (obj: IndexedObject, ss: SourceSetInfo, catLabel: string) => {
@@ -442,7 +498,49 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                 const isCommonOpen = Boolean(expandedNodes[commonKey] || (q && commonCats.length > 0));
                 const commonTotal = commonCats.reduce((sum, c) => sum + c.objects.length, 0);
 
-                const pad = (depth: number): React.CSSProperties => ({ paddingLeft: depth * 14 + 8 });
+                const pad = (depth: number): React.CSSProperties => ({ paddingLeft: depth * 16 + 8 });
+                const leafPad = (depth: number): React.CSSProperties => ({ paddingLeft: depth * 16 + 8 + 20 });
+
+                const openSubCtx = (
+                  e: React.MouseEvent,
+                  obj: IndexedObject,
+                  folderId: string,
+                  kind: TreeChildAddKind,
+                  label: string,
+                  tabularSectionName?: string
+                ) => {
+                  if (!onAddMetadataChildToObj) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setExtCtxMenu(null);
+                  setCatCtxMenu(null);
+                  setObjCtxMenu(null);
+                  setFormCtxMenu(null);
+                  setFocusedCat(null);
+                  setSelectedObjId(null);
+                  setFocusedSubFolder({ id: folderId, ss, obj, kind, tabularSectionName });
+                  setSubFolderCtxMenu({
+                    x: Math.min(e.clientX, window.innerWidth - 240),
+                    y: Math.min(e.clientY, window.innerHeight - 100),
+                    ss,
+                    obj,
+                    kind,
+                    tabularSectionName,
+                    label,
+                  });
+                };
+
+                const selectSub = (
+                  obj: IndexedObject,
+                  folderId: string,
+                  kind: TreeChildAddKind,
+                  tabularSectionName?: string
+                ) => {
+                  setFocusedCat(null);
+                  setSelectedObjId(null);
+                  setSelectedFormKey(null);
+                  setFocusedSubFolder({ id: folderId, ss, obj, kind, tabularSectionName });
+                };
 
                 const renderCategoryBlock = (cat: CategorySummary, isNestedInCommon: boolean) => {
                   const catKey = `cat:${ss.name}:${cat.key}`;
@@ -464,6 +562,9 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                         style={pad(catDepth)}
                         onClick={() => {
                           setFocusedCat({ ss, category: cat.key });
+                          setFocusedSubFolder(null);
+                          setSelectedObjId(null);
+                          setSelectedFormKey(null);
                         }}
                         onDoubleClick={() => {
                           if (hasItems) toggle(catKey);
@@ -520,7 +621,9 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                 onClick={(e) => {
                                   if (e.detail > 1) return;
                                   setSelectedObjId(obj.id);
+                                  setSelectedFormKey(null);
                                   setFocusedCat(null);
+                                  setFocusedSubFolder(null);
                                   onSelectMetadataObject?.(obj, ss);
                                 }}
                                 onDoubleClick={() => handleOpenObjectDoubleClick(obj, ss, cat.label)}
@@ -531,11 +634,14 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                   setExtCtxMenu(null);
                                   setCatCtxMenu(null);
                                   setObjCtxMenu({
-                                    x: Math.min(e.clientX, window.innerWidth - 280),
-                                    y: Math.min(e.clientY, window.innerHeight - 220),
+                                    x: Math.min(e.clientX, window.innerWidth - 290),
+                                    y: Math.min(e.clientY, window.innerHeight - 360),
                                     ss,
                                     obj,
                                   });
+                                  if (!detailsCache[obj.id]) {
+                                    void onExpandObject(obj);
+                                  }
                                 }}
                                 title={`${obj.name} (${obj.synonym})`}
                               >
@@ -543,7 +649,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                   className="tree-chevron"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    handleToggleObject(obj, e);
+                                    void handleToggleObject(obj);
                                   }}
                                 >
                                   {isObjOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
@@ -552,6 +658,12 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                 <span className="tree-label">{obj.name}</span>
                                 {obj.isLocked && <Lock size={11} className="lock-icon" />}
                               </div>
+
+                              {isObjOpen && !details && isLoading && (
+                                <div className="tree-row tree-leaf" style={leafPad(childDepth)}>
+                                  <span className="tree-label muted">Загрузка...</span>
+                                </div>
+                              )}
 
                               {isObjOpen && details && (() => {
                                 const isReg =
@@ -614,6 +726,9 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       }
                                       empty={!details.urlTemplates || details.urlTemplates.length === 0}
                                       expanded={expandedNodes[`urls:${obj.id}`] ?? true}
+                                      focused={focusedSubFolder?.id === `urls:${obj.id}`}
+                                      onSelect={() => selectSub(obj, `urls:${obj.id}`, 'URLTemplate')}
+                                      onContextMenu={(e) => openSubCtx(e, obj, `urls:${obj.id}`, 'URLTemplate', 'Добавить шаблон URL')}
                                       onToggle={() => toggle(`urls:${obj.id}`)}
                                       icon={<IconCategory category="HTTPServices" />}
                                     >
@@ -625,14 +740,21 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                             <div
                                               className="tree-row clickable"
                                               style={pad(leafDepth)}
-                                              onClick={() => toggle(utKey)}
                                               onDoubleClick={() => onOpenMetadataEditor && onOpenMetadataEditor(obj, ss)}
                                               title={`Шаблон: ${ut.template || '/'}`}
                                             >
                                               {ut.methods.length > 0 ? (
-                                                isUtOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />
+                                                <span
+                                                  className="tree-chevron"
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    toggle(utKey);
+                                                  }}
+                                                >
+                                                  {isUtOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                                                </span>
                                               ) : (
-                                                <span style={{ display: 'inline-block', width: 12, flexShrink: 0 }} />
+                                                <span style={{ display: 'inline-block', width: 16, flexShrink: 0 }} />
                                               )}
                                               <IconCommandNode />
                                               <span className="tree-label">
@@ -653,7 +775,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                                   <div
                                                     key={mt.uuid || mt.name}
                                                     className="tree-row tree-leaf clickable"
-                                                    style={pad(deepLeafDepth)}
+                                                    style={leafPad(deepLeafDepth)}
                                                     onClick={() => {
                                                       if (primaryModule) {
                                                         onOpenBslFile(
@@ -692,6 +814,9 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       }
                                       empty={!details.wsOperations || details.wsOperations.length === 0}
                                       expanded={expandedNodes[`wsops:${obj.id}`] ?? true}
+                                      focused={focusedSubFolder?.id === `wsops:${obj.id}`}
+                                      onSelect={() => selectSub(obj, `wsops:${obj.id}`, 'Operation')}
+                                      onContextMenu={(e) => openSubCtx(e, obj, `wsops:${obj.id}`, 'Operation', 'Добавить операцию')}
                                       onToggle={() => toggle(`wsops:${obj.id}`)}
                                       icon={<IconCommandNode />}
                                     >
@@ -703,17 +828,6 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                             <div
                                               className="tree-row clickable"
                                               style={pad(leafDepth)}
-                                              onClick={() => {
-                                                if (op.parameters.length > 0) toggle(opKey);
-                                                else if (primaryModule) {
-                                                  onOpenBslFile(
-                                                    primaryModule.filePath,
-                                                    `${obj.name}: ${primaryModule.label}`,
-                                                    `Операция ${op.name} → ${op.procedureName}`,
-                                                    obj.isLocked
-                                                  );
-                                                }
-                                              }}
                                               onDoubleClick={() => {
                                                 if (primaryModule) {
                                                   onOpenBslFile(
@@ -727,9 +841,17 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                               title={`Операция ${op.name} (${op.returnType}) → ${op.procedureName}`}
                                             >
                                               {op.parameters.length > 0 ? (
-                                                isOpOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />
+                                                <span
+                                                  className="tree-chevron"
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    toggle(opKey);
+                                                  }}
+                                                >
+                                                  {isOpOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                                                </span>
                                               ) : (
-                                                <span style={{ display: 'inline-block', width: 12, flexShrink: 0 }} />
+                                                <span style={{ display: 'inline-block', width: 16, flexShrink: 0 }} />
                                               )}
                                               <IconCommandNode />
                                               <span className="tree-label">
@@ -750,7 +872,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                                   <div
                                                     key={pm.uuid || pm.name}
                                                     className="tree-row tree-leaf"
-                                                    style={pad(deepLeafDepth)}
+                                                    style={leafPad(deepLeafDepth)}
                                                     title={`${pm.direction}: ${pm.valueType}`}
                                                   >
                                                     <IconAttributePill />
@@ -781,6 +903,11 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       }
                                       empty={!details.integrationChannels || details.integrationChannels.length === 0}
                                       expanded={expandedNodes[`intch:${obj.id}`] ?? true}
+                                      focused={focusedSubFolder?.id === `intch:${obj.id}`}
+                                      onSelect={() => selectSub(obj, `intch:${obj.id}`, 'IntegrationServiceChannel')}
+                                      onContextMenu={(e) =>
+                                        openSubCtx(e, obj, `intch:${obj.id}`, 'IntegrationServiceChannel', 'Добавить канал')
+                                      }
                                       onToggle={() => toggle(`intch:${obj.id}`)}
                                       icon={<IconCategory category="IntegrationServices" />}
                                     >
@@ -788,7 +915,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                         <div
                                           key={ch.uuid || ch.name}
                                           className="tree-row tree-leaf clickable"
-                                          style={pad(leafDepth)}
+                                          style={leafPad(leafDepth)}
                                           onClick={() => {
                                             if (primaryModule) {
                                               onOpenBslFile(
@@ -822,6 +949,9 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       }
                                       empty={!details.journalColumns || details.journalColumns.length === 0}
                                       expanded={expandedNodes[`jcols:${obj.id}`] ?? true}
+                                      focused={focusedSubFolder?.id === `jcols:${obj.id}`}
+                                      onSelect={() => selectSub(obj, `jcols:${obj.id}`, 'Column')}
+                                      onContextMenu={(e) => openSubCtx(e, obj, `jcols:${obj.id}`, 'Column', 'Добавить графу')}
                                       onToggle={() => toggle(`jcols:${obj.id}`)}
                                       icon={<IconAttributePill />}
                                     >
@@ -829,7 +959,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                         <div
                                           key={col.uuid || col.name}
                                           className="tree-row tree-leaf clickable"
-                                          style={pad(leafDepth)}
+                                          style={leafPad(leafDepth)}
                                           onClick={() => onOpenMetadataEditor && onOpenMetadataEditor(obj, ss)}
                                           title={`${col.synonym || col.name} (${col.references.length} ссылок)`}
                                         >
@@ -856,11 +986,14 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       }
                                       empty={!details.accountingFlags || details.accountingFlags.length === 0}
                                       expanded={Boolean(expandedNodes[`aflags:${obj.id}`])}
+                                      focused={focusedSubFolder?.id === `aflags:${obj.id}`}
+                                      onSelect={() => selectSub(obj, `aflags:${obj.id}`, 'AccountingFlag')}
+                                      onContextMenu={(e) => openSubCtx(e, obj, `aflags:${obj.id}`, 'AccountingFlag', 'Добавить признак учета')}
                                       onToggle={() => toggle(`aflags:${obj.id}`)}
                                       icon={<IconAttributePill />}
                                     >
                                       {(details.accountingFlags ?? []).map((fl) => (
-                                        <div key={fl.uuid || fl.name} className="tree-row tree-leaf" style={pad(leafDepth)}>
+                                        <div key={fl.uuid || fl.name} className="tree-row tree-leaf" style={leafPad(leafDepth)}>
                                           <IconAttributePill />
                                           <span className="tree-label">{fl.name}</span>
                                         </div>
@@ -879,11 +1012,16 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       }
                                       empty={!details.extDimensionAccountingFlags || details.extDimensionAccountingFlags.length === 0}
                                       expanded={Boolean(expandedNodes[`eaflags:${obj.id}`])}
+                                      focused={focusedSubFolder?.id === `eaflags:${obj.id}`}
+                                      onSelect={() => selectSub(obj, `eaflags:${obj.id}`, 'ExtDimensionAccountingFlag')}
+                                      onContextMenu={(e) =>
+                                        openSubCtx(e, obj, `eaflags:${obj.id}`, 'ExtDimensionAccountingFlag', 'Добавить признак субконто')
+                                      }
                                       onToggle={() => toggle(`eaflags:${obj.id}`)}
                                       icon={<IconAttributePill />}
                                     >
                                       {(details.extDimensionAccountingFlags ?? []).map((fl) => (
-                                        <div key={fl.uuid || fl.name} className="tree-row tree-leaf" style={pad(leafDepth)}>
+                                        <div key={fl.uuid || fl.name} className="tree-row tree-leaf" style={leafPad(leafDepth)}>
                                           <IconAttributePill />
                                           <span className="tree-label">{fl.name}</span>
                                         </div>
@@ -902,6 +1040,11 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       }
                                       empty={!details.addressingAttributes || details.addressingAttributes.length === 0}
                                       expanded={Boolean(expandedNodes[`addr:${obj.id}`])}
+                                      focused={focusedSubFolder?.id === `addr:${obj.id}`}
+                                      onSelect={() => selectSub(obj, `addr:${obj.id}`, 'AddressingAttribute')}
+                                      onContextMenu={(e) =>
+                                        openSubCtx(e, obj, `addr:${obj.id}`, 'AddressingAttribute', 'Добавить реквизит адресации')
+                                      }
                                       onToggle={() => toggle(`addr:${obj.id}`)}
                                       icon={<IconDimension />}
                                     >
@@ -909,7 +1052,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                         <div
                                           key={aa.name}
                                           className="tree-row tree-leaf clickable"
-                                          style={pad(leafDepth)}
+                                          style={leafPad(leafDepth)}
                                           onClick={() => onSelectMetadataAttr(aa)}
                                           title={`${aa.synonym || aa.name} — ${aa.typeText}`}
                                         >
@@ -933,7 +1076,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       icon={<IconCategory category="Subsystems" />}
                                     >
                                       {details.childSubsystems.map((cs) => (
-                                        <div key={cs} className="tree-row tree-leaf" style={pad(leafDepth)}>
+                                        <div key={cs} className="tree-row tree-leaf" style={leafPad(leafDepth)}>
                                           <IconCategory category="Subsystems" />
                                           <span className="tree-label">{cs}</span>
                                         </div>
@@ -948,6 +1091,9 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       label={details.dimensions.length > 0 ? `Измерения (${details.dimensions.length})` : 'Измерения'}
                                       empty={details.dimensions.length === 0}
                                       expanded={Boolean(expandedNodes[`dim:${obj.id}`])}
+                                      focused={focusedSubFolder?.id === `dim:${obj.id}`}
+                                      onSelect={() => selectSub(obj, `dim:${obj.id}`, 'Dimension')}
+                                      onContextMenu={(e) => openSubCtx(e, obj, `dim:${obj.id}`, 'Dimension', 'Добавить')}
                                       onToggle={() => toggle(`dim:${obj.id}`)}
                                       icon={<IconDimension />}
                                     >
@@ -955,7 +1101,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                         <div
                                           key={d.name}
                                           className="tree-row tree-leaf clickable"
-                                          style={pad(leafDepth)}
+                                          style={leafPad(leafDepth)}
                                           onClick={() => onSelectMetadataAttr(d)}
                                           title={`${d.synonym || d.name} — ${d.typeText}`}
                                         >
@@ -976,6 +1122,9 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       label={details.resources.length > 0 ? `Ресурсы (${details.resources.length})` : 'Ресурсы'}
                                       empty={details.resources.length === 0}
                                       expanded={Boolean(expandedNodes[`res:${obj.id}`])}
+                                      focused={focusedSubFolder?.id === `res:${obj.id}`}
+                                      onSelect={() => selectSub(obj, `res:${obj.id}`, 'Resource')}
+                                      onContextMenu={(e) => openSubCtx(e, obj, `res:${obj.id}`, 'Resource', 'Добавить')}
                                       onToggle={() => toggle(`res:${obj.id}`)}
                                       icon={<IconResource />}
                                     >
@@ -983,7 +1132,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                         <div
                                           key={r.name}
                                           className="tree-row tree-leaf clickable"
-                                          style={pad(leafDepth)}
+                                          style={leafPad(leafDepth)}
                                           onClick={() => onSelectMetadataAttr(r)}
                                           title={`${r.synonym || r.name} — ${r.typeText}`}
                                         >
@@ -1004,6 +1153,9 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       label={details.attributes.length > 0 ? `Реквизиты (${details.attributes.length})` : 'Реквизиты'}
                                       empty={details.attributes.length === 0}
                                       expanded={Boolean(expandedNodes[`attr:${obj.id}`])}
+                                      focused={focusedSubFolder?.id === `attr:${obj.id}`}
+                                      onSelect={() => selectSub(obj, `attr:${obj.id}`, 'Attribute')}
+                                      onContextMenu={(e) => openSubCtx(e, obj, `attr:${obj.id}`, 'Attribute', 'Добавить')}
                                       onToggle={() => toggle(`attr:${obj.id}`)}
                                       icon={<IconAttributePill />}
                                     >
@@ -1011,7 +1163,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                         <div
                                           key={a.name}
                                           className="tree-row tree-leaf clickable"
-                                          style={pad(leafDepth)}
+                                          style={leafPad(leafDepth)}
                                           onClick={() => onSelectMetadataAttr(a)}
                                           title={`${a.synonym || a.name} — ${a.typeText}`}
                                         >
@@ -1032,20 +1184,43 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       label={details.tabularSections.length > 0 ? `Табличные части (${details.tabularSections.length})` : 'Табличные части'}
                                       empty={details.tabularSections.length === 0}
                                       expanded={Boolean(expandedNodes[`ts:${obj.id}`])}
+                                      focused={focusedSubFolder?.id === `ts:${obj.id}`}
+                                      onSelect={() => selectSub(obj, `ts:${obj.id}`, 'TabularSection')}
+                                      onContextMenu={(e) => openSubCtx(e, obj, `ts:${obj.id}`, 'TabularSection', 'Добавить')}
                                       onToggle={() => toggle(`ts:${obj.id}`)}
                                       icon={<IconTabularSection />}
                                     >
                                       {details.tabularSections.map((ts) => (
                                         <div key={ts.name}>
                                           <div
-                                            className="tree-row"
+                                            className={`tree-row ${
+                                              focusedSubFolder?.id === `ts_item:${obj.id}:${ts.name}` ? 'tree-row-focused' : ''
+                                            }`}
                                             style={pad(leafDepth)}
-                                            onClick={() => toggle(`ts_item:${obj.id}:${ts.name}`)}
+                                            onClick={() =>
+                                              selectSub(obj, `ts_item:${obj.id}:${ts.name}`, 'Attribute', ts.name)
+                                            }
+                                            onDoubleClick={() => toggle(`ts_item:${obj.id}:${ts.name}`)}
+                                            onContextMenu={(e) =>
+                                              openSubCtx(e, obj, `ts_item:${obj.id}:${ts.name}`, 'Attribute', 'Добавить реквизит', ts.name)
+                                            }
                                           >
-                                            {expandedNodes[`ts_item:${obj.id}:${ts.name}`] ?? true ? (
-                                              <ChevronDown size={12} />
+                                            {ts.attributes.length > 0 ? (
+                                              <span
+                                                className="tree-chevron"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  toggle(`ts_item:${obj.id}:${ts.name}`);
+                                                }}
+                                              >
+                                                {expandedNodes[`ts_item:${obj.id}:${ts.name}`] ?? true ? (
+                                                  <ChevronDown size={12} />
+                                                ) : (
+                                                  <ChevronRight size={12} />
+                                                )}
+                                              </span>
                                             ) : (
-                                              <ChevronRight size={12} />
+                                              <span style={{ display: 'inline-block', width: 16, flexShrink: 0 }} />
                                             )}
                                             <IconTabularSection />
                                             <span className="tree-label">{ts.name}</span>
@@ -1055,7 +1230,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                               <div
                                                 key={ta.name}
                                                 className="tree-row tree-leaf clickable"
-                                                style={pad(subLeafDepth)}
+                                                style={leafPad(subLeafDepth)}
                                                 onClick={() => onSelectMetadataAttr(ta)}
                                                 title={ta.typeText}
                                               >
@@ -1078,11 +1253,14 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       label={details.enumValues && details.enumValues.length > 0 ? `Значения (${details.enumValues.length})` : 'Значения'}
                                       empty={!details.enumValues || details.enumValues.length === 0}
                                       expanded={expandedNodes[`enum:${obj.id}`] ?? true}
+                                      focused={focusedSubFolder?.id === `enum:${obj.id}`}
+                                      onSelect={() => selectSub(obj, `enum:${obj.id}`, 'EnumValue')}
+                                      onContextMenu={(e) => openSubCtx(e, obj, `enum:${obj.id}`, 'EnumValue', 'Добавить')}
                                       onToggle={() => toggle(`enum:${obj.id}`)}
                                       icon={<IconAttributePill />}
                                     >
                                       {(details.enumValues ?? []).map((ev) => (
-                                        <div key={ev.name} className="tree-row tree-leaf" style={pad(leafDepth)} title={ev.synonym}>
+                                        <div key={ev.name} className="tree-row tree-leaf" style={leafPad(leafDepth)} title={ev.synonym}>
                                           <IconAttributePill />
                                           <span className="tree-label">{ev.name}</span>
                                         </div>
@@ -1097,44 +1275,61 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       label={details.forms.length > 0 ? `Формы (${details.forms.length})` : 'Формы'}
                                       empty={details.forms.length === 0}
                                       expanded={expandedNodes[`forms:${obj.id}`] ?? true}
+                                      focused={focusedSubFolder?.id === `forms:${obj.id}`}
+                                      onSelect={() => selectSub(obj, `forms:${obj.id}`, 'Form')}
+                                      onContextMenu={(e) => openSubCtx(e, obj, `forms:${obj.id}`, 'Form', 'Добавить')}
                                       onToggle={() => toggle(`forms:${obj.id}`)}
                                       icon={<IconFormNode />}
                                     >
-                                      {details.forms.map((f) => (
-                                        <div
-                                          key={f.name}
-                                          className="tree-row tree-leaf clickable"
-                                          style={pad(leafDepth)}
-                                          onClick={() =>
-                                            onOpenForm(
-                                              f.formXmlPath,
-                                              f.modulePath,
-                                              `${obj.name}.Форма ${f.name}`,
-                                              `${cat.label} • ${f.synonym}`,
-                                              obj.isLocked
-                                            )
-                                          }
-                                          onContextMenu={(e) => {
-                                            if (ss.type !== 'CONFIGURATION' || !onBorrowObjectToExtension) return;
-                                            e.preventDefault();
-                                            e.stopPropagation();
-                                            setExtCtxMenu(null);
-                                            setCatCtxMenu(null);
-                                            setObjCtxMenu(null);
-                                            setFormCtxMenu({
-                                              x: Math.min(e.clientX, window.innerWidth - 320),
-                                              y: Math.min(e.clientY, window.innerHeight - 180),
-                                              obj,
-                                              formName: f.name,
-                                              borrowSubOpen: true,
-                                            });
-                                          }}
-                                          title={`Открыть форму и модуль (${f.synonym})`}
-                                        >
-                                          <IconFormNode isExtension={isExt} />
-                                          <span className="tree-label">{f.name}</span>
-                                        </div>
-                                      ))}
+                                      {details.forms.map((f) => {
+                                        const fKey = `form:${obj.id}:${f.name}`;
+                                        return (
+                                          <div
+                                            key={f.name}
+                                            className={`tree-row tree-leaf clickable ${
+                                              selectedFormKey === fKey ? 'tree-row-focused' : ''
+                                            }`}
+                                            style={leafPad(leafDepth)}
+                                            onClick={(e) => {
+                                              if (e.detail > 1) return;
+                                              setSelectedFormKey(fKey);
+                                              setSelectedObjId(null);
+                                              setFocusedCat(null);
+                                              setFocusedSubFolder(null);
+                                              onSelectMetadataForm?.(obj, f, ss);
+                                            }}
+                                            onDoubleClick={() =>
+                                              onOpenForm(
+                                                f.formXmlPath,
+                                                f.modulePath,
+                                                `${obj.name}.Форма ${f.name}`,
+                                                `${cat.label} • ${f.synonym}`,
+                                                obj.isLocked
+                                              )
+                                            }
+                                            onContextMenu={(e) => {
+                                              if (ss.type !== 'CONFIGURATION' || !onBorrowObjectToExtension) return;
+                                              e.preventDefault();
+                                              e.stopPropagation();
+                                              setSelectedFormKey(fKey);
+                                              setExtCtxMenu(null);
+                                              setCatCtxMenu(null);
+                                              setObjCtxMenu(null);
+                                              setFormCtxMenu({
+                                                x: Math.min(e.clientX, window.innerWidth - 320),
+                                                y: Math.min(e.clientY, window.innerHeight - 180),
+                                                obj,
+                                                formName: f.name,
+                                                borrowSubOpen: true,
+                                              });
+                                            }}
+                                            title={`Свойства формы «${f.name}» (двойной клик — открыть форму)`}
+                                          >
+                                            <IconFormNode isExtension={isExt} />
+                                            <span className="tree-label">{f.name}</span>
+                                          </div>
+                                        );
+                                      })}
                                     </SubFolder>
                                   )}
 
@@ -1145,6 +1340,9 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       label={details.commands.length > 0 ? `Команды (${details.commands.length})` : 'Команды'}
                                       empty={details.commands.length === 0}
                                       expanded={Boolean(expandedNodes[`cmds:${obj.id}`])}
+                                      focused={focusedSubFolder?.id === `cmds:${obj.id}`}
+                                      onSelect={() => selectSub(obj, `cmds:${obj.id}`, 'Command')}
+                                      onContextMenu={(e) => openSubCtx(e, obj, `cmds:${obj.id}`, 'Command', 'Добавить')}
                                       onToggle={() => toggle(`cmds:${obj.id}`)}
                                       icon={<IconCommandNode />}
                                     >
@@ -1152,7 +1350,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                         <div
                                           key={cm.name}
                                           className={`tree-row tree-leaf ${cm.modulePath ? 'clickable' : ''}`}
-                                          style={pad(leafDepth)}
+                                          style={leafPad(leafDepth)}
                                           onClick={() => {
                                             if (cm.modulePath) {
                                               onOpenBslFile(
@@ -1178,11 +1376,14 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       label={details.templates.length > 0 ? `Макеты (${details.templates.length})` : 'Макеты'}
                                       empty={details.templates.length === 0}
                                       expanded={Boolean(expandedNodes[`tpl:${obj.id}`])}
+                                      focused={focusedSubFolder?.id === `tpl:${obj.id}`}
+                                      onSelect={() => selectSub(obj, `tpl:${obj.id}`, 'Template')}
+                                      onContextMenu={(e) => openSubCtx(e, obj, `tpl:${obj.id}`, 'Template', 'Добавить')}
                                       onToggle={() => toggle(`tpl:${obj.id}`)}
                                       icon={<IconTemplateNode />}
                                     >
                                       {details.templates.map((tp) => (
-                                        <div key={tp.name} className="tree-row tree-leaf" style={pad(leafDepth)}>
+                                        <div key={tp.name} className="tree-row tree-leaf" style={leafPad(leafDepth)}>
                                           <IconTemplateNode />
                                           <span className="tree-label">{tp.name}</span>
                                         </div>
@@ -1194,7 +1395,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                     <div
                                       key={m.filePath}
                                       className="tree-row tree-leaf clickable"
-                                      style={pad(childDepth)}
+                                      style={leafPad(childDepth)}
                                       onClick={() =>
                                         m.filePath.toLowerCase().endsWith('.xml')
                                           ? onOpenTextFile(m.filePath, `${obj.name}: ${m.label}`)
@@ -1214,7 +1415,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                   {!hasAnyContent && !hasFormsCmdsTpls && (
                                     <div
                                       className="tree-row tree-leaf clickable"
-                                      style={pad(childDepth)}
+                                      style={leafPad(childDepth)}
                                       onClick={() =>
                                         onOpenMetadataEditor
                                           ? onOpenMetadataEditor(obj, ss)
@@ -1450,12 +1651,320 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
         </div>
       )}
 
-      {objCtxMenu && (
+      {objCtxMenu && (() => {
+        const cat = objCtxMenu.obj.category;
+        const hasObjectMod =
+          cat === 'Catalogs' ||
+          cat === 'Documents' ||
+          cat === 'DataProcessors' ||
+          cat === 'Reports' ||
+          cat === 'ChartsOfCharacteristicTypes' ||
+          cat === 'ChartsOfAccounts' ||
+          cat === 'ChartsOfCalculationTypes' ||
+          cat === 'ExchangePlans' ||
+          cat === 'BusinessProcesses' ||
+          cat === 'Tasks';
+        const hasRecordSetMod =
+          cat === 'InformationRegisters' ||
+          cat === 'AccumulationRegisters' ||
+          cat === 'AccountingRegisters' ||
+          cat === 'CalculationRegisters';
+        const hasSingleMod =
+          cat === 'CommonModules' ||
+          cat === 'HTTPServices' ||
+          cat === 'WebServices' ||
+          cat === 'Bots' ||
+          cat === 'IntegrationServices';
+        const hasValueMgrMod = cat === 'Constants';
+        const hasCmdMod = cat === 'CommonCommands';
+        const hasManagerMod =
+          hasObjectMod ||
+          hasRecordSetMod ||
+          cat === 'Enums' ||
+          cat === 'DocumentJournals' ||
+          cat === 'FilterCriteria' ||
+          cat === 'ExternalDataSources';
+        const hasFormsCmdsTpls =
+          hasObjectMod || hasRecordSetMod || cat === 'Enums' || cat === 'DocumentJournals';
+        const hasObjectFormRole =
+          hasObjectMod || cat === 'InformationRegisters' || cat === 'Constants';
+        const hasListFormRole =
+          hasObjectMod || hasRecordSetMod || cat === 'Enums' || cat === 'DocumentJournals';
+        const hasChoiceFormRole =
+          cat === 'Catalogs' ||
+          cat === 'Documents' ||
+          cat === 'Enums' ||
+          cat === 'ChartsOfCharacteristicTypes' ||
+          cat === 'ChartsOfAccounts' ||
+          cat === 'ChartsOfCalculationTypes' ||
+          cat === 'ExchangePlans' ||
+          cat === 'BusinessProcesses' ||
+          cat === 'Tasks';
+        const ctxDetails = detailsCache[objCtxMenu.obj.id];
+        const ctxForms = ctxDetails?.forms ?? [];
+        const canOpenObjForm =
+          hasObjectFormRole &&
+          (!ctxDetails ||
+            ctxForms.some(
+              (f) =>
+                !/списк|выбор/i.test(f.name) ||
+                /^форма(документа|элемента|записи|объекта)?$/i.test(f.name)
+            ));
+        const canOpenListForm =
+          hasListFormRole &&
+          (!ctxDetails || ctxForms.some((f) => /списк/i.test(f.name)));
+        const canOpenChoiceForm =
+          hasChoiceFormRole &&
+          (!ctxDetails || ctxForms.some((f) => /выбор/i.test(f.name)));
+        const canAddChildren =
+          Boolean(onAddMetadataChildToObj) &&
+          !objCtxMenu.obj.isLocked &&
+          cat !== 'CommonModules' &&
+          cat !== 'Constants';
+
+        return (
         <div
           className="onec-ctx-menu"
           style={{ left: objCtxMenu.x, top: objCtxMenu.y }}
           onClick={(e) => e.stopPropagation()}
         >
+          {onOpenObjectModule && hasObjectMod && (
+            <div
+              className="onec-ctx-item"
+              onClick={() => {
+                const { obj, ss } = objCtxMenu;
+                setObjCtxMenu(null);
+                onOpenObjectModule(obj, ss, 'ObjectModule', 'Модуль объекта');
+              }}
+            >
+              <Code2 size={13} color="#3b82f6" /> Открыть модуль объекта
+            </div>
+          )}
+          {onOpenObjectModule && hasRecordSetMod && (
+            <div
+              className="onec-ctx-item"
+              onClick={() => {
+                const { obj, ss } = objCtxMenu;
+                setObjCtxMenu(null);
+                onOpenObjectModule(obj, ss, 'RecordSetModule', 'Модуль набора записей');
+              }}
+            >
+              <Code2 size={13} color="#3b82f6" /> Открыть модуль набора записей
+            </div>
+          )}
+          {onOpenObjectModule && hasSingleMod && (
+            <div
+              className="onec-ctx-item"
+              onClick={() => {
+                const { obj, ss } = objCtxMenu;
+                setObjCtxMenu(null);
+                onOpenObjectModule(obj, ss, 'Module', 'Модуль');
+              }}
+            >
+              <Code2 size={13} color="#3b82f6" /> Открыть модуль
+            </div>
+          )}
+          {onOpenObjectModule && hasValueMgrMod && (
+            <div
+              className="onec-ctx-item"
+              onClick={() => {
+                const { obj, ss } = objCtxMenu;
+                setObjCtxMenu(null);
+                onOpenObjectModule(obj, ss, 'ValueManagerModule', 'Модуль менеджера значения');
+              }}
+            >
+              <Code2 size={13} color="#3b82f6" /> Открыть модуль менеджера значения
+            </div>
+          )}
+          {onOpenObjectModule && hasCmdMod && (
+            <div
+              className="onec-ctx-item"
+              onClick={() => {
+                const { obj, ss } = objCtxMenu;
+                setObjCtxMenu(null);
+                onOpenObjectModule(obj, ss, 'CommandModule', 'Модуль команды');
+              }}
+            >
+              <Code2 size={13} color="#3b82f6" /> Открыть модуль команды
+            </div>
+          )}
+          {onOpenObjectModule && hasManagerMod && (
+            <div
+              className="onec-ctx-item"
+              onClick={() => {
+                const { obj, ss } = objCtxMenu;
+                setObjCtxMenu(null);
+                onOpenObjectModule(obj, ss, 'ManagerModule', 'Модуль менеджера');
+              }}
+            >
+              <Code2 size={13} color="#8b5cf6" /> Открыть модуль менеджера
+            </div>
+          )}
+
+          {onOpenObjectDefaultForm && (hasObjectFormRole || hasListFormRole || hasChoiceFormRole) && (
+            <>
+              <div className="onec-ctx-sep" />
+              {hasObjectFormRole && (
+                <div
+                  className={`onec-ctx-item ${!canOpenObjForm ? 'disabled' : ''}`}
+                  onClick={() => {
+                    if (!canOpenObjForm) return;
+                    const { obj, ss } = objCtxMenu;
+                    setObjCtxMenu(null);
+                    onOpenObjectDefaultForm(obj, ss, 'object');
+                  }}
+                >
+                  <LayoutTemplate size={13} className="muted-icon" /> Открыть основную форму объекта
+                </div>
+              )}
+              {hasListFormRole && (
+                <div
+                  className={`onec-ctx-item ${!canOpenListForm ? 'disabled' : ''}`}
+                  onClick={() => {
+                    if (!canOpenListForm) return;
+                    const { obj, ss } = objCtxMenu;
+                    setObjCtxMenu(null);
+                    onOpenObjectDefaultForm(obj, ss, 'list');
+                  }}
+                >
+                  <LayoutTemplate size={13} className="muted-icon" /> Открыть основную форму списка
+                </div>
+              )}
+              {hasChoiceFormRole && (
+                <div
+                  className={`onec-ctx-item ${!canOpenChoiceForm ? 'disabled' : ''}`}
+                  onClick={() => {
+                    if (!canOpenChoiceForm) return;
+                    const { obj, ss } = objCtxMenu;
+                    setObjCtxMenu(null);
+                    onOpenObjectDefaultForm(obj, ss, 'choice');
+                  }}
+                >
+                  <LayoutTemplate size={13} className="muted-icon" /> Открыть основную форму для выбора
+                </div>
+              )}
+            </>
+          )}
+
+          <div className="onec-ctx-sep" />
+
+          {canAddChildren && (
+            <div
+              className="onec-ctx-item"
+              onMouseEnter={() =>
+                setObjCtxMenu((m) => (m ? { ...m, addSubOpen: true, borrowSubOpen: false } : null))
+              }
+            >
+              <Plus size={13} color="#16a34a" /> Добавить
+              <ChevronRight size={13} style={{ marginLeft: 'auto' }} />
+              {objCtxMenu.addSubOpen && (
+                <div className="onec-ctx-menu onec-ctx-submenu">
+                  {hasRecordSetMod && (
+                    <>
+                      <div
+                        className="onec-ctx-item"
+                        onClick={() => {
+                          const { obj, ss } = objCtxMenu;
+                          setObjCtxMenu(null);
+                          onAddMetadataChildToObj!(obj, ss, 'Dimension');
+                        }}
+                      >
+                        <IconDimension /> Измерение
+                      </div>
+                      <div
+                        className="onec-ctx-item"
+                        onClick={() => {
+                          const { obj, ss } = objCtxMenu;
+                          setObjCtxMenu(null);
+                          onAddMetadataChildToObj!(obj, ss, 'Resource');
+                        }}
+                      >
+                        <IconResource /> Ресурс
+                      </div>
+                    </>
+                  )}
+                  {cat === 'Enums' && (
+                    <div
+                      className="onec-ctx-item"
+                      onClick={() => {
+                        const { obj, ss } = objCtxMenu;
+                        setObjCtxMenu(null);
+                        onAddMetadataChildToObj!(obj, ss, 'EnumValue');
+                      }}
+                    >
+                      <IconAttributePill /> Значение перечисления
+                    </div>
+                  )}
+                  {cat !== 'Enums' && (
+                    <div
+                      className="onec-ctx-item"
+                      onClick={() => {
+                        const { obj, ss } = objCtxMenu;
+                        setObjCtxMenu(null);
+                        onAddMetadataChildToObj!(obj, ss, 'Attribute');
+                      }}
+                    >
+                      <IconAttributePill /> Реквизит
+                    </div>
+                  )}
+                  {(cat === 'Catalogs' ||
+                    cat === 'Documents' ||
+                    cat === 'DataProcessors' ||
+                    cat === 'Reports' ||
+                    cat === 'ChartsOfCharacteristicTypes' ||
+                    cat === 'ExchangePlans' ||
+                    cat === 'BusinessProcesses' ||
+                    cat === 'Tasks') && (
+                    <div
+                      className="onec-ctx-item"
+                      onClick={() => {
+                        const { obj, ss } = objCtxMenu;
+                        setObjCtxMenu(null);
+                        onAddMetadataChildToObj!(obj, ss, 'TabularSection');
+                      }}
+                    >
+                      <IconTabularSection /> Табличная часть
+                    </div>
+                  )}
+                  {hasFormsCmdsTpls && (
+                    <>
+                      <div
+                        className="onec-ctx-item"
+                        onClick={() => {
+                          const { obj, ss } = objCtxMenu;
+                          setObjCtxMenu(null);
+                          onAddMetadataChildToObj!(obj, ss, 'Form');
+                        }}
+                      >
+                        <IconFormNode /> Форма
+                      </div>
+                      <div
+                        className="onec-ctx-item"
+                        onClick={() => {
+                          const { obj, ss } = objCtxMenu;
+                          setObjCtxMenu(null);
+                          onAddMetadataChildToObj!(obj, ss, 'Command');
+                        }}
+                      >
+                        <IconCommandNode /> Команда
+                      </div>
+                      <div
+                        className="onec-ctx-item"
+                        onClick={() => {
+                          const { obj, ss } = objCtxMenu;
+                          setObjCtxMenu(null);
+                          onAddMetadataChildToObj!(obj, ss, 'Template');
+                        }}
+                      >
+                        <IconTemplateNode /> Макет
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {onOpenMetadataEditor && (
             <div
               className="onec-ctx-item"
@@ -1465,88 +1974,78 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                 onOpenMetadataEditor(obj, ss);
               }}
             >
-              <Settings2 size={13} color="#3b82f6" /> Открыть окно редактирования объекта
+              <Settings2 size={13} color="#16a34a" />
+              <span>Изменить</span>
+              <span className="onec-ctx-key">F2</span>
             </div>
           )}
-          {onBorrowObjectToExtension && objCtxMenu.ss.type === 'CONFIGURATION' && (
-            <>
-              <div className="onec-ctx-sep" />
-              <div
-                className="onec-ctx-item"
-                onMouseEnter={() => setObjCtxMenu((m) => (m ? { ...m, borrowSubOpen: true } : null))}
-              >
-                <Puzzle size={13} color="#ca8a04" /> Добавить в расширение
-                <ChevronRight size={13} style={{ marginLeft: 'auto' }} />
-                {objCtxMenu.borrowSubOpen && (
-                  <div className="onec-ctx-menu onec-ctx-submenu">
-                    {borrowableExtensions.length === 0 ? (
-                      <div className="onec-ctx-item disabled">Нет локальных расширений</div>
-                    ) : (
-                      borrowableExtensions.map((ext) => (
-                        <div
-                          key={ext.absPath}
-                          className="onec-ctx-item"
-                          onClick={() => {
-                            const { obj } = objCtxMenu;
-                            setObjCtxMenu(null);
-                            onBorrowObjectToExtension(obj, ext);
-                          }}
-                        >
-                          <IconConfigRoot isExtension={true} /> {ext.name}
-                        </div>
-                      ))
-                    )}
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-          {onAddMetadataChildToObj &&
-            !objCtxMenu.obj.isLocked &&
-            objCtxMenu.obj.category !== 'CommonModules' &&
-            objCtxMenu.obj.category !== 'Constants' && (
-              <>
-                <div className="onec-ctx-sep" />
-                {objCtxMenu.obj.category !== 'Enums' && (
-                  <div
-                    className="onec-ctx-item"
-                    onClick={() => {
-                      const { obj, ss } = objCtxMenu;
-                      setObjCtxMenu(null);
-                      onAddMetadataChildToObj(obj, ss, 'Attribute');
-                    }}
-                  >
-                    <Plus size={13} color="#16a34a" /> Добавить реквизит
-                  </div>
-                )}
-                {(objCtxMenu.obj.category === 'Catalogs' ||
-                  objCtxMenu.obj.category === 'Documents' ||
-                  objCtxMenu.obj.category === 'DataProcessors' ||
-                  objCtxMenu.obj.category === 'Reports') && (
-                  <div
-                    className="onec-ctx-item"
-                    onClick={() => {
-                      const { obj, ss } = objCtxMenu;
-                      setObjCtxMenu(null);
-                      onAddMetadataChildToObj(obj, ss, 'TabularSection');
-                    }}
-                  >
-                    <Plus size={13} color="#16a34a" /> Добавить табличную часть
-                  </div>
-                )}
-                <div
-                  className="onec-ctx-item"
-                  onClick={() => {
-                    const { obj, ss } = objCtxMenu;
-                    setObjCtxMenu(null);
-                    onAddMetadataChildToObj(obj, ss, 'Form');
-                  }}
-                >
-                  <LayoutTemplate size={13} color="#3b82f6" /> Добавить форму
-                </div>
-              </>
-            )}
+
           {onDeleteMetadataObject && !objCtxMenu.obj.isLocked && (
+            <div
+              className="onec-ctx-item"
+              onClick={() => {
+                const { obj, ss } = objCtxMenu;
+                setObjCtxMenu(null);
+                onDeleteMetadataObject(obj, ss);
+              }}
+            >
+              <Trash2 size={13} color="#dc2626" />
+              <span>Удалить</span>
+              <span className="onec-ctx-key">Del</span>
+            </div>
+          )}
+
+          {(onSearchObjectReferences || (onBorrowObjectToExtension && objCtxMenu.ss.type === 'CONFIGURATION')) && (
+            <div className="onec-ctx-sep" />
+          )}
+
+          {onSearchObjectReferences && (
+            <div
+              className="onec-ctx-item"
+              onClick={() => {
+                const { obj } = objCtxMenu;
+                setObjCtxMenu(null);
+                onSearchObjectReferences(obj);
+              }}
+            >
+              <Search size={13} color="#3b82f6" /> Поиск ссылок на объект
+            </div>
+          )}
+
+          {onBorrowObjectToExtension && objCtxMenu.ss.type === 'CONFIGURATION' && (
+            <div
+              className="onec-ctx-item"
+              onMouseEnter={() =>
+                setObjCtxMenu((m) => (m ? { ...m, borrowSubOpen: true, addSubOpen: false } : null))
+              }
+            >
+              <Puzzle size={13} color="#ca8a04" /> Добавить в расширение
+              <ChevronRight size={13} style={{ marginLeft: 'auto' }} />
+              {objCtxMenu.borrowSubOpen && (
+                <div className="onec-ctx-menu onec-ctx-submenu">
+                  {borrowableExtensions.length === 0 ? (
+                    <div className="onec-ctx-item disabled">Нет локальных расширений</div>
+                  ) : (
+                    borrowableExtensions.map((ext) => (
+                      <div
+                        key={ext.absPath}
+                        className="onec-ctx-item"
+                        onClick={() => {
+                          const { obj } = objCtxMenu;
+                          setObjCtxMenu(null);
+                          onBorrowObjectToExtension(obj, ext);
+                        }}
+                      >
+                        <IconConfigRoot isExtension={true} /> {ext.name}
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {onSelectMetadataObject && (
             <>
               <div className="onec-ctx-sep" />
               <div
@@ -1554,15 +2053,18 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                 onClick={() => {
                   const { obj, ss } = objCtxMenu;
                   setObjCtxMenu(null);
-                  onDeleteMetadataObject(obj, ss);
+                  onSelectMetadataObject(obj, ss);
                 }}
               >
-                <Trash2 size={13} color="#dc2626" /> Удалить объект
+                <FileText size={13} className="muted-icon" />
+                <span>Свойства</span>
+                <span className="onec-ctx-key">Alt+Enter</span>
               </div>
             </>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {formCtxMenu && onBorrowObjectToExtension && (
         <div
@@ -1600,6 +2102,51 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
           </div>
         </div>
       )}
+      {subFolderCtxMenu && onAddMetadataChildToObj && (
+        <div
+          className="onec-ctx-menu"
+          style={{ left: subFolderCtxMenu.x, top: subFolderCtxMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div
+            className={`onec-ctx-item ${subFolderCtxMenu.obj.isLocked ? 'disabled' : ''}`}
+            onClick={() => {
+              if (subFolderCtxMenu.obj.isLocked) return;
+              const { obj, ss, kind, tabularSectionName } = subFolderCtxMenu;
+              setSubFolderCtxMenu(null);
+              const folderKeyPrefix: Partial<Record<TreeChildAddKind, string>> = {
+                Attribute: tabularSectionName ? `ts_item:${obj.id}:${tabularSectionName}` : `attr:${obj.id}`,
+                Dimension: `dim:${obj.id}`,
+                Resource: `res:${obj.id}`,
+                TabularSection: `ts:${obj.id}`,
+                EnumValue: `enum:${obj.id}`,
+                Form: `forms:${obj.id}`,
+                Command: `cmds:${obj.id}`,
+                Template: `tpl:${obj.id}`,
+                URLTemplate: `urls:${obj.id}`,
+                Operation: `wsops:${obj.id}`,
+                IntegrationServiceChannel: `intch:${obj.id}`,
+                Column: `jcols:${obj.id}`,
+                AccountingFlag: `aflags:${obj.id}`,
+                ExtDimensionAccountingFlag: `eaflags:${obj.id}`,
+                AddressingAttribute: `addr:${obj.id}`,
+              };
+              const fk = folderKeyPrefix[kind];
+              if (fk) setExpandedNodes((p) => ({ ...p, [fk]: true }));
+              onAddMetadataChildToObj(
+                obj,
+                ss,
+                kind,
+                tabularSectionName ? { tabularSectionName } : undefined
+              );
+            }}
+          >
+            <Plus size={13} color="#16a34a" />
+            <span>{subFolderCtxMenu.label}</span>
+            <span className="onec-ctx-key">Ins</span>
+          </div>
+        </div>
+      )}
     </div>
   );
 });
@@ -1610,20 +2157,33 @@ interface SubFolderProps {
   label: string;
   empty?: boolean;
   expanded: boolean;
+  focused?: boolean;
+  onSelect?: () => void;
+  onContextMenu?: (e: React.MouseEvent) => void;
   onToggle: () => void;
   icon?: React.ReactNode;
   children: React.ReactNode;
 }
 
-const SubFolder: React.FC<SubFolderProps> = ({ depth, label, empty, expanded, onToggle, icon, children }) => (
+const SubFolder: React.FC<SubFolderProps> = ({
+  depth,
+  label,
+  empty,
+  expanded,
+  focused,
+  onSelect,
+  onContextMenu,
+  onToggle,
+  icon,
+  children,
+}) => (
   <div>
     <div
-      className={`tree-row ${empty ? 'tree-leaf muted' : ''}`}
+      className={`tree-row ${focused ? 'tree-row-focused' : ''}`}
+      onClick={onSelect}
       onDoubleClick={empty ? undefined : onToggle}
-      style={{
-        paddingLeft: depth * 14 + 8,
-        ...(empty ? { cursor: 'default', opacity: 0.72 } : {}),
-      }}
+      onContextMenu={onContextMenu}
+      style={{ paddingLeft: depth * 16 + 8 }}
     >
       {empty ? (
         <span style={{ display: 'inline-block', width: 16, flexShrink: 0 }} />

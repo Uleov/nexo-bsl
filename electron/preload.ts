@@ -4,6 +4,7 @@ import {
   IndexedObject,
   MetadataAttributeProps,
   MetadataCategoryKey,
+  MetadataFormProps,
   MetadataObjectModel,
   MetadataTabularSectionProps,
   OneCSettings,
@@ -28,6 +29,15 @@ export const ideApi = {
     ipcRenderer.invoke('ide:saveMetadataAttribute', attr),
   saveMetadataTabularSection: (ts: MetadataTabularSectionProps) =>
     ipcRenderer.invoke('ide:saveMetadataTabularSection', ts),
+  loadMetadataFormProps: (
+    objectXmlPath: string,
+    formName: string,
+    objectName: string,
+    categoryLabel: string,
+    isLocked: boolean
+  ) => ipcRenderer.invoke('ide:loadMetadataFormProps', objectXmlPath, formName, objectName, categoryLabel, isLocked),
+  saveMetadataFormProps: (props: MetadataFormProps) =>
+    ipcRenderer.invoke('ide:saveMetadataFormProps', props),
   createMetadataObject: (sourceSet: SourceSetInfo, category: MetadataCategoryKey, customName?: string) =>
     ipcRenderer.invoke('ide:createMetadataObject', sourceSet, category, customName),
   loadMetadataObjectModel: (obj: IndexedObject, sourceSet: SourceSetInfo) =>
@@ -36,8 +46,29 @@ export const ideApi = {
     ipcRenderer.invoke('ide:saveMetadataObjectModel', model),
   addMetadataChild: (
     objectXmlPath: string,
-    kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue' | 'Form' | 'Module',
-    options?: { tabularSectionName?: string; name?: string; moduleKind?: string }
+    kind:
+      | 'Attribute'
+      | 'Dimension'
+      | 'Resource'
+      | 'TabularSection'
+      | 'EnumValue'
+      | 'Form'
+      | 'Module'
+      | 'Command'
+      | 'Template'
+      | 'AddressingAttribute',
+    options?: {
+      tabularSectionName?: string;
+      name?: string;
+      synonym?: string;
+      comment?: string;
+      moduleKind?: string;
+      formPurpose?: 'object' | 'list' | 'choice' | 'folder' | 'folderChoice' | 'record' | 'arbitrary';
+      setAsDefault?: boolean;
+      selectedAttributes?: string[];
+      selectedTabularSections?: { name: string; columns: string[] }[];
+      templateType?: string;
+    }
   ) => ipcRenderer.invoke('ide:addMetadataChild', objectXmlPath, kind, options),
   deleteMetadataChild: (
     objectXmlPath: string,

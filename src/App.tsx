@@ -49,6 +49,7 @@ import {
   MainConfigActionKind,
   MetadataAttributeProps,
   MetadataCategoryKey,
+  MetadataFormProps,
   MetadataObjectModel,
   MetadataTabularSectionProps,
   ObjectDetails,
@@ -66,9 +67,19 @@ import {
   TYPE_MEMBERS,
 } from './bsl/bslIntelliSense';
 import { findExactSyntaxEntryByWord } from './bsl/syntaxHelperData';
-import { ConfigurationTree } from './components/ConfigurationTree';
+import { ConfigurationTree, TreeChildAddKind } from './components/ConfigurationTree';
+import { FormWizardModal, FormWizardSubmitPayload } from './components/FormWizardModal';
 import { MetadataObjectEditor } from './components/MetadataObjectEditor';
-import { BslEditorPane } from './components/BslEditorPane';
+import {
+  BslEditorPane,
+  EditorInsertRequest,
+  QueryBuilderOpenRequest,
+} from './components/BslEditorPane';
+import { QueryBuilderModal, QueryBuilderMode } from './components/QueryBuilderModal';
+import {
+  formatQueryBslLiteral,
+  generateQueryWithResultProcessing,
+} from './bsl/queryParser';
 import { StructurePanel } from './components/StructurePanel';
 import { FormEditor } from './components/FormEditor';
 import { QuickSearchModal } from './components/QuickSearchModal';
@@ -128,10 +139,29 @@ function updateFormItemByUid(
   });
 }
 
+function applyRangeEditToText(
+  content: string,
+  range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number },
+  replacement: string
+): string {
+  const eol = content.includes('\r\n') ? '\r\n' : '\n';
+  const lines = content.split(/\r?\n/);
+  const sLine = Math.max(0, Math.min(lines.length - 1, range.startLineNumber - 1));
+  const eLine = Math.max(0, Math.min(lines.length - 1, range.endLineNumber - 1));
+  const before = (lines[sLine] ?? '').slice(0, Math.max(0, range.startColumn - 1));
+  const after = (lines[eLine] ?? '').slice(Math.max(0, range.endColumn - 1));
+  const inserted = replacement.replace(/\r?\n/g, eol);
+  const head = lines.slice(0, sLine);
+  const tail = lines.slice(eLine + 1);
+  return [...head, `${before}${inserted}${after}`, ...tail].join(eol);
+}
+
 export const App: React.FC = () => {
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>('light');
   const [project, setProject] = useState<ProjectInfo | null>(null);
   const [categoriesBySet, setCategoriesBySet] = useState<Record<string, CategorySummary[]>>({});
+  const categoriesBySetRef = useRef<Record<string, CategorySummary[]>>({});
+  categoriesBySetRef.current = categoriesBySet;
   const [detailsCache, setDetailsCache] = useState<Record<string, ObjectDetails>>({});
   const detailsCacheRef = useRef<Record<string, ObjectDetails>>({});
   detailsCacheRef.current = detailsCache;
@@ -147,7 +177,7 @@ export const App: React.FC = () => {
   });
   const [rightWidth, setRightWidth] = useState<number>(() => {
     const v = Number(localStorage.getItem('nexo_bsl_right_w'));
-    return Number.isFinite(v) && v >= 220 && v <= 640 ? v : 300;
+    return Number.isFinite(v) && v >= 220 && v <= 760 ? v : 320;
   });
   const [rightPanelCollapsed, setRightPanelCollapsed] = useState<boolean>(() => {
     return localStorage.getItem('nexo_bsl_right_collapsed') === '1';
@@ -164,7 +194,7 @@ export const App: React.FC = () => {
   const [gitLoading, setGitLoading] = useState(false);
   const [gitNotice, setGitNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [syntaxLookup, setSyntaxLookup] = useState<{ word: string; seq: number } | null>(null);
-  const [insertRequest, setInsertRequest] = useState<{ text: string; seq: number } | null>(null);
+  const [insertRequest, setInsertRequest] = useState<EditorInsertRequest | null>(null);
   const [bottomTab, setBottomTab] = useState<'problems' | 'logs' | 'search'>('logs');
   const [bottomOpen, setBottomOpen] = useState(false);
 
@@ -182,6 +212,14 @@ export const App: React.FC = () => {
   const [selectedMetaObj, setSelectedMetaObj] = useState<MetadataObjectModel | null>(null);
   const [selectedMetaObjCtx, setSelectedMetaObjCtx] = useState<{ obj: IndexedObject; ss: SourceSetInfo } | null>(null);
   const [savedMetaObjJson, setSavedMetaObjJson] = useState<string>('');
+  const [selectedMetaForm, setSelectedMetaForm] = useState<MetadataFormProps | null>(null);
+  const [selectedMetaFormCtx, setSelectedMetaFormCtx] = useState<{ obj: IndexedObject; ss: SourceSetInfo } | null>(null);
+  const [savedMetaFormJson, setSavedMetaFormJson] = useState<string>('');
+  const [formWizardCtx, setFormWizardCtx] = useState<{
+    obj: IndexedObject;
+    ss: SourceSetInfo;
+    model: MetadataObjectModel;
+  } | null>(null);
 
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -432,23 +470,34 @@ export const App: React.FC = () => {
         }
       }
 
-      // 2. Invalidate detailsCache for modified metadata object/form XML
-      setDetailsCache((prev) => {
-        let changed = false;
-        const next: Record<string, ObjectDetails> = {};
-        for (const [objId, det] of Object.entries(prev)) {
-          const hit =
-            det.attributes.some((a) => a.objectXmlPath.toLowerCase() === norm) ||
-            det.modules.some((m) => m.filePath.toLowerCase() === norm) ||
-            det.forms.some((f) => f.formXmlPath.toLowerCase() === norm || f.modulePath.toLowerCase() === norm);
-          if (hit) {
-            changed = true;
-          } else {
-            next[objId] = det;
+      // 2. Refresh detailsCache in-place for modified metadata object/form XML (never leave expanded nodes blank)
+      const staleObjIds: string[] = [];
+      for (const [objId, det] of Object.entries(detailsCacheRef.current)) {
+        const hit =
+          det.attributes.some((a) => a.objectXmlPath.toLowerCase() === norm) ||
+          det.modules.some((m) => m.filePath.toLowerCase() === norm) ||
+          det.forms.some((f) => f.formXmlPath.toLowerCase() === norm || f.modulePath.toLowerCase() === norm);
+        if (hit) staleObjIds.push(objId);
+      }
+      if (staleObjIds.length > 0) {
+        const allCats = Object.values(categoriesBySetRef.current).flat();
+        for (const objId of staleObjIds) {
+          let foundObj: IndexedObject | undefined;
+          for (const c of allCats) {
+            foundObj = c.objects.find((o) => o.id === objId);
+            if (foundObj) break;
+          }
+          if (foundObj) {
+            const targetObj = foundObj;
+            window.ideApi
+              .loadObjectDetails(targetObj)
+              .then((fresh) => {
+                setDetailsCache((prev) => ({ ...prev, [targetObj.id]: fresh }));
+              })
+              .catch(() => undefined);
           }
         }
-        return changed ? next : prev;
-      });
+      }
 
       // 3. Reindex tree if an object XML file was created/renamed/deleted
       if (eventType === 'rename' && filePath.endsWith('.xml') && projectRef.current) {
@@ -554,6 +603,10 @@ export const App: React.FC = () => {
       isLocked: boolean
     ) => {
       const tabId = `form:${formXmlPath}`;
+      setSelectedMetaObj(null);
+      setSelectedMetaAttr(null);
+      setSelectedMetaTs(null);
+      setSelectedMetaForm(null);
       setRightTab('properties');
       const existing = tabs.find((t) => t.id === tabId);
       if (existing) {
@@ -882,6 +935,14 @@ export const App: React.FC = () => {
   }, [activeTab]);
 
   const propertyTarget: PropertyTarget = useMemo(() => {
+    if (selectedMetaForm) {
+      return {
+        source: 'metadata-form',
+        form: selectedMetaForm,
+        dirty: JSON.stringify(selectedMetaForm) !== savedMetaFormJson,
+      };
+    }
+
     if (selectedMetaTs) {
       return {
         source: 'metadata-ts',
@@ -1021,6 +1082,8 @@ export const App: React.FC = () => {
     savedMetaTsJson,
     selectedMetaObj,
     savedMetaObjJson,
+    selectedMetaForm,
+    savedMetaFormJson,
   ]);
 
   const availableRefTypes = useMemo(() => {
@@ -1176,6 +1239,10 @@ export const App: React.FC = () => {
     if (!tab.metadataModel || !tab.metadataObject || !project) return;
     const ss = project.sourceSets.find((s) => s.name === tab.metadataModel!.sourceSetName);
     if (!ss) return;
+    if (kind === 'Form') {
+      setFormWizardCtx({ obj: tab.metadataObject, ss, model: tab.metadataModel });
+      return;
+    }
     try {
       markSelfWrite(tab.metadataModel.xmlPath);
       const created = await window.ideApi.addMetadataChild(tab.metadataModel.xmlPath, kind, options);
@@ -1184,14 +1251,6 @@ export const App: React.FC = () => {
         openBslFile(
           created.filePath,
           `${freshModel.name}: ${options?.moduleKind || 'Модуль'}`,
-          freshModel.xmlTag,
-          freshModel.isLocked
-        );
-      } else if (kind === 'Form' && created.formXmlPath && created.modulePath) {
-        openFormTab(
-          created.formXmlPath,
-          created.modulePath,
-          `${freshModel.name}.Форма ${created.name}`,
           freshModel.xmlTag,
           freshModel.isLocked
         );
@@ -1262,32 +1321,112 @@ export const App: React.FC = () => {
   const handleAddMetadataChildToObj = async (
     obj: IndexedObject,
     ss: SourceSetInfo,
-    kind: 'Attribute' | 'TabularSection' | 'Form'
+    kind: TreeChildAddKind,
+    options?: { tabularSectionName?: string }
   ) => {
     try {
+      if (kind === 'Form') {
+        const model = await window.ideApi.loadMetadataObjectModel(obj, ss);
+        setFormWizardCtx({ obj, ss, model });
+        return;
+      }
+
+      if (
+        kind === 'URLTemplate' ||
+        kind === 'Operation' ||
+        kind === 'IntegrationServiceChannel' ||
+        kind === 'Column' ||
+        kind === 'AccountingFlag' ||
+        kind === 'ExtDimensionAccountingFlag'
+      ) {
+        await handleOpenMetadataEditor(obj, ss);
+        return;
+      }
+
       markSelfWrite(obj.xmlPath);
-      const created = await window.ideApi.addMetadataChild(obj.xmlPath, kind);
+      const created = await window.ideApi.addMetadataChild(obj.xmlPath, kind, options);
       const freshDetails = await window.ideApi.loadObjectDetails(obj);
       setDetailsCache((prev) => ({ ...prev, [obj.id]: freshDetails }));
       const openTab = tabs.find((t) => t.kind === 'metadata' && t.filePath === obj.xmlPath);
       if (openTab) {
         await refreshMetadataTab(openTab.id, obj, ss);
       }
-      if (kind === 'Form' && created.formXmlPath && created.modulePath) {
-        openFormTab(
-          created.formXmlPath,
-          created.modulePath,
-          `${obj.name}.Форма ${created.name}`,
-          obj.categoryLabel,
+
+      const freshModel = await window.ideApi.loadMetadataObjectModel(obj, ss);
+      if (selectedMetaObjCtx?.obj.id === obj.id) {
+        setSelectedMetaObj(freshModel);
+        setSavedMetaObjJson(JSON.stringify(freshModel));
+      }
+
+      if (kind === 'Command' && created.filePath) {
+        openBslFile(
+          created.filePath,
+          `${obj.name}.Команда ${created.name}`,
+          `${obj.categoryLabel} • Модуль команды`,
           obj.isLocked
         );
-      } else {
-        await handleOpenMetadataEditor(obj, ss);
+      } else if (kind === 'Template' && created.filePath) {
+        openTextFile(created.filePath, `${obj.name}.Макет ${created.name}`);
+      } else if (kind === 'TabularSection' && created.uuid) {
+        const ts = freshModel.tabularSections.find((t) => t.uuid === created.uuid);
+        if (ts) {
+          setSelectedMetaObj(null);
+          setSelectedMetaAttr(null);
+          setSelectedMetaTs(ts);
+          setSavedMetaTsJson(JSON.stringify(ts));
+          setRightTab('properties');
+          toggleRightPanel(false);
+        }
+      } else if (created.uuid) {
+        const allAttrs = [
+          ...freshModel.attributes,
+          ...freshModel.dimensions,
+          ...freshModel.resources,
+          ...(freshModel.addressingAttributes ?? []),
+          ...freshModel.tabularSections.flatMap((t) => t.attributes),
+        ];
+        const attr = allAttrs.find((a) => a.uuid === created.uuid);
+        if (attr) {
+          setSelectedMetaObj(null);
+          setSelectedMetaTs(null);
+          setSelectedMetaAttr(attr);
+          setSavedMetaAttrJson(JSON.stringify(attr));
+          setRightTab('properties');
+          toggleRightPanel(false);
+        }
       }
       addLog('info', `Добавлен элемент «${created.name}» в «${obj.name}»`);
     } catch (err) {
       addLog('error', `Ошибка добавления элемента: ${String(err)}`);
     }
+  };
+
+  const handleFormWizardSubmit = async (payload: FormWizardSubmitPayload) => {
+    if (!formWizardCtx) return;
+    const { obj, ss } = formWizardCtx;
+    markSelfWrite(obj.xmlPath);
+    const created = await window.ideApi.addMetadataChild(obj.xmlPath, 'Form', payload);
+    const freshDetails = await window.ideApi.loadObjectDetails(obj);
+    setDetailsCache((prev) => ({ ...prev, [obj.id]: freshDetails }));
+    const openTab = tabs.find((t) => t.kind === 'metadata' && t.filePath === obj.xmlPath);
+    if (openTab) {
+      await refreshMetadataTab(openTab.id, obj, ss);
+    }
+    if (selectedMetaObjCtx?.obj.id === obj.id) {
+      const reloaded = await window.ideApi.loadMetadataObjectModel(obj, ss);
+      setSelectedMetaObj(reloaded);
+      setSavedMetaObjJson(JSON.stringify(reloaded));
+    }
+    if (created.formXmlPath && created.modulePath) {
+      openFormTab(
+        created.formXmlPath,
+        created.modulePath,
+        `${obj.name}.Форма ${created.name}`,
+        obj.categoryLabel,
+        obj.isLocked
+      );
+    }
+    addLog('info', `Создана форма «${created.name}» для «${obj.name}»`);
   };
 
   const handleSaveMetaAttr = async () => {
@@ -1337,6 +1476,7 @@ export const App: React.FC = () => {
         const model = await window.ideApi.loadMetadataObjectModel(obj, ss);
         setSelectedMetaAttr(null);
         setSelectedMetaTs(null);
+        setSelectedMetaForm(null);
         setSelectedMetaObj(model);
         setSelectedMetaObjCtx({ obj, ss });
         setSavedMetaObjJson(JSON.stringify(model));
@@ -1348,6 +1488,57 @@ export const App: React.FC = () => {
     },
     [addLog, toggleRightPanel]
   );
+
+  const handleSelectMetadataForm = useCallback(
+    async (
+      obj: IndexedObject,
+      form: { name: string; synonym: string; formXmlPath: string; modulePath: string },
+      ss: SourceSetInfo
+    ) => {
+      try {
+        const props = await window.ideApi.loadMetadataFormProps(
+          obj.xmlPath,
+          form.name,
+          obj.name,
+          obj.categoryLabel,
+          obj.isLocked
+        );
+        setSelectedMetaObj(null);
+        setSelectedMetaAttr(null);
+        setSelectedMetaTs(null);
+        setSelectedMetaForm(props);
+        setSelectedMetaFormCtx({ obj, ss });
+        setSavedMetaFormJson(JSON.stringify(props));
+        setRightTab('properties');
+        toggleRightPanel(false);
+      } catch (err) {
+        addLog('error', `Не удалось загрузить свойства формы «${form.name}»: ${String(err)}`);
+      }
+    },
+    [addLog, toggleRightPanel]
+  );
+
+  const handleSaveMetaForm = useCallback(async () => {
+    if (!selectedMetaForm || !selectedMetaFormCtx) return;
+    try {
+      markSelfWrite(selectedMetaForm.formMetaXmlPath);
+      markSelfWrite(selectedMetaForm.objectXmlPath);
+      const saved = await window.ideApi.saveMetadataFormProps(selectedMetaForm);
+      setSelectedMetaForm(saved);
+      setSavedMetaFormJson(JSON.stringify(saved));
+      const { obj, ss } = selectedMetaFormCtx;
+      const freshDetails = await window.ideApi.loadObjectDetails(obj);
+      setDetailsCache((prev) => ({ ...prev, [obj.id]: freshDetails }));
+      const openMetaTab = tabs.find((t) => t.kind === 'metadata' && t.filePath === obj.xmlPath);
+      if (openMetaTab) {
+        await refreshMetadataTab(openMetaTab.id, obj, ss);
+      }
+      addLog('info', `Сохранены свойства формы «${saved.name}»`);
+      await maybeAutoExportCfe(saved.formMetaXmlPath);
+    } catch (err) {
+      addLog('error', `Ошибка сохранения свойств формы: ${String(err)}`);
+    }
+  }, [selectedMetaForm, selectedMetaFormCtx, tabs, addLog, maybeAutoExportCfe]);
 
   const handleSaveSelectedMetaObj = useCallback(async () => {
     if (!selectedMetaObj || !selectedMetaObjCtx) return;
@@ -1390,6 +1581,140 @@ export const App: React.FC = () => {
       addLog('error', `Ошибка сохранения свойств: ${String(err)}`);
     }
   }, [selectedMetaObj, selectedMetaObjCtx, tabs, refreshMetadataTab, markSelfWrite, addLog, maybeAutoExportCfe]);
+
+  const handleOpenObjectDefaultForm = useCallback(
+    async (obj: IndexedObject, ss: SourceSetInfo, role: 'object' | 'list' | 'choice') => {
+      try {
+        const [model, det] = await Promise.all([
+          window.ideApi.loadMetadataObjectModel(obj, ss),
+          detailsCacheRef.current[obj.id]
+            ? Promise.resolve(detailsCacheRef.current[obj.id])
+            : handleExpandObject(obj),
+        ]);
+        const raw = model.rawProps ?? {};
+        const tagOrder =
+          role === 'object'
+            ? ['DefaultObjectForm', 'DefaultRecordForm', 'DefaultForm']
+            : role === 'list'
+              ? ['DefaultListForm']
+              : ['DefaultChoiceForm'];
+
+        let targetFormName = '';
+        for (const tag of tagOrder) {
+          const v = String(raw[tag] ?? '').trim();
+          if (v) {
+            const parts = v.split('.');
+            targetFormName = parts[parts.length - 1] || '';
+            break;
+          }
+        }
+
+        let found = targetFormName
+          ? det.forms.find((f) => f.name.toLowerCase() === targetFormName.toLowerCase())
+          : undefined;
+
+        if (!found) {
+          if (role === 'object') {
+            found = det.forms.find((f) => !/списк|выбор/i.test(f.name)) ?? det.forms[0];
+          } else if (role === 'list') {
+            found = det.forms.find((f) => /списк/i.test(f.name));
+          } else {
+            found = det.forms.find((f) => /выбор/i.test(f.name));
+          }
+        }
+
+        if (!found) {
+          const roleLabel =
+            role === 'object' ? 'объекта' : role === 'list' ? 'списка' : 'для выбора';
+          addLog('warn', `Основная форма ${roleLabel} для «${obj.name}» не задана.`);
+          return;
+        }
+
+        await openFormTab(
+          found.formXmlPath,
+          found.modulePath,
+          `${obj.name}.Форма ${found.name}`,
+          `${obj.categoryLabel} • ${found.synonym || found.name}`,
+          obj.isLocked
+        );
+      } catch (err) {
+        addLog('error', `Не удалось открыть форму «${obj.name}»: ${String(err)}`);
+      }
+    },
+    [handleExpandObject, openFormTab, addLog]
+  );
+
+  const handleSearchObjectReferences = useCallback(
+    async (obj: IndexedObject) => {
+      if (!project) return;
+      setCodeQuery(obj.name);
+      setSearchingCode(true);
+      setBottomTab('search');
+      setBottomOpen(true);
+      try {
+        const targetRoot = project.sourceSets[0]?.absPath ?? project.rootPath;
+        const res = await window.ideApi.searchCode(targetRoot, obj.name);
+        setCodeResults(res);
+        addLog('info', `Поиск ссылок на «${obj.name}»: найдено ${res.length} вхождений.`);
+      } finally {
+        setSearchingCode(false);
+      }
+    },
+    [project, addLog]
+  );
+
+  const handleOpenObjectModuleFromTree = useCallback(
+    async (obj: IndexedObject, ss: SourceSetInfo, moduleKind: string, label: string) => {
+      try {
+        const det = detailsCacheRef.current[obj.id] ?? (await handleExpandObject(obj));
+        const fileNameMap: Record<string, string> = {
+          ObjectModule: 'objectmodule.bsl',
+          ManagerModule: 'managermodule.bsl',
+          RecordSetModule: 'recordsetmodule.bsl',
+          Module: 'module.bsl',
+          ValueManagerModule: 'valuemanagermodule.bsl',
+          CommandModule: 'commandmodule.bsl',
+        };
+        const expectedFile = (fileNameMap[moduleKind] || `${moduleKind}.bsl`).toLowerCase();
+        const existing = det.modules.find((m) =>
+          m.filePath.replace(/\\/g, '/').toLowerCase().endsWith(`/${expectedFile}`)
+        );
+        if (existing) {
+          await openBslFile(
+            existing.filePath,
+            `${obj.name}: ${label}`,
+            `${obj.categoryLabel} • ${obj.synonym || obj.name}`,
+            obj.isLocked
+          );
+          return;
+        }
+        if (obj.isLocked) {
+          addLog('warn', `«${label}» отсутствует у объекта «${obj.name}» (конфигурация на поддержке).`);
+          return;
+        }
+        markSelfWrite(obj.xmlPath);
+        const added = await window.ideApi.addMetadataChild(obj.xmlPath, 'Module', { moduleKind });
+        const freshDetails = await window.ideApi.loadObjectDetails(obj);
+        setDetailsCache((prev) => ({ ...prev, [obj.id]: freshDetails }));
+        if (selectedMetaObjCtx?.obj.id === obj.id) {
+          const reloaded = await window.ideApi.loadMetadataObjectModel(obj, ss);
+          setSelectedMetaObj(reloaded);
+          setSavedMetaObjJson(JSON.stringify(reloaded));
+        }
+        if (added.filePath) {
+          await openBslFile(
+            added.filePath,
+            `${obj.name}: ${label}`,
+            `${obj.categoryLabel} • ${obj.synonym || obj.name}`,
+            false
+          );
+        }
+      } catch (err) {
+        addLog('error', `Не удалось открыть «${label}» для «${obj.name}»: ${String(err)}`);
+      }
+    },
+    [handleExpandObject, openBslFile, selectedMetaObjCtx, markSelfWrite, addLog]
+  );
 
   const handleOpenMetadataObjModule = useCallback(
     async (model: MetadataObjectModel, filePath: string, label: string, exists: boolean, kind: string) => {
@@ -1455,6 +1780,130 @@ export const App: React.FC = () => {
   };
 
   const totalProblemsCount = bslAnalysis.problems.length + folderDiagnostics.length;
+
+  const openQueryBuilderTab = useCallback(
+    (req: QueryBuilderOpenRequest) => {
+      if (!activeTab) return;
+      const tabId = `qb:${activeTab.id}`;
+      const shortSrc = activeTab.title.length > 26 ? activeTab.title.slice(0, 26) + '…' : activeTab.title;
+      const payload = {
+        sourceTabId: activeTab.id,
+        sourceTabTitle: activeTab.title,
+        mode: req.mode,
+        initialQueryText: req.initialQueryText,
+        existingLiteral: req.existingLiteral,
+        cursorLine: req.cursorLine,
+        cursorColumn: req.cursorColumn,
+        lineIndent: req.lineIndent,
+        linePrefixIsBlank: req.linePrefixIsBlank,
+      };
+      setTabs((prev) => {
+        const exists = prev.some((t) => t.id === tabId);
+        if (exists) {
+          return prev.map((t) =>
+            t.id === tabId
+              ? {
+                  ...t,
+                  title: `Конструктор запроса (${shortSrc})`,
+                  content: req.initialQueryText,
+                  savedContent: req.initialQueryText,
+                  queryBuilderPayload: payload,
+                }
+              : t
+          );
+        }
+        return [
+          ...prev,
+          {
+            id: tabId,
+            kind: 'query-builder',
+            title: `Конструктор запроса (${shortSrc})`,
+            subtitle: activeTab.title,
+            filePath: tabId,
+            content: req.initialQueryText,
+            savedContent: req.initialQueryText,
+            queryBuilderPayload: payload,
+            isLocked: false,
+            editUnlocked: true,
+            hasBom: false,
+          },
+        ];
+      });
+      setActiveTabId(tabId);
+    },
+    [activeTab]
+  );
+
+  const handleConfirmQueryBuilderTab = useCallback(
+    (qbTab: EditorTab, queryText: string, mode: QueryBuilderMode) => {
+      const payload = qbTab.queryBuilderPayload;
+      if (!payload) return;
+      const sourceId = payload.sourceTabId;
+
+      if (queryText.trim()) {
+        let replacement = '';
+        let range = {
+          startLineNumber: payload.cursorLine,
+          startColumn: payload.cursorColumn,
+          endLineNumber: payload.cursorLine,
+          endColumn: payload.cursorColumn,
+        };
+        let targetLine = payload.cursorLine;
+
+        if (
+          mode === 'with-processing' &&
+          !(payload.existingLiteral.found && payload.existingLiteral.looksLikeQuery)
+        ) {
+          const generated = generateQueryWithResultProcessing(queryText, payload.lineIndent);
+          if (payload.linePrefixIsBlank) {
+            range = {
+              startLineNumber: payload.cursorLine,
+              startColumn: 1,
+              endLineNumber: payload.cursorLine,
+              endColumn: payload.cursorColumn,
+            };
+            replacement = generated;
+          } else {
+            replacement = `\n${generated}`;
+          }
+        } else if (payload.existingLiteral.found && payload.existingLiteral.looksLikeQuery) {
+          replacement = formatQueryBslLiteral(queryText, payload.existingLiteral.indent);
+          range = {
+            startLineNumber: payload.existingLiteral.startLine,
+            startColumn: payload.existingLiteral.startCol,
+            endLineNumber: payload.existingLiteral.endLine,
+            endColumn: payload.existingLiteral.endCol,
+          };
+          targetLine = payload.existingLiteral.startLine;
+        } else {
+          replacement = formatQueryBslLiteral(queryText, payload.lineIndent);
+        }
+
+        setTabs((prev) =>
+          prev
+            .filter((t) => t.id !== qbTab.id)
+            .map((t) =>
+              t.id === sourceId
+                ? {
+                    ...t,
+                    content: applyRangeEditToText(t.content, range, replacement),
+                    scrollToLine: targetLine + Math.random() * 0.0001,
+                  }
+                : t
+            )
+        );
+      } else {
+        setTabs((prev) => prev.filter((t) => t.id !== qbTab.id));
+      }
+
+      setActiveTabId(sourceId);
+      const srcTab = tabsRef.current.find((t) => t.id === sourceId);
+      if (srcTab?.kind === 'form') {
+        setFormSubViews((p) => ({ ...p, [sourceId]: 'module' }));
+      }
+    },
+    []
+  );
 
   const openReleasesTab = useCallback(() => {
     const tabId = 'releases:all';
@@ -2291,12 +2740,12 @@ export const App: React.FC = () => {
     const startW = rightWidth;
     document.body.style.cursor = 'col-resize';
     const onMove = (ev: MouseEvent) => {
-      const next = Math.min(640, Math.max(220, startW - (ev.clientX - startX)));
+      const next = Math.min(760, Math.max(220, startW - (ev.clientX - startX)));
       setRightWidth(next);
     };
     const onUp = (ev: MouseEvent) => {
       document.body.style.cursor = '';
-      const finalW = Math.min(640, Math.max(220, startW - (ev.clientX - startX)));
+      const finalW = Math.min(760, Math.max(220, startW - (ev.clientX - startX)));
       try {
         localStorage.setItem('nexo_bsl_right_w', String(finalW));
       } catch {
@@ -2700,9 +3149,11 @@ export const App: React.FC = () => {
               loadingObjectIds={loadingObjectIds}
               onExpandObject={handleExpandObject}
               onSelectMetadataObject={handleSelectMetadataObject}
+              onSelectMetadataForm={handleSelectMetadataForm}
               onSelectMetadataAttr={(attr) => {
                 setSelectedMetaObj(null);
                 setSelectedMetaTs(null);
+                setSelectedMetaForm(null);
                 setSelectedMetaAttr(attr);
                 setSavedMetaAttrJson(JSON.stringify(attr));
                 setRightTab('properties');
@@ -2714,6 +3165,9 @@ export const App: React.FC = () => {
               onOpenExtensionsPanel={openExtensionsTab}
               onCreateMetadataObject={handleCreateMetadataObject}
               onOpenMetadataEditor={handleOpenMetadataEditor}
+              onOpenObjectModule={handleOpenObjectModuleFromTree}
+              onOpenObjectDefaultForm={handleOpenObjectDefaultForm}
+              onSearchObjectReferences={handleSearchObjectReferences}
               onDeleteMetadataObject={handleDeleteMetadataObject}
               onAddMetadataChildToObj={handleAddMetadataChildToObj}
               extensions={extensionsList}
@@ -2838,6 +3292,8 @@ export const App: React.FC = () => {
                     <LayoutTemplate size={13} className="accent-blue" />
                   ) : tab.kind === 'extensions' ? (
                     <Puzzle size={13} className="accent-yellow" />
+                  ) : tab.kind === 'query-builder' ? (
+                    <Database size={13} className="accent-blue" />
                   ) : (
                     <Code2 size={13} className="accent-purple" />
                   )}
@@ -2897,6 +3353,39 @@ export const App: React.FC = () => {
                   </div>
                 </div>
               </div>
+            ) : activeTab.kind === 'query-builder' && activeTab.queryBuilderPayload ? (
+              <QueryBuilderModal
+                open={true}
+                inline={true}
+                sessionKey={activeTab.id}
+                mode={activeTab.queryBuilderPayload.mode}
+                initialQueryText={activeTab.content}
+                categoriesBySet={categoriesBySet}
+                detailsCache={detailsCache}
+                onLoadObjectDetails={handleExpandObject}
+                onDraftChange={(nextText) => {
+                  setTabs((prev) =>
+                    prev.map((t) =>
+                      t.id === activeTab.id
+                        ? { ...t, content: nextText, savedContent: nextText }
+                        : t
+                    )
+                  );
+                }}
+                onClose={() => {
+                  const backId = activeTab.queryBuilderPayload?.sourceTabId ?? null;
+                  setTabs((prev) => prev.filter((t) => t.id !== activeTab.id));
+                  if (backId && tabs.some((t) => t.id === backId)) {
+                    setActiveTabId(backId);
+                  } else {
+                    const rest = tabs.filter((t) => t.id !== activeTab.id);
+                    setActiveTabId(rest[rest.length - 1]?.id ?? null);
+                  }
+                }}
+                onConfirm={(queryText, mode) =>
+                  handleConfirmQueryBuilderTab(activeTab, queryText, mode)
+                }
+              />
             ) : activeTab.kind === 'releases' ? (
               <ReleasesTab
                 currentVersion={appVersion || '0.3.0'}
@@ -2965,6 +3454,7 @@ export const App: React.FC = () => {
                 onSaveModel={() => handleSaveMetadataModel(activeTab)}
                 onSelectAttribute={(attr) => {
                   setSelectedMetaTs(null);
+                  setSelectedMetaForm(null);
                   setSelectedMetaAttr(attr);
                   setSavedMetaAttrJson(JSON.stringify(attr));
                   setRightTab('properties');
@@ -2972,6 +3462,7 @@ export const App: React.FC = () => {
                 }}
                 onSelectTabularSection={(ts) => {
                   setSelectedMetaAttr(null);
+                  setSelectedMetaForm(null);
                   setSelectedMetaTs(ts);
                   setSavedMetaTsJson(JSON.stringify(ts));
                   setRightTab('properties');
@@ -3018,6 +3509,7 @@ export const App: React.FC = () => {
                   setSelectedMetaObj(null);
                   setSelectedMetaAttr(null);
                   setSelectedMetaTs(null);
+                  setSelectedMetaForm(null);
                   setFormSelections((p) => ({ ...p, [activeTab.id]: sel }));
                   setRightTab('properties');
                 }}
@@ -3045,6 +3537,7 @@ export const App: React.FC = () => {
                 onCtrlClickSymbol={(sym, owner) => {
                   handleOpenSymbolDocTab(sym, owner);
                 }}
+                onOpenQueryBuilder={openQueryBuilderTab}
               />
             ) : (
               <BslEditorPane
@@ -3070,6 +3563,7 @@ export const App: React.FC = () => {
                 onCtrlClickSymbol={(sym, owner) => {
                   handleOpenSymbolDocTab(sym, owner);
                 }}
+                onOpenQueryBuilder={openQueryBuilderTab}
               />
             )}
           </div>
@@ -3296,6 +3790,17 @@ export const App: React.FC = () => {
                     onSaveMetadataAttr={handleSaveMetaAttr}
                     onChangeMetadataTs={setSelectedMetaTs}
                     onSaveMetadataTs={handleSaveMetaTs}
+                    onChangeMetadataForm={setSelectedMetaForm}
+                    onSaveMetadataForm={handleSaveMetaForm}
+                    onOpenMetadataForm={(form) =>
+                      openFormTab(
+                        form.formXmlPath,
+                        form.modulePath,
+                        `${form.objectName}.Форма ${form.name}`,
+                        `${form.categoryLabel} • ${form.synonym || form.name}`,
+                        form.isLocked
+                      )
+                    }
                     availableRefTypes={availableRefTypes}
                   />
                 ) : rightTab === 'syntax' ? (
@@ -3421,6 +3926,13 @@ export const App: React.FC = () => {
       />
 
       <UpdateModal info={updateInfo} onClose={() => setUpdateInfo(null)} />
+
+      <FormWizardModal
+        open={Boolean(formWizardCtx)}
+        model={formWizardCtx?.model ?? null}
+        onClose={() => setFormWizardCtx(null)}
+        onSubmit={handleFormWizardSubmit}
+      />
     </div>
   );
 };

@@ -16,9 +16,11 @@ import {
   FormParameterNode,
   FormSelection,
   MetadataAttributeProps,
+  MetadataFormProps,
   MetadataObjectModel,
   MetadataTabularSectionProps,
 } from '../types';
+import { MetadataObjProperties } from './MetadataObjProperties';
 
 export type PropertyTarget =
   | {
@@ -35,6 +37,11 @@ export type PropertyTarget =
   | {
       source: 'metadata-ts';
       ts: MetadataTabularSectionProps;
+      dirty: boolean;
+    }
+  | {
+      source: 'metadata-form';
+      form: MetadataFormProps;
       dirty: boolean;
     }
   | {
@@ -60,6 +67,9 @@ interface PropertyPaletteProps {
   onSaveMetadataAttr?: () => void;
   onChangeMetadataTs?: (next: MetadataTabularSectionProps) => void;
   onSaveMetadataTs?: () => void;
+  onChangeMetadataForm?: (next: MetadataFormProps) => void;
+  onSaveMetadataForm?: () => void;
+  onOpenMetadataForm?: (form: MetadataFormProps) => void;
   availableRefTypes?: { value: string; label: string }[];
 }
 
@@ -105,18 +115,25 @@ export const PropertyPalette: React.FC<PropertyPaletteProps> = ({
   onSaveMetadataAttr,
   onChangeMetadataTs,
   onSaveMetadataTs,
+  onChangeMetadataForm,
+  onSaveMetadataForm,
+  onOpenMetadataForm,
   availableRefTypes = [],
 }) => {
   const [search, setSearch] = useState('');
   const [groupByCategory, setGroupByCategory] = useState(true);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
     main: true,
+    data: true,
+    hierarchy: true,
     view: true,
     usage: true,
+    help: true,
     events: true,
   });
+  const [hintText, setHintText] = useState<string>('Имя объекта метаданных');
 
-  const toggleGroup = (k: string) => setOpenGroups((p) => ({ ...p, [k]: !p[k] }));
+  const toggleGroup = (k: string) => setOpenGroups((p) => ({ ...p, [k]: !(p[k] ?? true) }));
   const q = search.trim().toLowerCase();
   const matchesSearch = (label: string) => !q || label.toLowerCase().includes(q);
 
@@ -125,6 +142,7 @@ export const PropertyPalette: React.FC<PropertyPaletteProps> = ({
     if (target.source === 'metadata-obj') return `Свойства: ${target.model.name}`;
     if (target.source === 'metadata-attr') return `Свойства: ${target.attr.name}`;
     if (target.source === 'metadata-ts') return `Свойства: ${target.ts.name}`;
+    if (target.source === 'metadata-form') return `Свойства: ${target.form.name}`;
     const { selection, model } = target;
     if (!selection || selection.kind === 'form') return 'Свойства: Форма';
     if (selection.kind === 'item') {
@@ -199,6 +217,15 @@ export const PropertyPalette: React.FC<PropertyPaletteProps> = ({
             <Save size={11} /> Сохранить
           </button>
         )}
+        {target.source === 'metadata-form' && target.dirty && !target.form.isLocked && (
+          <button
+            className="btn-primary-xs"
+            onClick={onSaveMetadataForm}
+            title="Сохранить свойства формы в XML"
+          >
+            <Save size={11} /> Сохранить
+          </button>
+        )}
       </div>
 
       {/* 1C Toolbar: A-Z / Categories + Search */}
@@ -238,9 +265,11 @@ export const PropertyPalette: React.FC<PropertyPaletteProps> = ({
         {target.source === 'metadata-obj' && (
           <MetadataObjProperties
             model={target.model}
+            groupByCategory={groupByCategory}
             openGroups={openGroups}
             toggleGroup={toggleGroup}
             matchesSearch={matchesSearch}
+            onHoverHint={setHintText}
             onChange={(next) => onChangeMetadataObj?.(next)}
             onOpenModule={(filePath, label, exists, kind) =>
               onOpenMetadataObjModule?.(target.model, filePath, label, exists, kind)
@@ -271,6 +300,18 @@ export const PropertyPalette: React.FC<PropertyPaletteProps> = ({
           />
         )}
 
+        {target.source === 'metadata-form' && (
+          <MetadataFormProperties
+            form={target.form}
+            openGroups={openGroups}
+            toggleGroup={toggleGroup}
+            matchesSearch={matchesSearch}
+            onHoverHint={setHintText}
+            onChange={(next) => onChangeMetadataForm?.(next)}
+            onOpenForm={() => onOpenMetadataForm?.(target.form)}
+          />
+        )}
+
         {target.source === 'form' && (
           <FormSelectionProperties
             target={target}
@@ -280,6 +321,9 @@ export const PropertyPalette: React.FC<PropertyPaletteProps> = ({
           />
         )}
       </div>
+      {(target.source === 'metadata-obj' || target.source === 'metadata-form') && (
+        <div className="pg-hint-footer">{hintText}</div>
+      )}
     </div>
   );
 };
@@ -632,6 +676,138 @@ const MetadataAttrProperties: React.FC<{
   );
 };
 
+const MetadataFormProperties: React.FC<{
+  form: MetadataFormProps;
+  openGroups: Record<string, boolean>;
+  toggleGroup: (k: string) => void;
+  matchesSearch: (l: string) => boolean;
+  onHoverHint: (hint: string) => void;
+  onChange: (next: MetadataFormProps) => void;
+  onOpenForm: () => void;
+}> = ({ form, openGroups, toggleGroup, matchesSearch, onHoverHint, onChange, onOpenForm }) => {
+  const ro = form.isLocked;
+  return (
+    <>
+      <PropCategory
+        title="Основные:"
+        open={Boolean(openGroups.main)}
+        onToggle={() => toggleGroup('main')}
+      >
+        {matchesSearch('Имя') && (
+          <div onMouseEnter={() => onHoverHint('Имя формы объекта метаданных')}>
+            <GridRow label="Имя">
+              <input
+                type="text"
+                value={form.name}
+                disabled={ro}
+                onChange={(e) => onChange({ ...form, name: e.target.value })}
+              />
+            </GridRow>
+          </div>
+        )}
+        {matchesSearch('Синоним') && (
+          <div onMouseEnter={() => onHoverHint('Представление формы для пользователя')}>
+            <GridRow label="Синоним">
+              <input
+                type="text"
+                value={form.synonym}
+                disabled={ro}
+                onChange={(e) => onChange({ ...form, synonym: e.target.value })}
+              />
+            </GridRow>
+          </div>
+        )}
+        {matchesSearch('Комментарий') && (
+          <div onMouseEnter={() => onHoverHint('Произвольный комментарий разработчика')}>
+            <GridRow label="Комментарий">
+              <input
+                type="text"
+                value={form.comment}
+                disabled={ro}
+                onChange={(e) => onChange({ ...form, comment: e.target.value })}
+              />
+            </GridRow>
+          </div>
+        )}
+
+        <div className="pg-divider" />
+
+        {matchesSearch('Форма') && (
+          <div onMouseEnter={() => onHoverHint('Открыть визуальный редактор и модуль формы')}>
+            <GridRow label="Форма">
+              <button
+                type="button"
+                className="pg-link-btn"
+                onClick={onOpenForm}
+                title="Открыть редактор управляемой формы"
+              >
+                Открыть
+              </button>
+            </GridRow>
+          </div>
+        )}
+        {matchesSearch('Тип формы') && (
+          <div onMouseEnter={() => onHoverHint('Тип формы: Управляемая или Обычная')}>
+            <GridRow label="Тип формы">
+              <select
+                value={form.formType || 'Managed'}
+                disabled={ro}
+                onChange={(e) => onChange({ ...form, formType: e.target.value })}
+              >
+                <option value="Managed">Управляемая</option>
+                <option value="Ordinary">Обычная</option>
+              </select>
+            </GridRow>
+          </div>
+        )}
+        {matchesSearch('Расширенное представление') && (
+          <div onMouseEnter={() => onHoverHint('Расширенное представление формы')}>
+            <GridRow label="Расширенное представление">
+              <input
+                type="text"
+                value={form.extendedPresentation}
+                disabled={ro}
+                onChange={(e) => onChange({ ...form, extendedPresentation: e.target.value })}
+              />
+            </GridRow>
+          </div>
+        )}
+        {matchesSearch('Пояснение') && (
+          <div onMouseEnter={() => onHoverHint('Пояснение к форме')}>
+            <GridRow label="Пояснение">
+              <textarea
+                rows={2}
+                value={form.explanation}
+                disabled={ro}
+                onChange={(e) => onChange({ ...form, explanation: e.target.value })}
+              />
+            </GridRow>
+          </div>
+        )}
+      </PropCategory>
+
+      <PropCategory
+        title="Справочная информация:"
+        open={Boolean(openGroups.help)}
+        onToggle={() => toggleGroup('help')}
+      >
+        {matchesSearch('Включать в содержание справки') && (
+          <div onMouseEnter={() => onHoverHint('Включать форму в содержание справочной информации')}>
+            <GridRow label="Включать в содержание справки">
+              <input
+                type="checkbox"
+                checked={form.includeHelpInContents}
+                disabled={ro}
+                onChange={(e) => onChange({ ...form, includeHelpInContents: e.target.checked })}
+              />
+            </GridRow>
+          </div>
+        )}
+      </PropCategory>
+    </>
+  );
+};
+
 const MetadataTsProperties: React.FC<{
   ts: MetadataTabularSectionProps;
   openGroups: Record<string, boolean>;
@@ -954,630 +1130,4 @@ const FormSelectionProperties: React.FC<{
   }
 
   return null;
-};
-
-const MetadataObjProperties: React.FC<{
-  model: MetadataObjectModel;
-  openGroups: Record<string, boolean>;
-  toggleGroup: (k: string) => void;
-  matchesSearch: (s: string) => boolean;
-  onChange: (next: MetadataObjectModel) => void;
-  onOpenModule: (filePath: string, label: string, exists: boolean, kind: string) => void;
-  onOpenEditor: () => void;
-}> = ({ model, openGroups, toggleGroup, matchesSearch, onChange, onOpenModule, onOpenEditor }) => {
-  const ro = model.isLocked;
-  const patch = (p: Partial<MetadataObjectModel>) => {
-    if (ro) return;
-    onChange({ ...model, ...p });
-  };
-  const c = model.category;
-
-  const renderModuleLinks = () =>
-    model.modules.map((m) =>
-      matchesSearch(m.label) ? (
-        <GridRow key={m.kind} label={m.label}>
-          <button
-            type="button"
-            className="pg-link-btn"
-            onClick={() => onOpenModule(m.filePath, m.label, m.exists, m.kind)}
-          >
-            {m.exists ? 'Открыть' : ro ? 'Отсутствует' : 'Создать и открыть'}
-          </button>
-        </GridRow>
-      ) : null
-    );
-
-  return (
-    <>
-      <PropCategory title="Основные:" open={openGroups.main ?? true} onToggle={() => toggleGroup('main')}>
-        {matchesSearch('Имя') && (
-          <GridRow label="Имя">
-            <input type="text" value={model.name} disabled={ro} onChange={(e) => patch({ name: e.target.value })} />
-          </GridRow>
-        )}
-        {matchesSearch('Синоним') && (
-          <GridRow label="Синоним">
-            <input type="text" value={model.synonym} disabled={ro} onChange={(e) => patch({ synonym: e.target.value })} />
-          </GridRow>
-        )}
-        {matchesSearch('Комментарий') && (
-          <GridRow label="Комментарий">
-            <input type="text" value={model.comment} disabled={ro} onChange={(e) => patch({ comment: e.target.value })} />
-          </GridRow>
-        )}
-
-        <div className="pg-sep" />
-
-        {/* HTTP-сервис */}
-        {c === 'HTTPServices' && (
-          <>
-            {matchesSearch('Корневой URL') && (
-              <GridRow label="Корневой URL">
-                <input type="text" value={model.rootURL ?? ''} disabled={ro} onChange={(e) => patch({ rootURL: e.target.value })} />
-              </GridRow>
-            )}
-            {renderModuleLinks()}
-            {matchesSearch('Повторное использование сеансов') && (
-              <GridRow label="Повторное использование сеансов">
-                <select
-                  value={model.reuseSessions ?? 'DontUse'}
-                  disabled={ro}
-                  onChange={(e) => patch({ reuseSessions: e.target.value as MetadataObjectModel['reuseSessions'] })}
-                >
-                  <option value="DontUse">Не использовать</option>
-                  <option value="AutoUse">Использовать автоматически</option>
-                  <option value="Use">Использовать</option>
-                </select>
-              </GridRow>
-            )}
-            {matchesSearch('Время жизни сеанса') && (
-              <GridRow label="Время жизни сеанса">
-                <input
-                  type="number"
-                  min={0}
-                  value={model.sessionMaxAge ?? 20}
-                  disabled={ro}
-                  onChange={(e) => patch({ sessionMaxAge: Number(e.target.value) || 0 })}
-                />
-              </GridRow>
-            )}
-            {matchesSearch('Шаблоны URL') && (
-              <GridRow label="Шаблоны URL">
-                <button type="button" className="pg-link-btn" onClick={onOpenEditor}>
-                  Открыть ({model.urlTemplates?.length ?? 0})
-                </button>
-              </GridRow>
-            )}
-          </>
-        )}
-
-        {/* Web-сервис */}
-        {c === 'WebServices' && (
-          <>
-            {matchesSearch('Пространство имён URI') && (
-              <GridRow label="Пространство имён (URI)">
-                <input type="text" value={model.namespace ?? ''} disabled={ro} onChange={(e) => patch({ namespace: e.target.value })} />
-              </GridRow>
-            )}
-            {matchesSearch('Имя файла публикации') && (
-              <GridRow label="Файл публикации">
-                <input
-                  type="text"
-                  value={model.descriptorFileName ?? ''}
-                  disabled={ro}
-                  onChange={(e) => patch({ descriptorFileName: e.target.value })}
-                />
-              </GridRow>
-            )}
-            {renderModuleLinks()}
-            {matchesSearch('Повторное использование сеансов') && (
-              <GridRow label="Повторное использование сеансов">
-                <select
-                  value={model.reuseSessions ?? 'DontUse'}
-                  disabled={ro}
-                  onChange={(e) => patch({ reuseSessions: e.target.value as MetadataObjectModel['reuseSessions'] })}
-                >
-                  <option value="DontUse">Не использовать</option>
-                  <option value="AutoUse">Использовать автоматически</option>
-                  <option value="Use">Использовать</option>
-                </select>
-              </GridRow>
-            )}
-            {matchesSearch('Время жизни сеанса') && (
-              <GridRow label="Время жизни сеанса">
-                <input
-                  type="number"
-                  min={0}
-                  value={model.sessionMaxAge ?? 20}
-                  disabled={ro}
-                  onChange={(e) => patch({ sessionMaxAge: Number(e.target.value) || 0 })}
-                />
-              </GridRow>
-            )}
-            {matchesSearch('Операции') && (
-              <GridRow label="Операции">
-                <button type="button" className="pg-link-btn" onClick={onOpenEditor}>
-                  Открыть ({model.wsOperations?.length ?? 0})
-                </button>
-              </GridRow>
-            )}
-          </>
-        )}
-
-        {/* Сервис интеграции */}
-        {c === 'IntegrationServices' && (
-          <>
-            {matchesSearch('Адрес внешнего сервиса') && (
-              <GridRow label="Адрес внешнего сервиса">
-                <input
-                  type="text"
-                  value={model.externalIntegrationServiceAddress ?? ''}
-                  disabled={ro}
-                  onChange={(e) => patch({ externalIntegrationServiceAddress: e.target.value })}
-                />
-              </GridRow>
-            )}
-            {renderModuleLinks()}
-            {matchesSearch('Каналы') && (
-              <GridRow label="Каналы">
-                <button type="button" className="pg-link-btn" onClick={onOpenEditor}>
-                  Открыть ({model.integrationChannels?.length ?? 0})
-                </button>
-              </GridRow>
-            )}
-          </>
-        )}
-
-        {/* Общий модуль */}
-        {c === 'CommonModules' && (
-          <>
-            {renderModuleLinks()}
-            {matchesSearch('Глобальный') && (
-              <GridRow label="Глобальный">
-                <input type="checkbox" checked={Boolean(model.global)} disabled={ro} onChange={(e) => patch({ global: e.target.checked })} />
-              </GridRow>
-            )}
-            {matchesSearch('Клиент управляемое') && (
-              <GridRow label="Клиент (упр. приложение)">
-                <input
-                  type="checkbox"
-                  checked={Boolean(model.clientManagedApplication)}
-                  disabled={ro}
-                  onChange={(e) => patch({ clientManagedApplication: e.target.checked })}
-                />
-              </GridRow>
-            )}
-            {matchesSearch('Сервер') && (
-              <GridRow label="Сервер">
-                <input type="checkbox" checked={Boolean(model.server)} disabled={ro} onChange={(e) => patch({ server: e.target.checked })} />
-              </GridRow>
-            )}
-            {matchesSearch('Вызов сервера') && (
-              <GridRow label="Вызов сервера">
-                <input type="checkbox" checked={Boolean(model.serverCall)} disabled={ro} onChange={(e) => patch({ serverCall: e.target.checked })} />
-              </GridRow>
-            )}
-            {matchesSearch('Привилегированный') && (
-              <GridRow label="Привилегированный">
-                <input type="checkbox" checked={Boolean(model.privileged)} disabled={ro} onChange={(e) => patch({ privileged: e.target.checked })} />
-              </GridRow>
-            )}
-            {matchesSearch('Внешнее соединение') && (
-              <GridRow label="Внешнее соединение">
-                <input
-                  type="checkbox"
-                  checked={Boolean(model.externalConnection)}
-                  disabled={ro}
-                  onChange={(e) => patch({ externalConnection: e.target.checked })}
-                />
-              </GridRow>
-            )}
-            {matchesSearch('Клиент обычное') && (
-              <GridRow label="Клиент (обычное)">
-                <input
-                  type="checkbox"
-                  checked={Boolean(model.clientOrdinaryApplication)}
-                  disabled={ro}
-                  onChange={(e) => patch({ clientOrdinaryApplication: e.target.checked })}
-                />
-              </GridRow>
-            )}
-            {matchesSearch('Повторное использование') && (
-              <GridRow label="Повт. использование">
-                <select
-                  value={model.returnValuesReuse ?? 'DontUse'}
-                  disabled={ro}
-                  onChange={(e) => patch({ returnValuesReuse: e.target.value as MetadataObjectModel['returnValuesReuse'] })}
-                >
-                  <option value="DontUse">Не использовать</option>
-                  <option value="DuringRequest">На время вызова</option>
-                  <option value="DuringSession">На время сеанса</option>
-                </select>
-              </GridRow>
-            )}
-          </>
-        )}
-
-        {/* Подписка на событие */}
-        {c === 'EventSubscriptions' && (
-          <>
-            {matchesSearch('Событие') && (
-              <GridRow label="Событие">
-                <input type="text" value={model.eventName ?? ''} disabled={ro} onChange={(e) => patch({ eventName: e.target.value })} />
-              </GridRow>
-            )}
-            {matchesSearch('Обработчик') && (
-              <GridRow label="Обработчик">
-                <input type="text" value={model.eventHandler ?? ''} disabled={ro} onChange={(e) => patch({ eventHandler: e.target.value })} />
-              </GridRow>
-            )}
-            {matchesSearch('Источник') && (
-              <GridRow label="Источник">
-                <button type="button" className="pg-link-btn" onClick={onOpenEditor}>
-                  Открыть ({model.eventSourceTypes?.length ?? 0})
-                </button>
-              </GridRow>
-            )}
-          </>
-        )}
-
-        {/* Регламентное задание */}
-        {c === 'ScheduledJobs' && (
-          <>
-            {matchesSearch('Имя метода') && (
-              <GridRow label="Имя метода">
-                <input type="text" value={model.methodName ?? ''} disabled={ro} onChange={(e) => patch({ methodName: e.target.value })} />
-              </GridRow>
-            )}
-            {matchesSearch('Ключ') && (
-              <GridRow label="Ключ">
-                <input type="text" value={model.jobKey ?? ''} disabled={ro} onChange={(e) => patch({ jobKey: e.target.value })} />
-              </GridRow>
-            )}
-            {matchesSearch('Использование') && (
-              <GridRow label="Использование">
-                <input type="checkbox" checked={Boolean(model.jobUse)} disabled={ro} onChange={(e) => patch({ jobUse: e.target.checked })} />
-              </GridRow>
-            )}
-            {matchesSearch('Предопределённое') && (
-              <GridRow label="Предопределённое">
-                <input type="checkbox" checked={Boolean(model.jobPredefined)} disabled={ro} onChange={(e) => patch({ jobPredefined: e.target.checked })} />
-              </GridRow>
-            )}
-            {matchesSearch('Повторов при ошибке') && (
-              <GridRow label="Повторов при ошибке">
-                <input
-                  type="number"
-                  min={0}
-                  value={model.restartCountOnFailure ?? 3}
-                  disabled={ro}
-                  onChange={(e) => patch({ restartCountOnFailure: Number(e.target.value) || 0 })}
-                />
-              </GridRow>
-            )}
-            {matchesSearch('Интервал повтора') && (
-              <GridRow label="Интервал повтора (сек)">
-                <input
-                  type="number"
-                  min={0}
-                  value={model.restartIntervalOnFailure ?? 10}
-                  disabled={ro}
-                  onChange={(e) => patch({ restartIntervalOnFailure: Number(e.target.value) || 0 })}
-                />
-              </GridRow>
-            )}
-          </>
-        )}
-
-        {/* Подсистема */}
-        {c === 'Subsystems' && (
-          <>
-            {matchesSearch('Командный интерфейс') && (
-              <GridRow label="Вкл. в командный интерфейс">
-                <input
-                  type="checkbox"
-                  checked={model.includeInCommandInterface !== false}
-                  disabled={ro}
-                  onChange={(e) => patch({ includeInCommandInterface: e.target.checked })}
-                />
-              </GridRow>
-            )}
-            {matchesSearch('Одна команда') && (
-              <GridRow label="Использовать одну команду">
-                <input
-                  type="checkbox"
-                  checked={Boolean(model.useOneCommand)}
-                  disabled={ro}
-                  onChange={(e) => patch({ useOneCommand: e.target.checked })}
-                />
-              </GridRow>
-            )}
-            {matchesSearch('Состав') && (
-              <GridRow label="Состав">
-                <button type="button" className="pg-link-btn" onClick={onOpenEditor}>
-                  Открыть ({model.subsystemContent?.length ?? 0})
-                </button>
-              </GridRow>
-            )}
-          </>
-        )}
-
-        {/* Справочник */}
-        {c === 'Catalogs' && (
-          <>
-            {matchesSearch('Иерархический') && (
-              <GridRow label="Иерархический">
-                <input type="checkbox" checked={Boolean(model.hierarchical)} disabled={ro} onChange={(e) => patch({ hierarchical: e.target.checked })} />
-              </GridRow>
-            )}
-            {matchesSearch('Длина кода') && (
-              <GridRow label="Длина кода">
-                <input type="number" value={model.codeLength ?? 9} disabled={ro} onChange={(e) => patch({ codeLength: Number(e.target.value) || 0 })} />
-              </GridRow>
-            )}
-            {matchesSearch('Длина наименования') && (
-              <GridRow label="Длина наименования">
-                <input
-                  type="number"
-                  value={model.descriptionLength ?? 25}
-                  disabled={ro}
-                  onChange={(e) => patch({ descriptionLength: Number(e.target.value) || 0 })}
-                />
-              </GridRow>
-            )}
-            {renderModuleLinks()}
-          </>
-        )}
-
-        {/* Документ */}
-        {c === 'Documents' && (
-          <>
-            {matchesSearch('Длина номера') && (
-              <GridRow label="Длина номера">
-                <input type="number" value={model.numberLength ?? 9} disabled={ro} onChange={(e) => patch({ numberLength: Number(e.target.value) || 0 })} />
-              </GridRow>
-            )}
-            {matchesSearch('Периодичность') && (
-              <GridRow label="Периодичность">
-                <select
-                  value={model.numberPeriodicity ?? 'Nonperiodical'}
-                  disabled={ro}
-                  onChange={(e) => patch({ numberPeriodicity: e.target.value as MetadataObjectModel['numberPeriodicity'] })}
-                >
-                  <option value="Nonperiodical">Непериодический</option>
-                  <option value="Year">В пределах года</option>
-                  <option value="Quarter">В пределах квартала</option>
-                  <option value="Month">В пределах месяца</option>
-                  <option value="Day">В пределах дня</option>
-                </select>
-              </GridRow>
-            )}
-            {matchesSearch('Проведение') && (
-              <GridRow label="Проведение">
-                <select
-                  value={model.posting ?? 'Allow'}
-                  disabled={ro}
-                  onChange={(e) => patch({ posting: e.target.value as 'Allow' | 'Deny' })}
-                >
-                  <option value="Allow">Разрешить</option>
-                  <option value="Deny">Запретить</option>
-                </select>
-              </GridRow>
-            )}
-            {matchesSearch('Оперативное проведение') && (
-              <GridRow label="Оперативное проведение">
-                <select
-                  value={model.realTimePosting ?? 'Allow'}
-                  disabled={ro}
-                  onChange={(e) => patch({ realTimePosting: e.target.value as 'Allow' | 'Deny' })}
-                >
-                  <option value="Allow">Разрешить</option>
-                  <option value="Deny">Запретить</option>
-                </select>
-              </GridRow>
-            )}
-            {matchesSearch('Движения') && (
-              <GridRow label="Движения">
-                <button type="button" className="pg-link-btn" onClick={onOpenEditor}>
-                  Открыть ({model.registerRecords?.length ?? 0})
-                </button>
-              </GridRow>
-            )}
-            {renderModuleLinks()}
-          </>
-        )}
-
-        {/* Регистры сведений / накопления / бухгалтерии / расчета */}
-        {c === 'InformationRegisters' && (
-          <>
-            {matchesSearch('Периодичность') && (
-              <GridRow label="Периодичность">
-                <select
-                  value={model.periodicity ?? 'Nonperiodical'}
-                  disabled={ro}
-                  onChange={(e) => patch({ periodicity: e.target.value as MetadataObjectModel['periodicity'] })}
-                >
-                  <option value="Nonperiodical">Непериодический</option>
-                  <option value="Second">В пределах секунды</option>
-                  <option value="Day">В пределах дня</option>
-                  <option value="Month">В пределах месяца</option>
-                  <option value="Quarter">В пределах квартала</option>
-                  <option value="Year">В пределах года</option>
-                  <option value="RecorderPosition">По позиции регистратора</option>
-                </select>
-              </GridRow>
-            )}
-            {matchesSearch('Режим записи') && (
-              <GridRow label="Режим записи">
-                <select
-                  value={model.writeMode ?? 'Independent'}
-                  disabled={ro}
-                  onChange={(e) => patch({ writeMode: e.target.value as 'Independent' | 'RecorderSubordinate' })}
-                >
-                  <option value="Independent">Независимый</option>
-                  <option value="RecorderSubordinate">Подчинение регистратору</option>
-                </select>
-              </GridRow>
-            )}
-            {renderModuleLinks()}
-          </>
-        )}
-
-        {c === 'AccumulationRegisters' && (
-          <>
-            {matchesSearch('Вид регистра') && (
-              <GridRow label="Вид регистра">
-                <select
-                  value={model.registerType ?? 'Balance'}
-                  disabled={ro}
-                  onChange={(e) => patch({ registerType: e.target.value as 'Balance' | 'Turnovers' })}
-                >
-                  <option value="Balance">Остатки</option>
-                  <option value="Turnovers">Обороты</option>
-                </select>
-              </GridRow>
-            )}
-            {renderModuleLinks()}
-          </>
-        )}
-
-        {/* Общие команды / Функциональные опции / XDTO / WS / Языки / Макеты / Прочие */}
-        {c === 'CommonCommands' && (
-          <>
-            {matchesSearch('Группа') && (
-              <GridRow label="Группа">
-                <input type="text" value={model.commandGroup ?? ''} disabled={ro} onChange={(e) => patch({ commandGroup: e.target.value })} />
-              </GridRow>
-            )}
-            {matchesSearch('Представление') && (
-              <GridRow label="Представление">
-                <select value={model.representation ?? 'Auto'} disabled={ro} onChange={(e) => patch({ representation: e.target.value })}>
-                  <option value="Auto">Авто</option>
-                  <option value="Picture">Картинка</option>
-                  <option value="Text">Текст</option>
-                  <option value="PictureAndText">Картинка и текст</option>
-                </select>
-              </GridRow>
-            )}
-            {renderModuleLinks()}
-          </>
-        )}
-
-        {c === 'FunctionalOptions' && (
-          <>
-            {matchesSearch('Хранение') && (
-              <GridRow label="Хранение">
-                <input type="text" value={model.foLocation ?? ''} disabled={ro} onChange={(e) => patch({ foLocation: e.target.value })} />
-              </GridRow>
-            )}
-            {matchesSearch('Привилегированный режим') && (
-              <GridRow label="Привилегированный режим">
-                <input
-                  type="checkbox"
-                  checked={model.foPrivilegedGetMode !== false}
-                  disabled={ro}
-                  onChange={(e) => patch({ foPrivilegedGetMode: e.target.checked })}
-                />
-              </GridRow>
-            )}
-          </>
-        )}
-
-        {(c === 'Constants' ||
-          c === 'SessionParameters' ||
-          c === 'DefinedTypes' ||
-          c === 'CommonAttributes' ||
-          c === 'FilterCriteria') && (
-          <>
-            {matchesSearch('Тип') && (
-              <GridRow label="Тип">
-                <button type="button" className="pg-link-btn" onClick={onOpenEditor}>
-                  {(model.valueTypes ?? []).slice(0, 2).join(', ') || 'Настроить...'}
-                </button>
-              </GridRow>
-            )}
-          </>
-        )}
-
-        {c === 'XDTOPackages' && matchesSearch('Пространство имён') && (
-          <GridRow label="Пространство имён">
-            <input type="text" value={model.namespace ?? ''} disabled={ro} onChange={(e) => patch({ namespace: e.target.value })} />
-          </GridRow>
-        )}
-
-        {c === 'WSReferences' && matchesSearch('URL') && (
-          <GridRow label="URL (WSDL)">
-            <input type="text" value={model.locationURL ?? ''} disabled={ro} onChange={(e) => patch({ locationURL: e.target.value })} />
-          </GridRow>
-        )}
-
-        {c === 'CommonTemplates' && matchesSearch('Тип макета') && (
-          <GridRow label="Тип макета">
-            <input type="text" value={model.templateType ?? ''} disabled={ro} onChange={(e) => patch({ templateType: e.target.value })} />
-          </GridRow>
-        )}
-
-        {c === 'Languages' && matchesSearch('Код языка') && (
-          <GridRow label="Код языка">
-            <input type="text" value={model.languageCode ?? 'ru'} disabled={ro} onChange={(e) => patch({ languageCode: e.target.value })} />
-          </GridRow>
-        )}
-
-        {/* Модули для остальных объектов, у которых они ещё не выведены */}
-        {c !== 'HTTPServices' &&
-          c !== 'WebServices' &&
-          c !== 'IntegrationServices' &&
-          c !== 'CommonModules' &&
-          c !== 'Catalogs' &&
-          c !== 'Documents' &&
-          c !== 'InformationRegisters' &&
-          c !== 'AccumulationRegisters' &&
-          c !== 'CommonCommands' &&
-          renderModuleLinks()}
-
-        {matchesSearch('Окно объекта') && (
-          <GridRow label="Редактор объекта">
-            <button type="button" className="pg-link-btn" onClick={onOpenEditor}>
-              Открыть все настройки...
-            </button>
-          </GridRow>
-        )}
-      </PropCategory>
-
-      {model.objectPresentation || model.listPresentation || c === 'Catalogs' || c === 'Documents' ? (
-        <PropCategory title="Представления:" open={openGroups.view ?? true} onToggle={() => toggleGroup('view')}>
-          {matchesSearch('Представление объекта') && (
-            <GridRow label="Представление объекта">
-              <input
-                type="text"
-                value={model.objectPresentation}
-                disabled={ro}
-                onChange={(e) => patch({ objectPresentation: e.target.value })}
-              />
-            </GridRow>
-          )}
-          {matchesSearch('Представление списка') && (
-            <GridRow label="Представление списка">
-              <input
-                type="text"
-                value={model.listPresentation}
-                disabled={ro}
-                onChange={(e) => patch({ listPresentation: e.target.value })}
-              />
-            </GridRow>
-          )}
-          {matchesSearch('Пояснение') && (
-            <GridRow label="Пояснение">
-              <input
-                type="text"
-                value={model.explanation}
-                disabled={ro}
-                onChange={(e) => patch({ explanation: e.target.value })}
-              />
-            </GridRow>
-          )}
-        </PropCategory>
-      ) : null}
-    </>
-  );
 };

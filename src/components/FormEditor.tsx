@@ -32,7 +32,11 @@ import {
   FormParameterNode,
   FormSelection,
 } from '../types';
-import { BslEditorPane } from './BslEditorPane';
+import {
+  BslEditorPane,
+  EditorInsertRequest,
+  QueryBuilderOpenRequest,
+} from './BslEditorPane';
 
 interface FormEditorProps {
   formTitle: string;
@@ -42,7 +46,7 @@ interface FormEditorProps {
   themeMode: 'dark' | 'light';
   problems: BslProblem[];
   scrollToLine?: number;
-  insertRequest?: { text: string; seq: number } | null;
+  insertRequest?: EditorInsertRequest | null;
   selection: FormSelection;
   subView: 'design' | 'module' | 'xml';
   onSelect: (sel: FormSelection) => void;
@@ -53,6 +57,7 @@ interface FormEditorProps {
   onSaveAll: () => void;
   onOpenSyntaxHelp?: (wordAtCursor: string) => void;
   onCtrlClickSymbol?: (symbolName: string, ownerName?: string) => void;
+  onOpenQueryBuilder?: (req: QueryBuilderOpenRequest) => void;
 }
 
 const NEW_ITEM_TEMPLATES: { tag: string; label: string; prefix: string }[] = [
@@ -198,6 +203,7 @@ export const FormEditor: React.FC<FormEditorProps> = ({
   onSaveAll,
   onOpenSyntaxHelp,
   onCtrlClickSymbol,
+  onOpenQueryBuilder,
 }) => {
   const [leftPaneTab, setLeftPaneTab] = useState<'elements' | 'cmdInterface'>('elements');
   const [rightPaneTab, setRightPaneTab] = useState<'attrs' | 'cmds' | 'params'>('attrs');
@@ -777,6 +783,7 @@ export const FormEditor: React.FC<FormEditorProps> = ({
             onSave={onSaveAll}
             onOpenSyntaxHelp={onOpenSyntaxHelp}
             onCtrlClickSymbol={onCtrlClickSymbol}
+            onOpenQueryBuilder={onOpenQueryBuilder}
           />
         </div>
       )}

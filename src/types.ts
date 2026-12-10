@@ -128,6 +128,26 @@ export interface MetadataTabularSectionProps {
   attributes: MetadataAttributeProps[];
 }
 
+export interface MetadataFormProps {
+  objectXmlPath: string;
+  objectName: string;
+  categoryLabel: string;
+  formMetaXmlPath: string;
+  formXmlPath: string;
+  modulePath: string;
+  uuid: string;
+  originalName: string;
+  name: string;
+  synonym: string;
+  comment: string;
+  formType: string;
+  includeHelpInContents: boolean;
+  usePurposes: string[];
+  extendedPresentation: string;
+  explanation: string;
+  isLocked: boolean;
+}
+
 export interface MetadataSubsystemEntry {
   name: string;
   synonym: string;
@@ -337,6 +357,7 @@ export interface MetadataObjectModel {
   enumValues: { uuid: string; name: string; synonym: string; comment: string }[];
   forms: { name: string; synonym: string; formXmlPath: string; modulePath: string }[];
   modules: { label: string; kind: string; filePath: string; exists: boolean }[];
+  rawProps?: Record<string, string | boolean | string[]>;
   isLocked: boolean;
 }
 
@@ -554,9 +575,31 @@ export interface GitDiffResult {
   commitHash?: string;
 }
 
+export interface QueryBuilderTabPayload {
+  sourceTabId: string;
+  sourceTabTitle: string;
+  mode: 'query-only' | 'with-processing';
+  initialQueryText: string;
+  existingLiteral: {
+    found: boolean;
+    looksLikeQuery: boolean;
+    queryText: string;
+    startLine: number;
+    startCol: number;
+    endLine: number;
+    endCol: number;
+    indent: string;
+    isQueryTextAssignment: boolean;
+  };
+  cursorLine: number;
+  cursorColumn: number;
+  lineIndent: string;
+  linePrefixIsBlank: boolean;
+}
+
 export interface EditorTab {
   id: string;
-  kind: 'bsl' | 'form' | 'text' | 'extensions' | 'doc' | 'diff' | 'metadata' | 'releases';
+  kind: 'bsl' | 'form' | 'text' | 'extensions' | 'doc' | 'diff' | 'metadata' | 'releases' | 'query-builder';
   title: string;
   subtitle?: string;
   filePath: string;
@@ -569,6 +612,7 @@ export interface EditorTab {
   savedFormJson?: string;
   docPayload?: SymbolDocPayload;
   diffPayload?: GitDiffResult;
+  queryBuilderPayload?: QueryBuilderTabPayload;
   isLocked: boolean;
   editUnlocked: boolean;
   hasBom: boolean;
@@ -684,6 +728,14 @@ declare global {
       saveForm: (model: FormModel) => Promise<string>;
       saveMetadataAttribute: (attr: MetadataAttributeProps) => Promise<boolean>;
       saveMetadataTabularSection: (ts: MetadataTabularSectionProps) => Promise<boolean>;
+      loadMetadataFormProps: (
+        objectXmlPath: string,
+        formName: string,
+        objectName: string,
+        categoryLabel: string,
+        isLocked: boolean
+      ) => Promise<MetadataFormProps>;
+      saveMetadataFormProps: (props: MetadataFormProps) => Promise<MetadataFormProps>;
       createMetadataObject: (
         sourceSet: SourceSetInfo,
         category: MetadataCategoryKey,
@@ -695,8 +747,29 @@ declare global {
       ) => Promise<{ renamed: boolean; newXmlPath: string; newDirPath: string }>;
       addMetadataChild: (
         objectXmlPath: string,
-        kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue' | 'Form' | 'Module',
-        options?: { tabularSectionName?: string; name?: string; moduleKind?: string }
+        kind:
+          | 'Attribute'
+          | 'Dimension'
+          | 'Resource'
+          | 'TabularSection'
+          | 'EnumValue'
+          | 'Form'
+          | 'Module'
+          | 'Command'
+          | 'Template'
+          | 'AddressingAttribute',
+        options?: {
+          tabularSectionName?: string;
+          name?: string;
+          synonym?: string;
+          comment?: string;
+          moduleKind?: string;
+          formPurpose?: 'object' | 'list' | 'choice' | 'folder' | 'folderChoice' | 'record' | 'arbitrary';
+          setAsDefault?: boolean;
+          selectedAttributes?: string[];
+          selectedTabularSections?: { name: string; columns: string[] }[];
+          templateType?: string;
+        }
       ) => Promise<{ uuid?: string; name: string; filePath?: string; formXmlPath?: string; modulePath?: string }>;
       deleteMetadataChild: (
         objectXmlPath: string,

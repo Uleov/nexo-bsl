@@ -2,9 +2,31 @@ import React, { useEffect, useRef, useState } from 'react';
 import Editor, { OnMount } from '@monaco-editor/react';
 import * as monaco from 'monaco-editor';
 import { ensureBslLanguageRegistered } from '../bsl/bslLanguage';
+import { extractQueryAtCursor, ExtractedQueryLiteral } from '../bsl/queryParser';
 import { BslProblem } from '../types';
 
 ensureBslLanguageRegistered();
+
+export interface EditorInsertRequest {
+  text: string;
+  seq: number;
+  replaceRange?: {
+    startLineNumber: number;
+    startColumn: number;
+    endLineNumber: number;
+    endColumn: number;
+  };
+}
+
+export interface QueryBuilderOpenRequest {
+  mode: 'query-only' | 'with-processing';
+  initialQueryText: string;
+  existingLiteral: ExtractedQueryLiteral;
+  cursorLine: number;
+  cursorColumn: number;
+  lineIndent: string;
+  linePrefixIsBlank: boolean;
+}
 
 interface BslEditorPaneProps {
   value: string;
@@ -13,12 +35,13 @@ interface BslEditorPaneProps {
   readOnly: boolean;
   scrollToLine?: number;
   problems?: BslProblem[];
-  insertRequest?: { text: string; seq: number } | null;
+  insertRequest?: EditorInsertRequest | null;
   onChange: (newValue: string) => void;
   onCursorChange?: (line: number, column: number) => void;
   onSave?: () => void;
   onOpenSyntaxHelp?: (wordAtCursor: string) => void;
   onCtrlClickSymbol?: (symbolName: string, ownerName?: string) => void;
+  onOpenQueryBuilder?: (req: QueryBuilderOpenRequest) => void;
 }
 
 export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
@@ -34,6 +57,7 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
   onSave,
   onOpenSyntaxHelp,
   onCtrlClickSymbol,
+  onOpenQueryBuilder,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
@@ -44,6 +68,11 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
     hasSelection: boolean;
     word: string;
     owner?: string;
+    cursorLine: number;
+    cursorColumn: number;
+    lineIndent: string;
+    linePrefixIsBlank: boolean;
+    queryLiteral: ExtractedQueryLiteral;
   } | null>(null);
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
@@ -74,14 +103,39 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
     if (!editor) return;
     const model = editor.getModel();
     const sel = editor.getSelection();
-    const pos = editor.getPosition();
     const hasSelection = Boolean(sel && !sel.isEmpty());
+    const hitPos = editor.getTargetAtClientPoint(e.clientX, e.clientY)?.position ?? null;
+    const pos = (!hasSelection && hitPos) ? hitPos : editor.getPosition();
+    if (!hasSelection && hitPos) {
+      editor.setPosition(hitPos);
+    }
     let word = '';
     let owner: string | undefined;
+    let lineIndent = '';
+    let linePrefixIsBlank = true;
+    const cursorLine = pos?.lineNumber ?? 1;
+    const cursorColumn = pos?.column ?? 1;
+    let queryLiteral: ExtractedQueryLiteral = {
+      found: false,
+      looksLikeQuery: false,
+      queryText: '',
+      startLine: cursorLine,
+      startCol: cursorColumn,
+      endLine: cursorLine,
+      endCol: cursorColumn,
+      indent: '',
+      isQueryTextAssignment: false,
+    };
+
     if (model && pos) {
+      const line = model.getLineContent(pos.lineNumber);
+      lineIndent = line.match(/^(\s*)/)?.[1] ?? '';
+      linePrefixIsBlank = line.slice(0, Math.max(0, pos.column - 1)).trim() === '';
+      if (language === 'bsl') {
+        queryLiteral = extractQueryAtCursor(model.getValue(), pos.lineNumber, pos.column);
+      }
       const w = model.getWordAtPosition(pos);
       if (w?.word) {
-        const line = model.getLineContent(pos.lineNumber);
         const beforeWord = line.slice(0, w.startColumn - 1);
         const prevChar = beforeWord.slice(-1);
         word = prevChar === '&' ? `&${w.word}` : w.word;
@@ -89,11 +143,22 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
         owner = ownerMatch ? ownerMatch[1] : undefined;
       }
     }
-    const menuW = 265;
-    const menuH = 310;
+    const menuW = 305;
+    const menuH = 395;
     const x = Math.min(e.clientX, Math.max(8, window.innerWidth - menuW - 8));
     const y = Math.min(e.clientY, Math.max(8, window.innerHeight - menuH - 8));
-    setCtxMenu({ x, y, hasSelection, word, owner });
+    setCtxMenu({
+      x,
+      y,
+      hasSelection,
+      word,
+      owner,
+      cursorLine,
+      cursorColumn,
+      lineIndent,
+      linePrefixIsBlank,
+      queryLiteral,
+    });
   };
 
   const runCopy = async () => {
@@ -221,11 +286,18 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
   useEffect(() => {
     const editor = editorRef.current;
     if (!editor || !insertRequest?.text || readOnly) return;
-    const selection = editor.getSelection();
-    if (!selection) return;
-    editor.executeEdits('syntax-assistant', [
+    const targetRange = insertRequest.replaceRange
+      ? new monaco.Range(
+          insertRequest.replaceRange.startLineNumber,
+          insertRequest.replaceRange.startColumn,
+          insertRequest.replaceRange.endLineNumber,
+          insertRequest.replaceRange.endColumn
+        )
+      : editor.getSelection();
+    if (!targetRange) return;
+    editor.executeEdits('nexo-insert', [
       {
-        range: selection,
+        range: targetRange,
         text: insertRequest.text,
         forceMoveMarkers: true,
       },
@@ -342,6 +414,56 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
               <span>Синтаксис-помощник</span>
               <span className="onec-ctx-key">F1</span>
             </div>
+          )}
+          {language === 'bsl' && onOpenQueryBuilder && (
+            <>
+              <div className="onec-ctx-sep" />
+              <div
+                className={`onec-ctx-item ${readOnly ? 'disabled' : ''}`}
+                onClick={() => {
+                  if (readOnly) return;
+                  const snap = ctxMenu;
+                  setCtxMenu(null);
+                  onOpenQueryBuilder({
+                    mode: 'query-only',
+                    initialQueryText:
+                      snap.queryLiteral.found && snap.queryLiteral.looksLikeQuery
+                        ? snap.queryLiteral.queryText
+                        : '',
+                    existingLiteral: snap.queryLiteral,
+                    cursorLine: snap.cursorLine,
+                    cursorColumn: snap.cursorColumn,
+                    lineIndent: snap.lineIndent,
+                    linePrefixIsBlank: snap.linePrefixIsBlank,
+                  });
+                }}
+              >
+                <span>Конструктор запроса...</span>
+              </div>
+              <div
+                className={`onec-ctx-item ${readOnly ? 'disabled' : ''}`}
+                onClick={() => {
+                  if (readOnly) return;
+                  const snap = ctxMenu;
+                  setCtxMenu(null);
+                  onOpenQueryBuilder({
+                    mode: 'with-processing',
+                    initialQueryText:
+                      snap.queryLiteral.found && snap.queryLiteral.looksLikeQuery
+                        ? snap.queryLiteral.queryText
+                        : '',
+                    existingLiteral: snap.queryLiteral,
+                    cursorLine: snap.cursorLine,
+                    cursorColumn: snap.cursorColumn,
+                    lineIndent: snap.lineIndent,
+                    linePrefixIsBlank: snap.linePrefixIsBlank,
+                  });
+                }}
+              >
+                <span>Конструктор запроса с обработкой результата...</span>
+              </div>
+              <div className="onec-ctx-sep" />
+            </>
           )}
           <div
             className={`onec-ctx-item ${readOnly ? 'disabled' : ''}`}

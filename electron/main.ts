@@ -19,8 +19,10 @@ import {
   createMetadataObject,
   deleteMetadataChild,
   deleteMetadataObject,
+  loadMetadataFormProps,
   loadMetadataObjectModel,
   saveMetadataAttributePropsFull,
+  saveMetadataFormProps,
   saveMetadataObjectModel,
   saveMetadataTabularSectionProps,
 } from './metadataEditor';
@@ -68,6 +70,7 @@ import {
 let mainWindow: BrowserWindow | null = null;
 let activeWatcher: fs.FSWatcher | null = null;
 const watchDebounceTimers = new Map<string, NodeJS.Timeout>();
+const watchFileSignatures = new Map<string, string>();
 
 function startProjectWatcher(rootPath: string): void {
   if (activeWatcher) {
@@ -80,6 +83,7 @@ function startProjectWatcher(rootPath: string): void {
   }
   for (const t of watchDebounceTimers.values()) clearTimeout(t);
   watchDebounceTimers.clear();
+  watchFileSignatures.clear();
 
   try {
     activeWatcher = fs.watch(rootPath, { recursive: true }, (eventType, filename) => {
@@ -94,9 +98,26 @@ function startProjectWatcher(rootPath: string): void {
 
       const timer = setTimeout(() => {
         watchDebounceTimers.delete(fullPath);
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('ide:fileChanged', { filePath: fullPath, eventType });
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+
+        // Ignore spurious Windows NTFS change events triggered by file reads (atime / Defender)
+        if (eventType === 'change') {
+          try {
+            const st = fs.statSync(fullPath);
+            // Only emit if mtime was actually modified recently (within last 15s) or signature changed from a known value
+            const sig = `${Math.floor(st.mtimeMs)}:${st.size}`;
+            const prevSig = watchFileSignatures.get(fullPath.toLowerCase());
+            watchFileSignatures.set(fullPath.toLowerCase(), sig);
+            if (prevSig === sig) return;
+            if (!prevSig && Date.now() - st.mtimeMs > 15000) return;
+          } catch {
+            // file may have been removed; fall through
+          }
+        } else {
+          watchFileSignatures.delete(fullPath.toLowerCase());
         }
+
+        mainWindow.webContents.send('ide:fileChanged', { filePath: fullPath, eventType });
       }, 220);
       watchDebounceTimers.set(fullPath, timer);
     });
@@ -237,6 +258,24 @@ function registerIpc(): void {
   });
 
   ipcMain.handle(
+    'ide:loadMetadataFormProps',
+    async (
+      _e,
+      objectXmlPath: string,
+      formName: string,
+      objectName: string,
+      categoryLabel: string,
+      isLocked: boolean
+    ) => {
+      return loadMetadataFormProps(objectXmlPath, formName, objectName, categoryLabel, isLocked);
+    }
+  );
+
+  ipcMain.handle('ide:saveMetadataFormProps', async (_e, props) => {
+    return saveMetadataFormProps(props);
+  });
+
+  ipcMain.handle(
     'ide:createMetadataObject',
     async (_e, sourceSet: SourceSetInfo, category: MetadataCategoryKey, customName?: string) => {
       return createMetadataObject(sourceSet, category, customName);
@@ -256,8 +295,29 @@ function registerIpc(): void {
     async (
       _e,
       objectXmlPath: string,
-      kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue' | 'Form' | 'Module',
-      options?: { tabularSectionName?: string; name?: string; moduleKind?: string }
+      kind:
+        | 'Attribute'
+        | 'Dimension'
+        | 'Resource'
+        | 'TabularSection'
+        | 'EnumValue'
+        | 'Form'
+        | 'Module'
+        | 'Command'
+        | 'Template'
+        | 'AddressingAttribute',
+      options?: {
+        tabularSectionName?: string;
+        name?: string;
+        synonym?: string;
+        comment?: string;
+        moduleKind?: string;
+        formPurpose?: 'object' | 'list' | 'choice' | 'folder' | 'folderChoice' | 'record' | 'arbitrary';
+        setAsDefault?: boolean;
+        selectedAttributes?: string[];
+        selectedTabularSections?: { name: string; columns: string[] }[];
+        templateType?: string;
+      }
     ) => {
       return addMetadataChild(objectXmlPath, kind, options);
     }

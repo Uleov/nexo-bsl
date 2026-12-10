@@ -11,6 +11,7 @@ import {
   JournalColumnInfo,
   MetadataAttributeProps,
   MetadataCategoryKey,
+  MetadataFormProps,
   MetadataObjectModel,
   MetadataSubsystemEntry,
   MetadataTabularSectionProps,
@@ -1627,6 +1628,51 @@ export async function loadMetadataObjectModel(
     styleItemValue: typeof props.Value === 'string' ? props.Value : String((props.Value as Record<string, unknown>)?.['#text'] ?? ''),
     languageCode: String(props.LanguageCode ?? 'ru'),
     botPredefined: String(props.Predefined ?? 'false') === 'true',
+    rawProps: (() => {
+      const out: Record<string, string | boolean | string[]> = {};
+      const RU_TAGS = new Set([
+        'Synonym',
+        'ObjectPresentation',
+        'ExtendedObjectPresentation',
+        'ListPresentation',
+        'ExtendedListPresentation',
+        'RecordPresentation',
+        'ExtendedRecordPresentation',
+        'ExtendedPresentation',
+        'Explanation',
+        'ToolTip',
+      ]);
+      const XR_LIST_TAGS = new Set([
+        'InputByString',
+        'BasedOn',
+        'Owners',
+        'RegisterRecords',
+        'DataLockFields',
+        'RegisteredDocuments',
+        'Content',
+        'Use',
+        'BaseCalculationTypes',
+      ]);
+      for (const [k, v] of Object.entries(props)) {
+        if (k.startsWith('@_') || k === 'StandardAttributes' || k === 'Characteristics' || k === 'StandardTabularSections' || k === 'Type' || k === 'Source' || k === 'Picture' || k === 'UsePurposes' || k === 'XDTOPackages') {
+          continue;
+        }
+        if (RU_TAGS.has(k)) {
+          out[k] = getRuText(v);
+        } else if (XR_LIST_TAGS.has(k)) {
+          out[k] = readXrItems(v);
+        } else if (v === 'true' || v === true) {
+          out[k] = true;
+        } else if (v === 'false' || v === false) {
+          out[k] = false;
+        } else if (typeof v === 'string' || typeof v === 'number') {
+          out[k] = String(v);
+        } else if (v === null || v === undefined || v === '') {
+          out[k] = '';
+        }
+      }
+      return out;
+    })(),
     subsystems,
     attributes,
     dimensions,
@@ -2107,6 +2153,51 @@ export async function saveMetadataObjectModel(
     setSimple('Predefined', String(Boolean(model.botPredefined)));
   }
 
+  // Sync any universal rawProps edited in the full 1C PropertyPalette
+  if (model.rawProps) {
+    const RU_TAGS = new Set([
+      'Synonym',
+      'ObjectPresentation',
+      'ExtendedObjectPresentation',
+      'ListPresentation',
+      'ExtendedListPresentation',
+      'RecordPresentation',
+      'ExtendedRecordPresentation',
+      'ExtendedPresentation',
+      'Explanation',
+      'ToolTip',
+    ]);
+    const XR_LIST_TAGS = new Set([
+      'InputByString',
+      'BasedOn',
+      'Owners',
+      'RegisterRecords',
+      'DataLockFields',
+      'RegisteredDocuments',
+      'Content',
+      'Use',
+      'BaseCalculationTypes',
+    ]);
+    for (const [k, val] of Object.entries(model.rawProps)) {
+      if (k === 'Name' || k === 'Synonym' || k === 'Comment') continue;
+      if (RU_TAGS.has(k)) {
+        setRu(k, String(val ?? ''));
+      } else if (XR_LIST_TAGS.has(k)) {
+        const arr = Array.isArray(val)
+          ? val
+          : String(val ?? '')
+              .split(/[,;\r\n]+/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+        setXrItems(k, arr, k === 'InputByString' ? 'xr:Field' : 'xr:MDObjectRef');
+      } else if (typeof val === 'boolean') {
+        setSimple(k, String(val));
+      } else {
+        setSimple(k, String(val ?? ''));
+      }
+    }
+  }
+
   // Auto-generate missing BSL handlers for HTTPService methods & WebService operations
   if (model.category === 'HTTPServices' && model.urlTemplates) {
     const modPath = path.join(model.dirPath, 'Ext', 'Module.bsl');
@@ -2376,8 +2467,29 @@ export async function saveMetadataTabularSectionProps(ts: MetadataTabularSection
 
 export async function addMetadataChild(
   objectXmlPath: string,
-  kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue' | 'Form' | 'Module',
-  options?: { tabularSectionName?: string; name?: string; moduleKind?: string }
+  kind:
+    | 'Attribute'
+    | 'Dimension'
+    | 'Resource'
+    | 'TabularSection'
+    | 'EnumValue'
+    | 'Form'
+    | 'Module'
+    | 'Command'
+    | 'Template'
+    | 'AddressingAttribute',
+  options?: {
+    tabularSectionName?: string;
+    name?: string;
+    synonym?: string;
+    comment?: string;
+    moduleKind?: string;
+    formPurpose?: 'object' | 'list' | 'choice' | 'folder' | 'folderChoice' | 'record' | 'arbitrary';
+    setAsDefault?: boolean;
+    selectedAttributes?: string[];
+    selectedTabularSections?: { name: string; columns: string[] }[];
+    templateType?: string;
+  }
 ): Promise<{ uuid?: string; name: string; filePath?: string; formXmlPath?: string; modulePath?: string }> {
   const objDir = path.join(path.dirname(objectXmlPath), path.basename(objectXmlPath, '.xml'));
 
@@ -2458,6 +2570,9 @@ export async function addMetadataChild(
     Resource: 'Ресурс',
     TabularSection: 'ТабличнаяЧасть',
     EnumValue: 'ЗначениеПеречисления',
+    Command: 'Команда',
+    Template: 'Макет',
+    AddressingAttribute: 'РеквизитАдресации',
     Form: objTag === 'Catalog' ? 'ФормаЭлемента' : objTag === 'Document' ? 'ФормаДокумента' : 'Форма',
   };
   let name = (options?.name ?? '').trim();
@@ -2475,7 +2590,30 @@ export async function addMetadataChild(
   const uuid = crypto.randomUUID();
 
   if (kind === 'Form') {
-    container.push({ Form: [{ '#text': name }] });
+    if (!existingNames.has(name)) {
+      container.push({ Form: [{ '#text': name }] });
+    }
+    const purpose = options?.formPurpose ?? 'object';
+    if (options?.setAsDefault && objProps) {
+      const propsCh = chOf(objProps, 'Properties');
+      let defaultFormTag = 'DefaultForm';
+      if (objTag === 'Document' || objTag === 'Catalog' || objTag === 'ExchangePlan' || objTag === 'ChartOfCharacteristicTypes' || objTag === 'ChartOfAccounts' || objTag === 'ChartOfCalculationTypes' || objTag === 'BusinessProcess' || objTag === 'Task') {
+        if (purpose === 'object') defaultFormTag = 'DefaultObjectForm';
+        else if (purpose === 'list') defaultFormTag = 'DefaultListForm';
+        else if (purpose === 'choice') defaultFormTag = 'DefaultChoiceForm';
+        else if (purpose === 'folder') defaultFormTag = 'DefaultFolderForm';
+        else if (purpose === 'folderChoice') defaultFormTag = 'DefaultFolderChoiceForm';
+      } else if (objTag === 'InformationRegister') {
+        defaultFormTag = purpose === 'list' ? 'DefaultListForm' : 'DefaultRecordForm';
+      } else if (objTag === 'AccumulationRegister' || objTag === 'AccountingRegister' || objTag === 'CalculationRegister' || objTag === 'Enum') {
+        defaultFormTag = purpose === 'choice' ? 'DefaultChoiceForm' : 'DefaultListForm';
+      }
+      const formRef = `${objTag}.${objName}.Form.${name}`;
+      const existingDef = findCh(propsCh, defaultFormTag);
+      if (existingDef) existingDef[defaultFormTag] = [{ '#text': formRef }];
+      else propsCh.push({ [defaultFormTag]: [{ '#text': formRef }] });
+    }
+
     let out = builder.build(ast);
     if (!out.startsWith('<?xml')) out = `${MD_XML_HEADER}\r\n` + out;
     await fsp.writeFile(objectXmlPath, out, 'utf8');
@@ -2486,14 +2624,16 @@ export async function addMetadataChild(
     const formModDir = path.join(formExtDir, 'Form');
     await fsp.mkdir(formModDir, { recursive: true });
 
+    const formSynonym = (options?.synonym ?? '').trim() || humanizeSynonym(name);
+    const formComment = (options?.comment ?? '').trim();
     const formMetaXml =
       `${MD_XML_HEADER}\r\n` +
       `<MetaDataObject ${MD_ROOT_ATTRS}>\r\n` +
       `\t<Form uuid="${uuid}">\r\n` +
       `\t\t<Properties>\r\n` +
       `\t\t\t<Name>${escXml(name)}</Name>\r\n` +
-      `${ruXmlTag('Synonym', humanizeSynonym(name))}\r\n` +
-      `\t\t\t<Comment/>\r\n` +
+      `${ruXmlTag('Synonym', formSynonym)}\r\n` +
+      (formComment ? `\t\t\t<Comment>${escXml(formComment)}</Comment>\r\n` : `\t\t\t<Comment/>\r\n`) +
       `\t\t\t<FormType>Managed</FormType>\r\n` +
       `\t\t\t<IncludeHelpInContents>false</IncludeHelpInContents>\r\n` +
       `\t\t\t<UsePurposes>\r\n` +
@@ -2507,31 +2647,148 @@ export async function addMetadataChild(
       `</MetaDataObject>\r\n`;
     await fsp.writeFile(path.join(formsDir, `${name}.xml`), formMetaXml, 'utf8');
 
-    const mainType =
-      objTag === 'Catalog'
-        ? `cfg:CatalogObject.${objName}`
+    const isListLike = purpose === 'list' || purpose === 'choice' || purpose === 'folderChoice';
+    const isArbitrary = purpose === 'arbitrary';
+    const selectedAttrs = options?.selectedAttributes ?? [];
+    const selectedTs = options?.selectedTabularSections ?? [];
+
+    let nextId = 1;
+    const allocId = () => nextId++;
+    let childItemsXml = '';
+    let attributesXml = '';
+    let extraFormProps = '';
+
+    if (isListLike) {
+      if (purpose === 'choice' || purpose === 'folderChoice') {
+        extraFormProps += `\t<WindowOpeningMode>LockOwnerWindow</WindowOpeningMode>\r\n`;
+      }
+      const tblId = allocId();
+      const ctxId = allocId();
+      const barId = allocId();
+      const searchId = allocId();
+      const cols = selectedAttrs.length > 0
+        ? selectedAttrs
         : objTag === 'Document'
-          ? `cfg:DocumentObject.${objName}`
-          : objTag === 'DataProcessor'
-            ? `cfg:DataProcessorObject.${objName}`
-            : objTag === 'Report'
-              ? `cfg:ReportObject.${objName}`
-              : 'xs:string';
+          ? ['Дата', 'Номер']
+          : objTag === 'Catalog'
+            ? ['Наименование', 'Код']
+            : ['Ссылка'];
+      const colLines = cols.map((colName) => {
+        const cid = allocId();
+        const tid = allocId();
+        return (
+          `\t\t\t\t<LabelField name="${escXml(colName)}" id="${cid}">\r\n` +
+          `\t\t\t\t\t<DataPath>Список.${escXml(colName)}</DataPath>\r\n` +
+          `\t\t\t\t\t<ContextMenu name="${escXml(colName)}КонтекстноеМеню" id="${allocId()}"/>\r\n` +
+          `\t\t\t\t\t<ExtendedTooltip name="${escXml(colName)}РасширеннаяПодсказка" id="${tid}"/>\r\n` +
+          `\t\t\t\t</LabelField>`
+        );
+      });
+      childItemsXml =
+        `\t<ChildItems>\r\n` +
+        `\t\t<Table name="Список" id="${tblId}">\r\n` +
+        `\t\t\t<Representation>List</Representation>\r\n` +
+        `\t\t\t<DataPath>Список</DataPath>\r\n` +
+        `\t\t\t<ContextMenu name="СписокКонтекстноеМеню" id="${ctxId}"/>\r\n` +
+        `\t\t\t<AutoCommandBar name="СписокКоманднаяПанель" id="${barId}"/>\r\n` +
+        `\t\t\t<SearchStringAddition name="СписокСтрокаПоиска" id="${searchId}"/>\r\n` +
+        `\t\t\t<ChildItems>\r\n` +
+        `${colLines.join('\r\n')}\r\n` +
+        `\t\t\t</ChildItems>\r\n` +
+        `\t\t</Table>\r\n` +
+        `\t</ChildItems>\r\n`;
+      attributesXml =
+        `\t<Attributes>\r\n` +
+        `\t\t<Attribute name="Список" id="1">\r\n` +
+        `\t\t\t<Type>\r\n` +
+        `\t\t\t\t<v8:Type>cfg:DynamicList</v8:Type>\r\n` +
+        `\t\t\t</Type>\r\n` +
+        `\t\t\t<MainAttribute>true</MainAttribute>\r\n` +
+        `\t\t\t<Settings xsi:type="DynamicList">\r\n` +
+        `\t\t\t\t<ManualQuery>false</ManualQuery>\r\n` +
+        `\t\t\t\t<DynamicDataRead>true</DynamicDataRead>\r\n` +
+        `\t\t\t\t<MainTable>${escXml(objTag)}.${escXml(objName)}</MainTable>\r\n` +
+        `\t\t\t\t<ListSettings/>\r\n` +
+        `\t\t\t</Settings>\r\n` +
+        `\t\t</Attribute>\r\n` +
+        `\t</Attributes>\r\n`;
+    } else if (!isArbitrary) {
+      const mainAttrName = objTag === 'InformationRegister' ? 'Запись' : 'Объект';
+      const mainTypeMap: Record<string, string> = {
+        Catalog: `cfg:CatalogObject.${objName}`,
+        Document: `cfg:DocumentObject.${objName}`,
+        DataProcessor: `cfg:DataProcessorObject.${objName}`,
+        Report: `cfg:ReportObject.${objName}`,
+        ExchangePlan: `cfg:ExchangePlanObject.${objName}`,
+        ChartOfCharacteristicTypes: `cfg:ChartOfCharacteristicTypesObject.${objName}`,
+        ChartOfAccounts: `cfg:ChartOfAccountsObject.${objName}`,
+        ChartOfCalculationTypes: `cfg:ChartOfCalculationTypesObject.${objName}`,
+        BusinessProcess: `cfg:BusinessProcessObject.${objName}`,
+        Task: `cfg:TaskObject.${objName}`,
+        InformationRegister: `cfg:InformationRegisterRecordManager.${objName}`,
+        Constant: `cfg:ConstantsSet`,
+      };
+      const mainType = mainTypeMap[objTag] ?? 'xs:string';
+      const itemLines: string[] = [];
+      for (const attrName of selectedAttrs) {
+        const fid = allocId();
+        const ctxId = allocId();
+        const tipId = allocId();
+        itemLines.push(
+          `\t\t<InputField name="${escXml(attrName)}" id="${fid}">\r\n` +
+            `\t\t\t<DataPath>${mainAttrName}.${escXml(attrName)}</DataPath>\r\n` +
+            `\t\t\t<ContextMenu name="${escXml(attrName)}КонтекстноеМеню" id="${ctxId}"/>\r\n` +
+            `\t\t\t<ExtendedTooltip name="${escXml(attrName)}РасширеннаяПодсказка" id="${tipId}"/>\r\n` +
+            `\t\t</InputField>`
+        );
+      }
+      for (const ts of selectedTs) {
+        const tid = allocId();
+        const ctxId = allocId();
+        const barId = allocId();
+        const colXml = ts.columns.map((cn) => {
+          const cid = allocId();
+          return (
+            `\t\t\t\t<InputField name="${escXml(ts.name)}${escXml(cn)}" id="${cid}">\r\n` +
+            `\t\t\t\t\t<DataPath>${mainAttrName}.${escXml(ts.name)}.${escXml(cn)}</DataPath>\r\n` +
+            `\t\t\t\t\t<ContextMenu name="${escXml(ts.name)}${escXml(cn)}КонтекстноеМеню" id="${allocId()}"/>\r\n` +
+            `\t\t\t\t\t<ExtendedTooltip name="${escXml(ts.name)}${escXml(cn)}РасширеннаяПодсказка" id="${allocId()}"/>\r\n` +
+            `\t\t\t\t</InputField>`
+          );
+        });
+        itemLines.push(
+          `\t\t<Table name="${escXml(ts.name)}" id="${tid}">\r\n` +
+            `\t\t\t<DataPath>${mainAttrName}.${escXml(ts.name)}</DataPath>\r\n` +
+            `\t\t\t<ContextMenu name="${escXml(ts.name)}КонтекстноеМеню" id="${ctxId}"/>\r\n` +
+            `\t\t\t<AutoCommandBar name="${escXml(ts.name)}КоманднаяПанель" id="${barId}"/>\r\n` +
+            (colXml.length > 0 ? `\t\t\t<ChildItems>\r\n${colXml.join('\r\n')}\r\n\t\t\t</ChildItems>\r\n` : `\t\t\t<ChildItems/>\r\n`) +
+            `\t\t</Table>`
+        );
+      }
+      childItemsXml = itemLines.length > 0 ? `\t<ChildItems>\r\n${itemLines.join('\r\n')}\r\n\t</ChildItems>\r\n` : `\t<ChildItems/>\r\n`;
+      attributesXml =
+        `\t<Attributes>\r\n` +
+        `\t\t<Attribute name="${mainAttrName}" id="1">\r\n` +
+        `\t\t\t<Type>\r\n` +
+        `\t\t\t\t<v8:Type>${escXml(mainType)}</v8:Type>\r\n` +
+        `\t\t\t</Type>\r\n` +
+        `\t\t\t<MainAttribute>true</MainAttribute>\r\n` +
+        `\t\t\t<SavedData>true</SavedData>\r\n` +
+        `\t\t</Attribute>\r\n` +
+        `\t</Attributes>\r\n`;
+    } else {
+      childItemsXml = `\t<ChildItems/>\r\n`;
+      attributesXml = `\t<Attributes/>\r\n`;
+    }
 
     const formXmlPath = path.join(formExtDir, 'Form.xml');
     const formXml =
       `${MD_XML_HEADER}\r\n` +
       `<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:dcscor="http://v8.1c.ru/8.1/data-composition-system/core" xmlns:dcsset="http://v8.1c.ru/8.1/data-composition-system/settings" xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.18">\r\n` +
+      extraFormProps +
       `\t<AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>\r\n` +
-      `\t<ChildItems/>\r\n` +
-      `\t<Attributes>\r\n` +
-      `\t\t<Attribute name="Объект" id="1">\r\n` +
-      `\t\t\t<Type>\r\n` +
-      `\t\t\t\t<v8:Type>${escXml(mainType)}</v8:Type>\r\n` +
-      `\t\t\t</Type>\r\n` +
-      `\t\t\t<MainAttribute>true</MainAttribute>\r\n` +
-      `\t\t</Attribute>\r\n` +
-      `\t</Attributes>\r\n` +
+      childItemsXml +
+      attributesXml +
       `</Form>\r\n`;
     await fsp.writeFile(formXmlPath, formXml, 'utf8');
 
@@ -2540,6 +2797,84 @@ export async function addMetadataChild(
     await fsp.writeFile(modulePath, UTF8_BOM + modStub, 'utf8');
 
     return { uuid, name, formXmlPath, modulePath };
+  }
+
+  if (kind === 'Command') {
+    container.push({
+      Command: [
+        {
+          Properties: [
+            { Name: [{ '#text': name }] },
+            {
+              Synonym: [
+                {
+                  'v8:item': [
+                    { 'v8:lang': [{ '#text': 'ru' }] },
+                    { 'v8:content': [{ '#text': humanizeSynonym(name) }] },
+                  ],
+                },
+              ],
+            },
+            { Comment: [] },
+            { Group: [{ '#text': 'FormCommandBarImportant' }] },
+            { CommandParameterType: [{ 'v8:Type': [{ '#text': `cfg:${objTag}Ref.${objName}` }] }] },
+            { ParameterUseMode: [{ '#text': 'Single' }] },
+            { ModifiesData: [{ '#text': 'false' }] },
+            { Representation: [{ '#text': 'Auto' }] },
+            { ToolTip: [] },
+            { Picture: [] },
+            { Shortcut: [] },
+          ],
+        },
+      ],
+      ':@': { '@_uuid': uuid },
+    });
+    let out = builder.build(ast);
+    if (!out.startsWith('<?xml')) out = `${MD_XML_HEADER}\r\n` + out;
+    await fsp.writeFile(objectXmlPath, out, 'utf8');
+
+    const cmdExtDir = path.join(objDir, 'Commands', name, 'Ext');
+    await fsp.mkdir(cmdExtDir, { recursive: true });
+    const cmdModPath = path.join(cmdExtDir, 'CommandModule.bsl');
+    await fsp.writeFile(
+      cmdModPath,
+      UTF8_BOM +
+        `#Область ОбработчикиСобытий\r\n\r\n&НаКлиенте\r\nПроцедура ОбработкаКоманды(ПараметрКоманды, ПараметрыВыполненияКоманды)\r\n\t\r\nКонецПроцедуры\r\n\r\n#КонецОбласти\r\n`,
+      'utf8'
+    );
+    return { uuid, name, filePath: cmdModPath };
+  }
+
+  if (kind === 'Template') {
+    container.push({ Template: [{ '#text': name }] });
+    let out = builder.build(ast);
+    if (!out.startsWith('<?xml')) out = `${MD_XML_HEADER}\r\n` + out;
+    await fsp.writeFile(objectXmlPath, out, 'utf8');
+
+    const tplType = options?.templateType || 'SpreadsheetDocument';
+    const tplDir = path.join(objDir, 'Templates');
+    const tplExtDir = path.join(tplDir, name, 'Ext');
+    await fsp.mkdir(tplExtDir, { recursive: true });
+    const tplMetaXml =
+      `${MD_XML_HEADER}\r\n` +
+      `<MetaDataObject ${MD_ROOT_ATTRS}>\r\n` +
+      `\t<Template uuid="${uuid}">\r\n` +
+      `\t\t<Properties>\r\n` +
+      `\t\t\t<Name>${escXml(name)}</Name>\r\n` +
+      `${ruXmlTag('Synonym', humanizeSynonym(name))}\r\n` +
+      `\t\t\t<Comment/>\r\n` +
+      `\t\t\t<TemplateType>${escXml(tplType)}</TemplateType>\r\n` +
+      `\t\t</Properties>\r\n` +
+      `\t</Template>\r\n` +
+      `</MetaDataObject>\r\n`;
+    await fsp.writeFile(path.join(tplDir, `${name}.xml`), tplMetaXml, 'utf8');
+    const tplExtPath = path.join(tplExtDir, 'Template.xml');
+    await fsp.writeFile(
+      tplExtPath,
+      `${MD_XML_HEADER}\r\n<document xmlns="http://v8.1c.ru/8.2/data/spreadsheet" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:v8="http://v8.1c.ru/8.1/data/core">\r\n\t<height>0</height>\r\n\t<vgRows>0</vgRows>\r\n</document>\r\n`,
+      'utf8'
+    );
+    return { uuid, name, filePath: tplExtPath };
   }
 
   if (kind === 'TabularSection') {
@@ -3264,5 +3599,233 @@ export async function borrowObjectToExtension(params: BorrowObjectParams): Promi
       : alreadyExisted
       ? `Объект «${sourceObj.name}» уже присутствует в расширении «${targetExtName}».`
       : `Объект «${sourceObj.name}» добавлен в расширение «${targetExtName}».`,
+  };
+}
+
+export async function loadMetadataFormProps(
+  objectXmlPath: string,
+  formName: string,
+  objectName: string,
+  categoryLabel: string,
+  isLocked: boolean
+): Promise<MetadataFormProps> {
+  const objDir = objectXmlPath.replace(/\.xml$/i, '');
+  const formMetaXmlPath = path.join(objDir, 'Forms', `${formName}.xml`);
+  const formXmlPath = path.join(objDir, 'Forms', formName, 'Ext', 'Form.xml');
+  const modulePath = path.join(objDir, 'Forms', formName, 'Ext', 'Form', 'Module.bsl');
+
+  const result: MetadataFormProps = {
+    objectXmlPath,
+    objectName,
+    categoryLabel,
+    formMetaXmlPath,
+    formXmlPath,
+    modulePath,
+    uuid: '',
+    originalName: formName,
+    name: formName,
+    synonym: humanizeSynonym(formName),
+    comment: '',
+    formType: 'Managed',
+    includeHelpInContents: false,
+    usePurposes: ['PlatformApplication'],
+    extendedPresentation: '',
+    explanation: '',
+    isLocked,
+  };
+
+  if (!fs.existsSync(formMetaXmlPath)) {
+    return result;
+  }
+
+  try {
+    const raw = await fsp.readFile(formMetaXmlPath, 'utf8');
+    const parsed = makeObjectParser().parse(raw) as Record<string, unknown>;
+    const mdo = (parsed.MetaDataObject ?? {}) as Record<string, unknown>;
+    const formNode = (mdo.Form ?? {}) as Record<string, unknown>;
+    const props = (formNode.Properties ?? {}) as Record<string, unknown>;
+
+    result.uuid = String(formNode['@_uuid'] ?? '');
+    result.name = String(props.Name ?? formName);
+    result.originalName = result.name;
+    result.synonym = getRuText(props.Synonym);
+    result.comment = typeof props.Comment === 'string' ? props.Comment : '';
+    result.formType = String(props.FormType ?? 'Managed');
+    result.includeHelpInContents = String(props.IncludeHelpInContents ?? 'false') === 'true';
+    result.extendedPresentation = getRuText(props.ExtendedPresentation);
+    result.explanation = getRuText(props.Explanation);
+
+    const up = props.UsePurposes as Record<string, unknown> | undefined;
+    if (up) {
+      const vals = asArray(up['v8:Value'] ?? up['Value']).map((v) =>
+        typeof v === 'string' ? v : String((v as Record<string, unknown>)['#text'] ?? '')
+      ).filter(Boolean);
+      if (vals.length > 0) result.usePurposes = vals;
+    }
+  } catch {
+    // keep defaults if XML is incomplete
+  }
+
+  return result;
+}
+
+export async function saveMetadataFormProps(input: MetadataFormProps): Promise<MetadataFormProps> {
+  const newName = input.name.trim();
+  if (!newName || !/^[А-Яа-яЁёA-Za-z_][А-Яа-яЁёA-Za-z0-9_]*$/.test(newName)) {
+    throw new Error(`Недопустимое имя формы «${input.name}». Используйте только буквы, цифры и подчёркивание.`);
+  }
+
+  const objDir = input.objectXmlPath.replace(/\.xml$/i, '');
+  const formsDir = path.join(objDir, 'Forms');
+  let metaPath = input.formMetaXmlPath;
+  let formDir = path.join(formsDir, input.originalName);
+  let formXmlPath = input.formXmlPath;
+  let modulePath = input.modulePath;
+
+  const renamed = newName !== input.originalName;
+  if (renamed) {
+    const nextMetaPath = path.join(formsDir, `${newName}.xml`);
+    const nextFormDir = path.join(formsDir, newName);
+    if (fs.existsSync(nextMetaPath) || fs.existsSync(nextFormDir)) {
+      throw new Error(`Форма с именем «${newName}» уже существует.`);
+    }
+    if (fs.existsSync(metaPath)) {
+      await fsp.rename(metaPath, nextMetaPath);
+    }
+    if (fs.existsSync(formDir)) {
+      await fsp.rename(formDir, nextFormDir);
+    }
+    metaPath = nextMetaPath;
+    formDir = nextFormDir;
+    formXmlPath = path.join(nextFormDir, 'Ext', 'Form.xml');
+    modulePath = path.join(nextFormDir, 'Ext', 'Form', 'Module.bsl');
+
+    // Update parent object XML: <Form> and Default*Form / Auxiliary*Form references
+    if (fs.existsSync(input.objectXmlPath)) {
+      const rawObj = await fsp.readFile(input.objectXmlPath, 'utf8');
+      const parser = makeOrderedParser();
+      const builder = makeOrderedBuilder();
+      const ast = parser.parse(rawObj) as OrdNode[];
+      const mdo = ast.find((n) => tagOf(n) === 'MetaDataObject');
+      const objNode = mdo
+        ? chOf(mdo, 'MetaDataObject').find((n) => {
+            const t = tagOf(n);
+            return t && t !== '#text';
+          })
+        : undefined;
+      if (objNode) {
+        const objCh = chOf(objNode);
+        const propsNode = findCh(objCh, 'Properties');
+        if (propsNode) {
+          const propsCh = chOf(propsNode, 'Properties');
+          const oldSuffix = `.Form.${input.originalName}`;
+          const newSuffix = `.Form.${newName}`;
+          for (const p of propsCh) {
+            const t = tagOf(p);
+            if (!t) continue;
+            const arr = chOf(p, t);
+            if (arr.length === 1 && typeof arr[0]['#text'] === 'string' && arr[0]['#text'].endsWith(oldSuffix)) {
+              arr[0]['#text'] = arr[0]['#text'].slice(0, -oldSuffix.length) + newSuffix;
+            }
+          }
+        }
+        const coNode = findCh(objCh, 'ChildObjects');
+        if (coNode) {
+          for (const c of chOf(coNode, 'ChildObjects')) {
+            if (tagOf(c) === 'Form') {
+              const arr = chOf(c, 'Form');
+              if (arr.length === 1 && arr[0]['#text'] === input.originalName) {
+                arr[0]['#text'] = newName;
+              }
+            }
+          }
+        }
+        let outObj = builder.build(ast);
+        if (!outObj.startsWith('<?xml')) outObj = `${MD_XML_HEADER}\r\n` + outObj;
+        await fsp.writeFile(input.objectXmlPath, UTF8_BOM + outObj.replace(/^\uFEFF/, ''), 'utf8');
+      }
+    }
+  }
+
+  // Update form metadata XML (<ObjDir>/Forms/<Name>.xml)
+  if (!fs.existsSync(metaPath)) {
+    await fsp.mkdir(formsDir, { recursive: true });
+    const uuid = input.uuid || crypto.randomUUID();
+    const xml =
+      `${MD_XML_HEADER}\r\n` +
+      `<MetaDataObject ${MD_ROOT_ATTRS}>\r\n` +
+      `\t<Form uuid="${uuid}">\r\n` +
+      `\t\t<Properties>\r\n` +
+      `\t\t\t<Name>${escXml(newName)}</Name>\r\n` +
+      `${ruXmlTag('Synonym', input.synonym)}\r\n` +
+      (input.comment.trim() ? `\t\t\t<Comment>${escXml(input.comment)}</Comment>\r\n` : `\t\t\t<Comment/>\r\n`) +
+      `\t\t\t<FormType>${escXml(input.formType || 'Managed')}</FormType>\r\n` +
+      `\t\t\t<IncludeHelpInContents>${input.includeHelpInContents ? 'true' : 'false'}</IncludeHelpInContents>\r\n` +
+      `\t\t\t<UsePurposes>\r\n` +
+      `\t\t\t\t<v8:Value xsi:type="app:ApplicationUsePurpose">PlatformApplication</v8:Value>\r\n` +
+      `\t\t\t</UsePurposes>\r\n` +
+      `${ruXmlTag('ExtendedPresentation', input.extendedPresentation)}\r\n` +
+      `${ruXmlTag('Explanation', input.explanation)}\r\n` +
+      `\t\t</Properties>\r\n` +
+      `\t</Form>\r\n` +
+      `</MetaDataObject>\r\n`;
+    await fsp.writeFile(metaPath, UTF8_BOM + xml, 'utf8');
+  } else {
+    const raw = await fsp.readFile(metaPath, 'utf8');
+    const parser = makeOrderedParser();
+    const builder = makeOrderedBuilder();
+    const ast = parser.parse(raw) as OrdNode[];
+    const mdo = ast.find((n) => tagOf(n) === 'MetaDataObject');
+    const formNode = mdo ? chOf(mdo, 'MetaDataObject').find((n) => tagOf(n) === 'Form') : undefined;
+    if (formNode) {
+      const formCh = chOf(formNode, 'Form');
+      let propsNode = findCh(formCh, 'Properties');
+      if (!propsNode) {
+        propsNode = { Properties: [] };
+        formCh.push(propsNode);
+      }
+      const propsCh = chOf(propsNode, 'Properties');
+      const setSimple = (tag: string, val: string) => {
+        const existing = findCh(propsCh, tag);
+        if (existing) {
+          existing[tag] = val ? [{ '#text': val }] : [];
+        } else if (val) {
+          propsCh.push({ [tag]: [{ '#text': val }] });
+        }
+      };
+      const setRu = (tag: string, val: string) => {
+        const existing = findCh(propsCh, tag);
+        const nodeVal: OrdNode[] = val
+          ? [{ 'v8:item': [{ 'v8:lang': [{ '#text': 'ru' }] }, { 'v8:content': [{ '#text': val }] }] }]
+          : [];
+        if (existing) existing[tag] = nodeVal;
+        else if (val) propsCh.push({ [tag]: nodeVal });
+      };
+
+      setSimple('Name', newName);
+      setRu('Synonym', input.synonym);
+      setSimple('Comment', input.comment);
+      setSimple('FormType', input.formType || 'Managed');
+      setSimple('IncludeHelpInContents', input.includeHelpInContents ? 'true' : 'false');
+      if (input.extendedPresentation || findCh(propsCh, 'ExtendedPresentation')) {
+        setRu('ExtendedPresentation', input.extendedPresentation);
+      }
+      if (input.explanation || findCh(propsCh, 'Explanation')) {
+        setRu('Explanation', input.explanation);
+      }
+
+      let out = builder.build(ast);
+      if (!out.startsWith('<?xml')) out = `${MD_XML_HEADER}\r\n` + out;
+      await fsp.writeFile(metaPath, UTF8_BOM + out.replace(/^\uFEFF/, ''), 'utf8');
+    }
+  }
+
+  return {
+    ...input,
+    originalName: newName,
+    name: newName,
+    formMetaXmlPath: metaPath,
+    formXmlPath,
+    modulePath,
   };
 }

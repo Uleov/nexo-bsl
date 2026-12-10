@@ -128,6 +128,26 @@ export interface MetadataTabularSectionProps {
   attributes: MetadataAttributeProps[];
 }
 
+export interface MetadataFormProps {
+  objectXmlPath: string;
+  objectName: string;
+  categoryLabel: string;
+  formMetaXmlPath: string;
+  formXmlPath: string;
+  modulePath: string;
+  uuid: string;
+  originalName: string;
+  name: string;
+  synonym: string;
+  comment: string;
+  formType: string;
+  includeHelpInContents: boolean;
+  usePurposes: string[];
+  extendedPresentation: string;
+  explanation: string;
+  isLocked: boolean;
+}
+
 export interface MetadataSubsystemEntry {
   name: string;
   synonym: string;
@@ -352,6 +372,7 @@ export interface MetadataObjectModel {
   enumValues: { uuid: string; name: string; synonym: string; comment: string }[];
   forms: { name: string; synonym: string; formXmlPath: string; modulePath: string }[];
   modules: { label: string; kind: string; filePath: string; exists: boolean }[];
+  rawProps?: Record<string, string | boolean | string[]>;
   isLocked: boolean;
 }
 
