@@ -10,6 +10,7 @@
   <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black" alt="React" /></a>
   <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white" alt="TypeScript" /></a>
   <a href="https://microsoft.github.io/monaco-editor/"><img src="https://img.shields.io/badge/Editor-Monaco-007ACC" alt="Monaco Editor" /></a>
+  <a href="https://t.me/uleov"><img src="https://img.shields.io/badge/Telegram-@uleov-26A5E4?logo=telegram&logoColor=white" alt="Telegram @uleov" /></a>
 </p>
 
 > **Лёгкая, быстрая open-source IDE для разработки на BSL (1С:Предприятие)** — работа с XML-выгрузками конфигураций, расширениями (`.cfe`), управляемыми формами, встроенным Git и Синтаксис-помощником. Быстрая альтернатива тяжёлому EDT для повседневной правки кода, форм и работы в связке с AI-агентами.
@@ -88,6 +89,10 @@ npm run pack
 
 - `electron/` — главный процесс Electron, быстрый XML-парсер метаданных (`oneCParser.ts`), парсер/сериализатор управляемых форм (`formXml.ts`), линтер BSL (`bslLinter.ts`), интеграция с `1cv8`/`ibcmd` (`oneCRunner.ts`) и Git-сервис (`gitService.ts`).
 - `src/` — интерфейс React + TypeScript + локальный Monaco Editor, анализатор локального контекста BSL (`bslIntelliSense.ts`), справочник синтаксиса (`syntaxHelperData.ts`), редактор форм, панель расширений и Git/Diff.
+
+## Обратная связь / Feedback
+
+По всем вопросам и предложениям по улучшению программы пишите в Telegram — **[@uleov](https://t.me/uleov)**.
 
 ## Правовая информация и дисклеймер / Legal Notice
 
