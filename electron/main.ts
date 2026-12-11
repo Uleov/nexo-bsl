@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeImage } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import {
@@ -126,11 +126,27 @@ function startProjectWatcher(rootPath: string): void {
   }
 }
 
+function resolveAppIcon(): Electron.NativeImage | undefined {
+  const candidates = [
+    path.join(process.resourcesPath || '', 'build-assets', 'icon.ico'),
+    path.join(process.resourcesPath || '', 'build-assets', 'icon.png'),
+    path.join(__dirname, '..', 'build-assets', 'icon.ico'),
+    path.join(__dirname, '..', 'build-assets', 'icon.png'),
+  ];
+  for (const p of candidates) {
+    if (p && fs.existsSync(p)) {
+      const img = nativeImage.createFromPath(p);
+      if (!img.isEmpty()) return img;
+    }
+  }
+  return undefined;
+}
+
 function createWindow(): void {
-  const iconPath = path.join(__dirname, '..', 'build-assets', 'icon.ico');
+  const appIcon = resolveAppIcon();
   mainWindow = new BrowserWindow({
     title: 'Nexo BSL',
-    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    icon: appIcon,
     width: 1260,
     height: 760,
     minWidth: 900,
