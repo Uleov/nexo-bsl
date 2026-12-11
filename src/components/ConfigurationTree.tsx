@@ -155,6 +155,14 @@ interface ConfigurationTreeProps {
   onOpenObjectDefaultForm?: (obj: IndexedObject, ss: SourceSetInfo, role: 'object' | 'list' | 'choice') => void;
   onSearchObjectReferences?: (obj: IndexedObject) => void;
   onDeleteMetadataObject?: (obj: IndexedObject, ss: SourceSetInfo) => void;
+  onDeleteMetadataChildFromTree?: (
+    obj: IndexedObject,
+    ss: SourceSetInfo,
+    kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue',
+    name: string,
+    uuid?: string,
+    tabularSectionName?: string
+  ) => void;
   onAddMetadataChildToObj?: (
     obj: IndexedObject,
     ss: SourceSetInfo,
@@ -190,6 +198,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
   onOpenObjectDefaultForm,
   onSearchObjectReferences,
   onDeleteMetadataObject,
+  onDeleteMetadataChildFromTree,
   onAddMetadataChildToObj,
   extensions = [],
   onBorrowObjectToExtension,
@@ -243,6 +252,15 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
   } | null>(null);
   const [selectedObjId, setSelectedObjId] = useState<string | null>(null);
   const [selectedFormKey, setSelectedFormKey] = useState<string | null>(null);
+  const [selectedTreeChild, setSelectedTreeChild] = useState<{
+    key: string;
+    ss: SourceSetInfo;
+    obj: IndexedObject;
+    kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue';
+    name: string;
+    uuid?: string;
+    tabularSectionName?: string;
+  } | null>(null);
 
   const borrowableExtensions = useMemo(() => {
     const map = new Map<string, { name: string; absPath: string }>();
@@ -409,7 +427,44 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
   }
 
   return (
-    <div className="sidebar-column">
+    <div
+      className="sidebar-column"
+      tabIndex={-1}
+      style={{ outline: 'none' }}
+      onKeyDown={(e) => {
+        if (e.key !== 'Delete' || !project) return;
+        const tag = (document.activeElement?.tagName || '').toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+        if (selectedTreeChild && !selectedTreeChild.obj.isLocked && onDeleteMetadataChildFromTree) {
+          e.preventDefault();
+          e.stopPropagation();
+          onDeleteMetadataChildFromTree(
+            selectedTreeChild.obj,
+            selectedTreeChild.ss,
+            selectedTreeChild.kind,
+            selectedTreeChild.name,
+            selectedTreeChild.uuid,
+            selectedTreeChild.tabularSectionName
+          );
+          return;
+        }
+        if (!selectedObjId || !onDeleteMetadataObject) return;
+        for (const ss of project.sourceSets) {
+          const cats = categoriesBySet[ss.name] ?? [];
+          for (const cat of cats) {
+            const found = cat.objects.find((o) => o.id === selectedObjId);
+            if (found) {
+              if (!found.isLocked) {
+                e.preventDefault();
+                e.stopPropagation();
+                onDeleteMetadataObject(found, ss);
+              }
+              return;
+            }
+          }
+        }
+      }}
+    >
       <div className="sidebar-header">
         <span>КОНФИГУРАЦИЯ</span>
       </div>
@@ -518,6 +573,8 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                   setFormCtxMenu(null);
                   setFocusedCat(null);
                   setSelectedObjId(null);
+                  setSelectedFormKey(null);
+                  setSelectedTreeChild(null);
                   setFocusedSubFolder({ id: folderId, ss, obj, kind, tabularSectionName });
                   setSubFolderCtxMenu({
                     x: Math.min(e.clientX, window.innerWidth - 240),
@@ -539,6 +596,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                   setFocusedCat(null);
                   setSelectedObjId(null);
                   setSelectedFormKey(null);
+                  setSelectedTreeChild(null);
                   setFocusedSubFolder({ id: folderId, ss, obj, kind, tabularSectionName });
                 };
 
@@ -565,6 +623,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                           setFocusedSubFolder(null);
                           setSelectedObjId(null);
                           setSelectedFormKey(null);
+                          setSelectedTreeChild(null);
                         }}
                         onDoubleClick={() => {
                           if (hasItems) toggle(catKey);
@@ -622,6 +681,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                   if (e.detail > 1) return;
                                   setSelectedObjId(obj.id);
                                   setSelectedFormKey(null);
+                                  setSelectedTreeChild(null);
                                   setFocusedCat(null);
                                   setFocusedSubFolder(null);
                                   onSelectMetadataObject?.(obj, ss);
@@ -1097,21 +1157,40 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       onToggle={() => toggle(`dim:${obj.id}`)}
                                       icon={<IconDimension />}
                                     >
-                                      {details.dimensions.map((d) => (
-                                        <div
-                                          key={d.name}
-                                          className="tree-row tree-leaf clickable"
-                                          style={leafPad(leafDepth)}
-                                          onClick={() => onSelectMetadataAttr(d)}
-                                          title={`${d.synonym || d.name} — ${d.typeText}`}
-                                        >
-                                          <IconDimension />
-                                          <span className="tree-label">
-                                            {d.name}
-                                            <span className="type-hint">{d.typeText}</span>
-                                          </span>
-                                        </div>
-                                      ))}
+                                      {details.dimensions.map((d) => {
+                                        const cKey = `dim:${obj.id}:${d.name}`;
+                                        return (
+                                          <div
+                                            key={d.name}
+                                            className={`tree-row tree-leaf clickable ${
+                                              selectedTreeChild?.key === cKey ? 'tree-row-focused' : ''
+                                            }`}
+                                            style={leafPad(leafDepth)}
+                                            onClick={() => {
+                                              setFocusedCat(null);
+                                              setFocusedSubFolder(null);
+                                              setSelectedObjId(null);
+                                              setSelectedFormKey(null);
+                                              setSelectedTreeChild({
+                                                key: cKey,
+                                                ss,
+                                                obj,
+                                                kind: 'Dimension',
+                                                name: d.name,
+                                                uuid: d.uuid,
+                                              });
+                                              onSelectMetadataAttr(d);
+                                            }}
+                                            title={`${d.synonym || d.name} — ${d.typeText}`}
+                                          >
+                                            <IconDimension />
+                                            <span className="tree-label">
+                                              {d.name}
+                                              <span className="type-hint">{d.typeText}</span>
+                                            </span>
+                                          </div>
+                                        );
+                                      })}
                                     </SubFolder>
                                   )}
 
@@ -1128,21 +1207,40 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       onToggle={() => toggle(`res:${obj.id}`)}
                                       icon={<IconResource />}
                                     >
-                                      {details.resources.map((r) => (
-                                        <div
-                                          key={r.name}
-                                          className="tree-row tree-leaf clickable"
-                                          style={leafPad(leafDepth)}
-                                          onClick={() => onSelectMetadataAttr(r)}
-                                          title={`${r.synonym || r.name} — ${r.typeText}`}
-                                        >
-                                          <IconResource />
-                                          <span className="tree-label">
-                                            {r.name}
-                                            <span className="type-hint">{r.typeText}</span>
-                                          </span>
-                                        </div>
-                                      ))}
+                                      {details.resources.map((r) => {
+                                        const cKey = `res:${obj.id}:${r.name}`;
+                                        return (
+                                          <div
+                                            key={r.name}
+                                            className={`tree-row tree-leaf clickable ${
+                                              selectedTreeChild?.key === cKey ? 'tree-row-focused' : ''
+                                            }`}
+                                            style={leafPad(leafDepth)}
+                                            onClick={() => {
+                                              setFocusedCat(null);
+                                              setFocusedSubFolder(null);
+                                              setSelectedObjId(null);
+                                              setSelectedFormKey(null);
+                                              setSelectedTreeChild({
+                                                key: cKey,
+                                                ss,
+                                                obj,
+                                                kind: 'Resource',
+                                                name: r.name,
+                                                uuid: r.uuid,
+                                              });
+                                              onSelectMetadataAttr(r);
+                                            }}
+                                            title={`${r.synonym || r.name} — ${r.typeText}`}
+                                          >
+                                            <IconResource />
+                                            <span className="tree-label">
+                                              {r.name}
+                                              <span className="type-hint">{r.typeText}</span>
+                                            </span>
+                                          </div>
+                                        );
+                                      })}
                                     </SubFolder>
                                   )}
 
@@ -1159,21 +1257,40 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       onToggle={() => toggle(`attr:${obj.id}`)}
                                       icon={<IconAttributePill />}
                                     >
-                                      {details.attributes.map((a) => (
-                                        <div
-                                          key={a.name}
-                                          className="tree-row tree-leaf clickable"
-                                          style={leafPad(leafDepth)}
-                                          onClick={() => onSelectMetadataAttr(a)}
-                                          title={`${a.synonym || a.name} — ${a.typeText}`}
-                                        >
-                                          <IconAttributePill />
-                                          <span className="tree-label">
-                                            {a.name}
-                                            <span className="type-hint">{a.typeText}</span>
-                                          </span>
-                                        </div>
-                                      ))}
+                                      {details.attributes.map((a) => {
+                                        const cKey = `attr:${obj.id}:${a.name}`;
+                                        return (
+                                          <div
+                                            key={a.name}
+                                            className={`tree-row tree-leaf clickable ${
+                                              selectedTreeChild?.key === cKey ? 'tree-row-focused' : ''
+                                            }`}
+                                            style={leafPad(leafDepth)}
+                                            onClick={() => {
+                                              setFocusedCat(null);
+                                              setFocusedSubFolder(null);
+                                              setSelectedObjId(null);
+                                              setSelectedFormKey(null);
+                                              setSelectedTreeChild({
+                                                key: cKey,
+                                                ss,
+                                                obj,
+                                                kind: 'Attribute',
+                                                name: a.name,
+                                                uuid: a.uuid,
+                                              });
+                                              onSelectMetadataAttr(a);
+                                            }}
+                                            title={`${a.synonym || a.name} — ${a.typeText}`}
+                                          >
+                                            <IconAttributePill />
+                                            <span className="tree-label">
+                                              {a.name}
+                                              <span className="type-hint">{a.typeText}</span>
+                                            </span>
+                                          </div>
+                                        );
+                                      })}
                                     </SubFolder>
                                   )}
 
@@ -1194,12 +1311,22 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                         <div key={ts.name}>
                                           <div
                                             className={`tree-row ${
-                                              focusedSubFolder?.id === `ts_item:${obj.id}:${ts.name}` ? 'tree-row-focused' : ''
+                                              focusedSubFolder?.id === `ts_item:${obj.id}:${ts.name}` ||
+                                              selectedTreeChild?.key === `ts_item:${obj.id}:${ts.name}`
+                                                ? 'tree-row-focused'
+                                                : ''
                                             }`}
                                             style={pad(leafDepth)}
-                                            onClick={() =>
-                                              selectSub(obj, `ts_item:${obj.id}:${ts.name}`, 'Attribute', ts.name)
-                                            }
+                                            onClick={() => {
+                                              selectSub(obj, `ts_item:${obj.id}:${ts.name}`, 'Attribute', ts.name);
+                                              setSelectedTreeChild({
+                                                key: `ts_item:${obj.id}:${ts.name}`,
+                                                ss,
+                                                obj,
+                                                kind: 'TabularSection',
+                                                name: ts.name,
+                                              });
+                                            }}
                                             onDoubleClick={() => toggle(`ts_item:${obj.id}:${ts.name}`)}
                                             onContextMenu={(e) =>
                                               openSubCtx(e, obj, `ts_item:${obj.id}:${ts.name}`, 'Attribute', 'Добавить реквизит', ts.name)
@@ -1226,21 +1353,41 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                             <span className="tree-label">{ts.name}</span>
                                           </div>
                                           {(expandedNodes[`ts_item:${obj.id}:${ts.name}`] ?? true) &&
-                                            ts.attributes.map((ta) => (
-                                              <div
-                                                key={ta.name}
-                                                className="tree-row tree-leaf clickable"
-                                                style={leafPad(subLeafDepth)}
-                                                onClick={() => onSelectMetadataAttr(ta)}
-                                                title={ta.typeText}
-                                              >
-                                                <IconAttributePill />
-                                                <span className="tree-label">
-                                                  {ta.name}
-                                                  <span className="type-hint">{ta.typeText}</span>
-                                                </span>
-                                              </div>
-                                            ))}
+                                            ts.attributes.map((ta) => {
+                                              const cKey = `ts_attr:${obj.id}:${ts.name}:${ta.name}`;
+                                              return (
+                                                <div
+                                                  key={ta.name}
+                                                  className={`tree-row tree-leaf clickable ${
+                                                    selectedTreeChild?.key === cKey ? 'tree-row-focused' : ''
+                                                  }`}
+                                                  style={leafPad(subLeafDepth)}
+                                                  onClick={() => {
+                                                    setFocusedCat(null);
+                                                    setFocusedSubFolder(null);
+                                                    setSelectedObjId(null);
+                                                    setSelectedFormKey(null);
+                                                    setSelectedTreeChild({
+                                                      key: cKey,
+                                                      ss,
+                                                      obj,
+                                                      kind: 'Attribute',
+                                                      name: ta.name,
+                                                      uuid: ta.uuid,
+                                                      tabularSectionName: ts.name,
+                                                    });
+                                                    onSelectMetadataAttr(ta);
+                                                  }}
+                                                  title={ta.typeText}
+                                                >
+                                                  <IconAttributePill />
+                                                  <span className="tree-label">
+                                                    {ta.name}
+                                                    <span className="type-hint">{ta.typeText}</span>
+                                                  </span>
+                                                </div>
+                                              );
+                                            })}
                                         </div>
                                       ))}
                                     </SubFolder>
@@ -1259,12 +1406,35 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       onToggle={() => toggle(`enum:${obj.id}`)}
                                       icon={<IconAttributePill />}
                                     >
-                                      {(details.enumValues ?? []).map((ev) => (
-                                        <div key={ev.name} className="tree-row tree-leaf" style={leafPad(leafDepth)} title={ev.synonym}>
-                                          <IconAttributePill />
-                                          <span className="tree-label">{ev.name}</span>
-                                        </div>
-                                      ))}
+                                      {(details.enumValues ?? []).map((ev) => {
+                                        const cKey = `ev:${obj.id}:${ev.name}`;
+                                        return (
+                                          <div
+                                            key={ev.name}
+                                            className={`tree-row tree-leaf clickable ${
+                                              selectedTreeChild?.key === cKey ? 'tree-row-focused' : ''
+                                            }`}
+                                            style={leafPad(leafDepth)}
+                                            title={ev.synonym}
+                                            onClick={() => {
+                                              setFocusedCat(null);
+                                              setFocusedSubFolder(null);
+                                              setSelectedObjId(null);
+                                              setSelectedFormKey(null);
+                                              setSelectedTreeChild({
+                                                key: cKey,
+                                                ss,
+                                                obj,
+                                                kind: 'EnumValue',
+                                                name: ev.name,
+                                              });
+                                            }}
+                                          >
+                                            <IconAttributePill />
+                                            <span className="tree-label">{ev.name}</span>
+                                          </div>
+                                        );
+                                      })}
                                     </SubFolder>
                                   )}
 
@@ -1294,6 +1464,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                               if (e.detail > 1) return;
                                               setSelectedFormKey(fKey);
                                               setSelectedObjId(null);
+                                              setSelectedTreeChild(null);
                                               setFocusedCat(null);
                                               setFocusedSubFolder(null);
                                               onSelectMetadataForm?.(obj, f, ss);
@@ -1312,6 +1483,10 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                               e.preventDefault();
                                               e.stopPropagation();
                                               setSelectedFormKey(fKey);
+                                              setSelectedObjId(null);
+                                              setSelectedTreeChild(null);
+                                              setFocusedCat(null);
+                                              setFocusedSubFolder(null);
                                               setExtCtxMenu(null);
                                               setCatCtxMenu(null);
                                               setObjCtxMenu(null);

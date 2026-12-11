@@ -19,6 +19,7 @@ import {
   PanelRightOpen,
   Play,
   Puzzle,
+  Redo2,
   RefreshCw,
   Save,
   Search,
@@ -26,6 +27,7 @@ import {
   ShieldAlert,
   Sun,
   Terminal,
+  Undo2,
   Unlock,
   X,
 } from 'lucide-react';
@@ -92,6 +94,12 @@ import { SyntaxHelperPanel } from './components/SyntaxHelperPanel';
 import { SymbolDocTab } from './components/SymbolDocTab';
 import { GitPanel } from './components/GitPanel';
 import { DiffViewerPane } from './components/DiffViewerPane';
+import {
+  EventCallType,
+  EventExecMode,
+  EventHandlerCreateRequest,
+  EventHandlerModal,
+} from './components/EventHandlerModal';
 
 const SETTINGS_STORAGE_KEY = 'nexo_bsl_settings_v1';
 const LEGACY_SETTINGS_KEY = '1c_studio_settings_v1';
@@ -173,15 +181,42 @@ export const App: React.FC = () => {
   const [rightTab, setRightTab] = useState<'structure' | 'properties' | 'syntax'>('structure');
   const [leftWidth, setLeftWidth] = useState<number>(() => {
     const v = Number(localStorage.getItem('nexo_bsl_left_w'));
-    return Number.isFinite(v) && v >= 200 && v <= 700 ? v : 310;
+    const raw = Number.isFinite(v) && v >= 200 && v <= 700 ? v : 300;
+    const maxSafe = Math.max(220, Math.floor((window.innerWidth - 480) * 0.48));
+    return Math.min(raw, maxSafe);
   });
   const [rightWidth, setRightWidth] = useState<number>(() => {
     const v = Number(localStorage.getItem('nexo_bsl_right_w'));
-    return Number.isFinite(v) && v >= 220 && v <= 760 ? v : 320;
+    const raw = Number.isFinite(v) && v >= 220 && v <= 760 ? v : 300;
+    const maxSafe = Math.max(220, Math.floor((window.innerWidth - 480) * 0.48));
+    return Math.min(raw, maxSafe);
   });
   const [rightPanelCollapsed, setRightPanelCollapsed] = useState<boolean>(() => {
     return localStorage.getItem('nexo_bsl_right_collapsed') === '1';
   });
+
+  // Always guarantee at least 420px for the central editor area on startup and window resize
+  useEffect(() => {
+    const clampPanels = () => {
+      const minCenter = 420;
+      const chrome = 60;
+      const budget = Math.max(440, window.innerWidth - chrome - minCenter);
+      if (rightPanelCollapsed) {
+        setLeftWidth((lw) => Math.min(lw, Math.max(220, budget)));
+      } else {
+        setRightWidth((rw) => {
+          setLeftWidth((lw) => {
+            if (lw + rw <= budget) return lw;
+            return Math.max(220, Math.min(lw, Math.floor(budget * 0.5)));
+          });
+          return Math.max(220, Math.min(rw, Math.floor(budget * 0.5)));
+        });
+      }
+    };
+    clampPanels();
+    window.addEventListener('resize', clampPanels);
+    return () => window.removeEventListener('resize', clampPanels);
+  }, [rightPanelCollapsed]);
   const toggleRightPanel = useCallback((next?: boolean) => {
     setRightPanelCollapsed((prev) => {
       const val = typeof next === 'boolean' ? next : !prev;
@@ -246,6 +281,303 @@ export const App: React.FC = () => {
   const [searchingCode, setSearchingCode] = useState(false);
 
   const [logs, setLogs] = useState<IdeLogEntry[]>([]);
+  const [eventCreateReq, setEventCreateReq] = useState<EventHandlerCreateRequest | null>(null);
+  const [pendingCloseTab, setPendingCloseTab] = useState<EditorTab | null>(null);
+  const [formHistory, setFormHistory] = useState<
+    Record<string, { past: FormModel[]; future: FormModel[] }>
+  >({});
+  const [metaHistory, setMetaHistory] = useState<
+    Record<string, { past: MetadataObjectModel[]; future: MetadataObjectModel[] }>
+  >({});
+  const [treeXmlHistory, setTreeXmlHistory] = useState<{
+    past: { xmlPath: string; obj: IndexedObject; ss: SourceSetInfo; before: string; after: string; label: string }[];
+    future: { xmlPath: string; obj: IndexedObject; ss: SourceSetInfo; before: string; after: string; label: string }[];
+  }>({ past: [], future: [] });
+
+  type PropSnapshot =
+    | { kind: 'attr'; data: MetadataAttributeProps }
+    | { kind: 'obj'; data: MetadataObjectModel }
+    | { kind: 'ts'; data: MetadataTabularSectionProps }
+    | { kind: 'form'; data: MetadataFormProps };
+
+  const [propHistory, setPropHistory] = useState<{
+    past: PropSnapshot[];
+    future: PropSnapshot[];
+  }>({ past: [], future: [] });
+
+  const updateSelectedMetaAttr = useCallback((next: MetadataAttributeProps) => {
+    setSelectedMetaAttr((prev) => {
+      if (prev) {
+        setPropHistory((h) => ({ past: [...h.past.slice(-49), { kind: 'attr', data: prev }], future: [] }));
+      }
+      return next;
+    });
+  }, []);
+
+  const updateSelectedMetaObj = useCallback((next: MetadataObjectModel) => {
+    setSelectedMetaObj((prev) => {
+      if (prev) {
+        setPropHistory((h) => ({ past: [...h.past.slice(-49), { kind: 'obj', data: prev }], future: [] }));
+      }
+      return next;
+    });
+  }, []);
+
+  const updateSelectedMetaTs = useCallback((next: MetadataTabularSectionProps) => {
+    setSelectedMetaTs((prev) => {
+      if (prev) {
+        setPropHistory((h) => ({ past: [...h.past.slice(-49), { kind: 'ts', data: prev }], future: [] }));
+      }
+      return next;
+    });
+  }, []);
+
+  const updateSelectedMetaForm = useCallback((next: MetadataFormProps) => {
+    setSelectedMetaForm((prev) => {
+      if (prev) {
+        setPropHistory((h) => ({ past: [...h.past.slice(-49), { kind: 'form', data: prev }], future: [] }));
+      }
+      return next;
+    });
+  }, []);
+
+  const applyFormModelChange = useCallback((tabId: string, nextModel: FormModel) => {
+    const cur = tabsRef.current.find((t) => t.id === tabId)?.formModel;
+    if (cur) {
+      setFormHistory((prev) => {
+        const entry = prev[tabId] ?? { past: [], future: [] };
+        return {
+          ...prev,
+          [tabId]: {
+            past: [...entry.past.slice(-49), cur],
+            future: [],
+          },
+        };
+      });
+    }
+    setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, formModel: nextModel } : t)));
+  }, []);
+
+  const applyMetaModelChange = useCallback((tabId: string, nextModel: MetadataObjectModel) => {
+    const cur = tabsRef.current.find((t) => t.id === tabId)?.metadataModel;
+    if (cur) {
+      setMetaHistory((prev) => {
+        const entry = prev[tabId] ?? { past: [], future: [] };
+        return {
+          ...prev,
+          [tabId]: {
+            past: [...entry.past.slice(-49), cur],
+            future: [],
+          },
+        };
+      });
+    }
+    setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, metadataModel: nextModel } : t)));
+  }, []);
+
+  const handleGlobalUndo = useCallback(async () => {
+    if (propHistory.past.length > 0) {
+      const prevSnap = propHistory.past[propHistory.past.length - 1];
+      let curSnap: PropSnapshot | null = null;
+      if (prevSnap.kind === 'attr' && selectedMetaAttr) curSnap = { kind: 'attr', data: selectedMetaAttr };
+      else if (prevSnap.kind === 'obj' && selectedMetaObj) curSnap = { kind: 'obj', data: selectedMetaObj };
+      else if (prevSnap.kind === 'ts' && selectedMetaTs) curSnap = { kind: 'ts', data: selectedMetaTs };
+      else if (prevSnap.kind === 'form' && selectedMetaForm) curSnap = { kind: 'form', data: selectedMetaForm };
+      if (curSnap) {
+        setPropHistory((h) => ({
+          past: h.past.slice(0, -1),
+          future: [curSnap!, ...h.future.slice(0, 49)],
+        }));
+        if (prevSnap.kind === 'attr') setSelectedMetaAttr(prevSnap.data);
+        else if (prevSnap.kind === 'obj') setSelectedMetaObj(prevSnap.data);
+        else if (prevSnap.kind === 'ts') setSelectedMetaTs(prevSnap.data);
+        else if (prevSnap.kind === 'form') setSelectedMetaForm(prevSnap.data);
+        return;
+      }
+    }
+    const tab = tabsRef.current.find((t) => t.id === activeTabId);
+    if (tab && tab.kind === 'form' && tab.formModel && (formSubViews[tab.id] ?? 'design') === 'design') {
+      const entry = formHistory[tab.id];
+      if (entry && entry.past.length > 0) {
+        const previous = entry.past[entry.past.length - 1];
+        const current = tab.formModel;
+        setFormHistory((prev) => ({
+          ...prev,
+          [tab.id]: {
+            past: entry.past.slice(0, -1),
+            future: [current, ...entry.future.slice(0, 49)],
+          },
+        }));
+        setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, formModel: previous } : t)));
+        return;
+      }
+    }
+    if (tab && tab.kind === 'metadata' && tab.metadataModel) {
+      const entry = metaHistory[tab.id];
+      if (entry && entry.past.length > 0) {
+        const previous = entry.past[entry.past.length - 1];
+        const current = tab.metadataModel;
+        setMetaHistory((prev) => ({
+          ...prev,
+          [tab.id]: {
+            past: entry.past.slice(0, -1),
+            future: [current, ...entry.future.slice(0, 49)],
+          },
+        }));
+        setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, metadataModel: previous } : t)));
+        return;
+      }
+    }
+    if (treeXmlHistory.past.length > 0) {
+      const last = treeXmlHistory.past[treeXmlHistory.past.length - 1];
+      try {
+        markSelfWrite(last.xmlPath);
+        await window.ideApi.writeFile(last.xmlPath, last.before, false);
+        setTreeXmlHistory((prev) => ({
+          past: prev.past.slice(0, -1),
+          future: [last, ...prev.future.slice(0, 49)],
+        }));
+        setSelectedMetaAttr(null);
+        setSelectedMetaTs(null);
+        const refreshed = await window.ideApi.loadObjectDetails(last.obj);
+        setDetailsCache((prev) => ({ ...prev, [last.obj.id]: refreshed }));
+        const openTab = tabsRef.current.find((t) => t.kind === 'metadata' && t.filePath === last.xmlPath);
+        if (openTab) await refreshMetadataTab(openTab.id, last.obj, last.ss);
+        addLog('info', `Отменено: ${last.label}`);
+      } catch (err) {
+        addLog('error', `Ошибка отмены: ${String(err)}`);
+      }
+      return;
+    }
+    document.execCommand('undo');
+  }, [
+    activeTabId,
+    formSubViews,
+    formHistory,
+    metaHistory,
+    treeXmlHistory,
+    propHistory,
+    selectedMetaAttr,
+    selectedMetaObj,
+    selectedMetaTs,
+    selectedMetaForm,
+  ]);
+
+  const handleGlobalRedo = useCallback(async () => {
+    if (propHistory.future.length > 0) {
+      const nextSnap = propHistory.future[0];
+      let curSnap: PropSnapshot | null = null;
+      if (nextSnap.kind === 'attr' && selectedMetaAttr) curSnap = { kind: 'attr', data: selectedMetaAttr };
+      else if (nextSnap.kind === 'obj' && selectedMetaObj) curSnap = { kind: 'obj', data: selectedMetaObj };
+      else if (nextSnap.kind === 'ts' && selectedMetaTs) curSnap = { kind: 'ts', data: selectedMetaTs };
+      else if (nextSnap.kind === 'form' && selectedMetaForm) curSnap = { kind: 'form', data: selectedMetaForm };
+      if (curSnap) {
+        setPropHistory((h) => ({
+          past: [...h.past.slice(-49), curSnap!],
+          future: h.future.slice(1),
+        }));
+        if (nextSnap.kind === 'attr') setSelectedMetaAttr(nextSnap.data);
+        else if (nextSnap.kind === 'obj') setSelectedMetaObj(nextSnap.data);
+        else if (nextSnap.kind === 'ts') setSelectedMetaTs(nextSnap.data);
+        else if (nextSnap.kind === 'form') setSelectedMetaForm(nextSnap.data);
+        return;
+      }
+    }
+    const tab = tabsRef.current.find((t) => t.id === activeTabId);
+    if (tab && tab.kind === 'form' && tab.formModel && (formSubViews[tab.id] ?? 'design') === 'design') {
+      const entry = formHistory[tab.id];
+      if (entry && entry.future.length > 0) {
+        const next = entry.future[0];
+        const current = tab.formModel;
+        setFormHistory((prev) => ({
+          ...prev,
+          [tab.id]: {
+            past: [...entry.past.slice(-49), current],
+            future: entry.future.slice(1),
+          },
+        }));
+        setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, formModel: next } : t)));
+        return;
+      }
+    }
+    if (tab && tab.kind === 'metadata' && tab.metadataModel) {
+      const entry = metaHistory[tab.id];
+      if (entry && entry.future.length > 0) {
+        const next = entry.future[0];
+        const current = tab.metadataModel;
+        setMetaHistory((prev) => ({
+          ...prev,
+          [tab.id]: {
+            past: [...entry.past.slice(-49), current],
+            future: entry.future.slice(1),
+          },
+        }));
+        setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, metadataModel: next } : t)));
+        return;
+      }
+    }
+    if (treeXmlHistory.future.length > 0) {
+      const nextItem = treeXmlHistory.future[0];
+      try {
+        markSelfWrite(nextItem.xmlPath);
+        await window.ideApi.writeFile(nextItem.xmlPath, nextItem.after, false);
+        setTreeXmlHistory((prev) => ({
+          past: [...prev.past.slice(-49), nextItem],
+          future: prev.future.slice(1),
+        }));
+        const refreshed = await window.ideApi.loadObjectDetails(nextItem.obj);
+        setDetailsCache((prev) => ({ ...prev, [nextItem.obj.id]: refreshed }));
+        const openTab = tabsRef.current.find((t) => t.kind === 'metadata' && t.filePath === nextItem.xmlPath);
+        if (openTab) await refreshMetadataTab(openTab.id, nextItem.obj, nextItem.ss);
+        addLog('info', `Повторено: ${nextItem.label}`);
+      } catch (err) {
+        addLog('error', `Ошибка повтора: ${String(err)}`);
+      }
+      return;
+    }
+    document.execCommand('redo');
+  }, [
+    activeTabId,
+    formSubViews,
+    formHistory,
+    metaHistory,
+    treeXmlHistory,
+    propHistory,
+    selectedMetaAttr,
+    selectedMetaObj,
+    selectedMetaTs,
+    selectedMetaForm,
+  ]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const isUndo = e.code === 'KeyZ' && !e.shiftKey;
+      const isRedo = e.code === 'KeyY' || (e.code === 'KeyZ' && e.shiftKey);
+      if (!isUndo && !isRedo) return;
+      const el = document.activeElement as HTMLElement | null;
+      const tag = (el?.tagName || '').toLowerCase();
+      const isTextInput =
+        tag === 'textarea' ||
+        el?.isContentEditable ||
+        (tag === 'input' &&
+          !['checkbox', 'radio', 'button', 'submit'].includes((el as HTMLInputElement).type));
+      const inMonaco = Boolean(el?.closest('.monaco-editor'));
+      if (inMonaco) return;
+      const hasPropHist = isUndo ? propHistory.past.length > 0 : propHistory.future.length > 0;
+      if (isTextInput && !hasPropHist) return;
+      const tab = tabsRef.current.find((t) => t.id === activeTabId);
+      const inFormDesign = Boolean(tab && tab.kind === 'form' && (formSubViews[tab.id] ?? 'design') === 'design');
+      const inMetadata = Boolean(tab && tab.kind === 'metadata');
+      const hasTreeHist = isUndo ? treeXmlHistory.past.length > 0 : treeXmlHistory.future.length > 0;
+      if (!inFormDesign && !inMetadata && !hasTreeHist && !hasPropHist) return;
+      e.preventDefault();
+      if (isUndo) void handleGlobalUndo();
+      else void handleGlobalRedo();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeTabId, formSubViews, treeXmlHistory, propHistory, handleGlobalUndo, handleGlobalRedo]);
 
   const recentSelfWritesRef = useRef<Map<string, number>>(new Map());
   const tabsRef = useRef<EditorTab[]>(tabs);
@@ -967,7 +1299,7 @@ export const App: React.FC = () => {
       };
     }
 
-    if (activeTab?.kind === 'form' && activeTab.formModel && formSubViews[activeTab.id] === 'design') {
+    if (activeTab?.kind === 'form' && activeTab.formModel && (formSubViews[activeTab.id] ?? 'design') === 'design') {
       const model = activeTab.formModel;
       const readOnly = activeTab.isLocked && !activeTab.editUnlocked;
       const selection = formSelections[activeTab.id] ?? { kind: 'form' };
@@ -976,6 +1308,22 @@ export const App: React.FC = () => {
         selection,
         model,
         readOnly,
+        onUpdateFormProps: (patch: Record<string, string | boolean>) => {
+          if (readOnly) return;
+          const nextModel: FormModel = {
+            ...model,
+            formProps: { ...(model.formProps ?? {}), ...patch },
+          };
+          applyFormModelChange(activeTab.id, nextModel);
+        },
+        onUpdateFormEvent: (eventName: string, handler: string) => {
+          if (readOnly) return;
+          const clean = handler.trim();
+          const filtered = model.events.filter((e) => e.name !== eventName);
+          const nextEvents = clean ? [...filtered, { name: eventName, handler: clean }] : filtered;
+          const nextModel: FormModel = { ...model, events: nextEvents };
+          applyFormModelChange(activeTab.id, nextModel);
+        },
         onUpdateItem: (uid: string, patch: Partial<FormItemNode>) => {
           if (readOnly) return;
           const updatedAcb =
@@ -995,7 +1343,7 @@ export const App: React.FC = () => {
             autoCommandBar: updatedAcb,
             childItems: updateFormItemByUid(model.childItems, uid, (it) => ({ ...it, ...patch })),
           };
-          setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, formModel: nextModel } : t)));
+          applyFormModelChange(activeTab.id, nextModel);
         },
         onUpdateAttr: (uid: string, patch: Partial<FormAttributeNode>) => {
           if (readOnly) return;
@@ -1003,7 +1351,7 @@ export const App: React.FC = () => {
             ...model,
             attributes: model.attributes.map((a) => (a.uid === uid ? { ...a, ...patch } : a)),
           };
-          setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, formModel: nextModel } : t)));
+          applyFormModelChange(activeTab.id, nextModel);
         },
         onUpdateCmd: (uid: string, patch: Partial<FormCommandNode>) => {
           if (readOnly) return;
@@ -1011,7 +1359,7 @@ export const App: React.FC = () => {
             ...model,
             commands: model.commands.map((c) => (c.uid === uid ? { ...c, ...patch } : c)),
           };
-          setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, formModel: nextModel } : t)));
+          applyFormModelChange(activeTab.id, nextModel);
         },
         onUpdateParam: (uid: string, patch: Partial<FormParameterNode>) => {
           if (readOnly) return;
@@ -1019,13 +1367,20 @@ export const App: React.FC = () => {
             ...model,
             parameters: model.parameters.map((p) => (p.uid === uid ? { ...p, ...patch } : p)),
           };
-          setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, formModel: nextModel } : t)));
+          applyFormModelChange(activeTab.id, nextModel);
         },
-        onJumpHandler: (handlerName: string, isServer: boolean, paramSig: string, regionName: string) => {
+        onJumpHandler: (
+          handlerName: string,
+          isServer: boolean,
+          paramSig: string,
+          regionName: string,
+          bindEvent?: (finalHandler: string) => void
+        ) => {
           const lines = activeTab.content.split(/\r?\n/);
           const rx = new RegExp(`(?:Процедура|Функция)\\s+${handlerName}\\s*\\(`, 'i');
           const existingIdx = lines.findIndex((l) => rx.test(l));
           if (existingIdx !== -1) {
+            bindEvent?.(handlerName);
             setFormSubViews((p) => ({ ...p, [activeTab.id]: 'module' }));
             setRightTab('structure');
             setTimeout(() => {
@@ -1042,31 +1397,20 @@ export const App: React.FC = () => {
             setRightTab('structure');
             return;
           }
-          const directive = isServer ? '&НаСервере' : '&НаКлиенте';
-          const stub = `\n${directive}\nПроцедура ${handlerName}(${paramSig})\n\t// TODO: реализовать обработчик\nКонецПроцедуры\n`;
-          const regIdx = lines.findIndex((l) => /#Область\s+/i.test(l) && l.includes(regionName));
-          let nextCode = activeTab.content;
-          let targetLine = lines.length + 2;
-          if (regIdx !== -1) {
-            const closeIdx = lines.findIndex((l, idx) => idx > regIdx && /^#КонецОбласти(?:\s|$)/i.test(l.trim()));
-            if (closeIdx !== -1) {
-              lines.splice(closeIdx, 0, stub);
-              nextCode = lines.join('\n');
-              targetLine = closeIdx + 2;
-            }
-          } else {
-            nextCode = activeTab.content.trimEnd() + `\n\n#Область ${regionName}\n${stub}\n#КонецОбласти\n`;
-            targetLine = lines.length + 4;
-          }
-          setTabs((prev) =>
-            prev.map((t) =>
-              t.id === activeTab.id
-                ? { ...t, content: nextCode, scrollToLine: targetLine + Math.random() * 0.0001 }
-                : t
-            )
+          const matchingExt = extensionsList.find((ext) =>
+            activeTab.filePath.toLowerCase().includes(ext.relPath.toLowerCase().replace(/\//g, '\\'))
           );
-          setFormSubViews((p) => ({ ...p, [activeTab.id]: 'module' }));
-          setRightTab('structure');
+          const isExtForm = Boolean(model.isExtensionForm || matchingExt);
+          setEventCreateReq({
+            tabId: activeTab.id,
+            handlerName,
+            isServerOnly: isServer,
+            paramSig,
+            regionName,
+            isExtensionForm: isExtForm,
+            extensionPrefix: matchingExt?.namePrefix || 'Расш1_',
+            bindEvent,
+          });
         },
       };
     }
@@ -1318,6 +1662,79 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleDeleteMetadataChildFromTree = async (
+    obj: IndexedObject,
+    ss: SourceSetInfo,
+    kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue',
+    name: string,
+    uuid?: string,
+    tabularSectionName?: string
+  ) => {
+    const labelMap: Record<typeof kind, string> = {
+      Attribute: tabularSectionName ? `реквизит «${name}» табличной части «${tabularSectionName}»` : `реквизит «${name}»`,
+      Dimension: `измерение «${name}»`,
+      Resource: `ресурс «${name}»`,
+      TabularSection: `табличную часть «${name}»`,
+      EnumValue: `значение перечисления «${name}»`,
+    };
+    if (!window.confirm(`Удалить ${labelMap[kind]} из «${obj.name}»?`)) return;
+    try {
+      let targetUuid = uuid;
+      if (!targetUuid) {
+        const m = await window.ideApi.loadMetadataObjectModel(obj, ss);
+        if (kind === 'TabularSection') {
+          targetUuid = m.tabularSections.find((t) => t.name === name)?.uuid;
+        } else if (kind === 'EnumValue') {
+          targetUuid = m.enumValues.find((v) => v.name === name)?.uuid;
+        } else if (kind === 'Dimension') {
+          targetUuid = m.dimensions.find((d) => d.name === name)?.uuid;
+        } else if (kind === 'Resource') {
+          targetUuid = m.resources.find((r) => r.name === name)?.uuid;
+        } else if (tabularSectionName) {
+          const ts = m.tabularSections.find((t) => t.name === tabularSectionName);
+          targetUuid = ts?.attributes.find((a) => a.name === name)?.uuid;
+        } else {
+          targetUuid = m.attributes.find((a) => a.name === name)?.uuid;
+        }
+      }
+      if (!targetUuid) {
+        addLog('error', `Не найден UUID элемента «${name}» в «${obj.name}»`);
+        return;
+      }
+      const beforeFile = await window.ideApi.readFile(obj.xmlPath).catch(() => null);
+      markSelfWrite(obj.xmlPath);
+      await window.ideApi.deleteMetadataChild(obj.xmlPath, kind, targetUuid, tabularSectionName);
+      const afterFile = await window.ideApi.readFile(obj.xmlPath).catch(() => null);
+      if (beforeFile && afterFile && beforeFile.content !== afterFile.content) {
+        setTreeXmlHistory((prev) => ({
+          past: [
+            ...prev.past.slice(-49),
+            {
+              xmlPath: obj.xmlPath,
+              obj,
+              ss,
+              before: beforeFile.content,
+              after: afterFile.content,
+              label: `удаление «${name}» из «${obj.name}»`,
+            },
+          ],
+          future: [],
+        }));
+      }
+      if (selectedMetaAttr?.uuid === targetUuid) setSelectedMetaAttr(null);
+      if (selectedMetaTs?.uuid === targetUuid) setSelectedMetaTs(null);
+      const refreshed = await window.ideApi.loadObjectDetails(obj);
+      setDetailsCache((prev) => ({ ...prev, [obj.id]: refreshed }));
+      const openTab = tabsRef.current.find((t) => t.kind === 'metadata' && t.filePath === obj.xmlPath);
+      if (openTab) {
+        await refreshMetadataTab(openTab.id, obj, ss);
+      }
+      addLog('info', `Удалён элемент «${name}» из «${obj.name}»`);
+    } catch (err) {
+      addLog('error', `Ошибка удаления «${name}»: ${String(err)}`);
+    }
+  };
+
   const handleAddMetadataChildToObj = async (
     obj: IndexedObject,
     ss: SourceSetInfo,
@@ -1343,8 +1760,26 @@ export const App: React.FC = () => {
         return;
       }
 
+      const beforeAddFile = await window.ideApi.readFile(obj.xmlPath).catch(() => null);
       markSelfWrite(obj.xmlPath);
       const created = await window.ideApi.addMetadataChild(obj.xmlPath, kind, options);
+      const afterAddFile = await window.ideApi.readFile(obj.xmlPath).catch(() => null);
+      if (beforeAddFile && afterAddFile && beforeAddFile.content !== afterAddFile.content) {
+        setTreeXmlHistory((prev) => ({
+          past: [
+            ...prev.past.slice(-49),
+            {
+              xmlPath: obj.xmlPath,
+              obj,
+              ss,
+              before: beforeAddFile.content,
+              after: afterAddFile.content,
+              label: `добавление «${created.name}» в «${obj.name}»`,
+            },
+          ],
+          future: [],
+        }));
+      }
       const freshDetails = await window.ideApi.loadObjectDetails(obj);
       setDetailsCache((prev) => ({ ...prev, [obj.id]: freshDetails }));
       const openTab = tabs.find((t) => t.kind === 'metadata' && t.filePath === obj.xmlPath);
@@ -1760,15 +2195,38 @@ export const App: React.FC = () => {
     }
   };
 
+  const forceCloseTab = useCallback((id: string) => {
+    setTabs((prev) => {
+      const idx = prev.findIndex((t) => t.id === id);
+      const next = prev.filter((t) => t.id !== id);
+      if (activeTabId === id) {
+        const fallback = next[Math.min(idx, next.length - 1)] ?? null;
+        setActiveTabId(fallback?.id ?? null);
+      }
+      return next;
+    });
+    setFormHistory((prev) => {
+      if (!(id in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[id];
+      return copy;
+    });
+    setMetaHistory((prev) => {
+      if (!(id in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[id];
+      return copy;
+    });
+  }, [activeTabId]);
+
   const closeTab = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    const idx = tabs.findIndex((t) => t.id === id);
-    const next = tabs.filter((t) => t.id !== id);
-    setTabs(next);
-    if (activeTabId === id) {
-      const fallback = next[Math.min(idx, next.length - 1)] ?? null;
-      setActiveTabId(fallback?.id ?? null);
+    const target = tabs.find((t) => t.id === id);
+    if (target && isTabDirty(target)) {
+      setPendingCloseTab(target);
+      return;
     }
+    forceCloseTab(id);
   };
 
   const textLanguage = (filePath: string) => {
@@ -2714,14 +3172,18 @@ export const App: React.FC = () => {
     e.preventDefault();
     const startX = e.clientX;
     const startW = leftWidth;
+    const maxAllowed = Math.min(
+      700,
+      Math.max(220, window.innerWidth - (rightPanelCollapsed ? 44 : rightWidth) - 420)
+    );
     document.body.style.cursor = 'col-resize';
     const onMove = (ev: MouseEvent) => {
-      const next = Math.min(700, Math.max(200, startW + (ev.clientX - startX)));
+      const next = Math.min(maxAllowed, Math.max(200, startW + (ev.clientX - startX)));
       setLeftWidth(next);
     };
     const onUp = (ev: MouseEvent) => {
       document.body.style.cursor = '';
-      const finalW = Math.min(700, Math.max(200, startW + (ev.clientX - startX)));
+      const finalW = Math.min(maxAllowed, Math.max(200, startW + (ev.clientX - startX)));
       try {
         localStorage.setItem('nexo_bsl_left_w', String(finalW));
       } catch {
@@ -2732,20 +3194,21 @@ export const App: React.FC = () => {
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
-  }, [leftWidth]);
+  }, [leftWidth, rightWidth, rightPanelCollapsed]);
 
   const startResizeRight = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     const startX = e.clientX;
     const startW = rightWidth;
+    const maxAllowed = Math.min(760, Math.max(220, window.innerWidth - leftWidth - 420));
     document.body.style.cursor = 'col-resize';
     const onMove = (ev: MouseEvent) => {
-      const next = Math.min(760, Math.max(220, startW - (ev.clientX - startX)));
+      const next = Math.min(maxAllowed, Math.max(220, startW - (ev.clientX - startX)));
       setRightWidth(next);
     };
     const onUp = (ev: MouseEvent) => {
       document.body.style.cursor = '';
-      const finalW = Math.min(760, Math.max(220, startW - (ev.clientX - startX)));
+      const finalW = Math.min(maxAllowed, Math.max(220, startW - (ev.clientX - startX)));
       try {
         localStorage.setItem('nexo_bsl_right_w', String(finalW));
       } catch {
@@ -2756,7 +3219,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
-  }, [rightWidth]);
+  }, [rightWidth, leftWidth]);
 
   const handleMainConfigAction = useCallback(
     async (action: MainConfigActionKind) => {
@@ -3061,6 +3524,47 @@ export const App: React.FC = () => {
           >
             <CheckCircle2 size={15} strokeWidth={1.75} className="ij-check-icon" />
           </button>
+
+          <div className="tb-gap" />
+
+          <button
+            className="tb-btn"
+            disabled={
+              !(
+                propHistory.past.length > 0 ||
+                treeXmlHistory.past.length > 0 ||
+                (activeTab?.kind === 'form' &&
+                  (formSubViews[activeTab.id] ?? 'design') === 'design' &&
+                  Boolean(formHistory[activeTab.id]?.past.length)) ||
+                (activeTab?.kind === 'metadata' && Boolean(metaHistory[activeTab.id]?.past.length)) ||
+                (activeTab && (activeTab.kind === 'bsl' || activeTab.kind === 'text' || (activeTab.kind === 'form' && (formSubViews[activeTab.id] ?? 'design') === 'module')))
+              )
+            }
+            onClick={() => void handleGlobalUndo()}
+            data-tip="Отменить (Ctrl+Z)"
+            aria-label="Отменить"
+          >
+            <Undo2 size={15} strokeWidth={1.75} />
+          </button>
+          <button
+            className="tb-btn"
+            disabled={
+              !(
+                propHistory.future.length > 0 ||
+                treeXmlHistory.future.length > 0 ||
+                (activeTab?.kind === 'form' &&
+                  (formSubViews[activeTab.id] ?? 'design') === 'design' &&
+                  Boolean(formHistory[activeTab.id]?.future.length)) ||
+                (activeTab?.kind === 'metadata' && Boolean(metaHistory[activeTab.id]?.future.length)) ||
+                (activeTab && (activeTab.kind === 'bsl' || activeTab.kind === 'text' || (activeTab.kind === 'form' && (formSubViews[activeTab.id] ?? 'design') === 'module')))
+              )
+            }
+            onClick={() => void handleGlobalRedo()}
+            data-tip="Повторить (Ctrl+Y)"
+            aria-label="Повторить"
+          >
+            <Redo2 size={15} strokeWidth={1.75} />
+          </button>
         </div>
 
         <button className="global-search-trigger" onClick={() => setQuickSearchOpen(true)}>
@@ -3169,6 +3673,7 @@ export const App: React.FC = () => {
               onOpenObjectDefaultForm={handleOpenObjectDefaultForm}
               onSearchObjectReferences={handleSearchObjectReferences}
               onDeleteMetadataObject={handleDeleteMetadataObject}
+              onDeleteMetadataChildFromTree={handleDeleteMetadataChildFromTree}
               onAddMetadataChildToObj={handleAddMetadataChildToObj}
               extensions={extensionsList}
               onBorrowObjectToExtension={handleBorrowObjectToExtension}
@@ -3447,9 +3952,7 @@ export const App: React.FC = () => {
                 model={activeTab.metadataModel}
                 dirty={isTabDirty(activeTab)}
                 onChangeModel={(nextModel) => {
-                  setTabs((prev) =>
-                    prev.map((t) => (t.id === activeTab.id ? { ...t, metadataModel: nextModel } : t))
-                  );
+                  applyMetaModelChange(activeTab.id, nextModel);
                 }}
                 onSaveModel={() => handleSaveMetadataModel(activeTab)}
                 onSelectAttribute={(attr) => {
@@ -3517,11 +4020,7 @@ export const App: React.FC = () => {
                   setFormSubViews((p) => ({ ...p, [activeTab.id]: v }));
                   setRightTab(v === 'module' ? 'structure' : 'properties');
                 }}
-                onUpdateModel={(nextModel) =>
-                  setTabs((prev) =>
-                    prev.map((t) => (t.id === activeTab.id ? { ...t, formModel: nextModel } : t))
-                  )
-                }
+                onUpdateModel={(nextModel) => applyFormModelChange(activeTab.id, nextModel)}
                 onUpdateModuleContent={(nextCode) =>
                   setTabs((prev) =>
                     prev.map((t) => (t.id === activeTab.id ? { ...t, content: nextCode } : t))
@@ -3538,6 +4037,15 @@ export const App: React.FC = () => {
                   handleOpenSymbolDocTab(sym, owner);
                 }}
                 onOpenQueryBuilder={openQueryBuilderTab}
+                onJumpEventHandler={(handlerName, isServer, paramSig, regionName, bindEvent) => {
+                  if (propertyTarget?.source === 'form') {
+                    propertyTarget.onJumpHandler(handlerName, isServer, paramSig, regionName, bindEvent);
+                  }
+                }}
+                onOpenPropertiesPanel={() => {
+                  setRightTab('properties');
+                  toggleRightPanel(false);
+                }}
               />
             ) : (
               <BslEditorPane
@@ -3778,7 +4286,7 @@ export const App: React.FC = () => {
                 {rightTab === 'properties' ? (
                   <PropertyPalette
                     target={propertyTarget}
-                    onChangeMetadataObj={setSelectedMetaObj}
+                    onChangeMetadataObj={updateSelectedMetaObj}
                     onSaveMetadataObj={handleSaveSelectedMetaObj}
                     onOpenMetadataObjModule={handleOpenMetadataObjModule}
                     onOpenMetadataObjEditor={() => {
@@ -3786,11 +4294,11 @@ export const App: React.FC = () => {
                         handleOpenMetadataEditor(selectedMetaObjCtx.obj, selectedMetaObjCtx.ss);
                       }
                     }}
-                    onChangeMetadataAttr={setSelectedMetaAttr}
+                    onChangeMetadataAttr={updateSelectedMetaAttr}
                     onSaveMetadataAttr={handleSaveMetaAttr}
-                    onChangeMetadataTs={setSelectedMetaTs}
+                    onChangeMetadataTs={updateSelectedMetaTs}
                     onSaveMetadataTs={handleSaveMetaTs}
-                    onChangeMetadataForm={setSelectedMetaForm}
+                    onChangeMetadataForm={updateSelectedMetaForm}
                     onSaveMetadataForm={handleSaveMetaForm}
                     onOpenMetadataForm={(form) =>
                       openFormTab(
@@ -3933,6 +4441,133 @@ export const App: React.FC = () => {
         onClose={() => setFormWizardCtx(null)}
         onSubmit={handleFormWizardSubmit}
       />
+
+      <EventHandlerModal
+        request={eventCreateReq}
+        onCancel={() => setEventCreateReq(null)}
+        onConfirm={({ execMode, callType, handlerName }: { execMode: EventExecMode; callType: EventCallType; handlerName: string }) => {
+          const req = eventCreateReq;
+          setEventCreateReq(null);
+          if (!req) return;
+          const targetTab = tabsRef.current.find((t) => t.id === req.tabId);
+          if (!targetTab) return;
+
+          const prefix = req.extensionPrefix || 'Расш1_';
+          const isInterceptor = callType !== 'normal';
+          const procName = isInterceptor
+            ? handlerName.startsWith(prefix)
+              ? handlerName
+              : `${prefix}${handlerName}`
+            : handlerName;
+
+          const interceptorLine =
+            callType === 'before'
+              ? `&Перед("${handlerName}")\n`
+              : callType === 'after'
+                ? `&После("${handlerName}")\n`
+                : callType === 'instead'
+                  ? `&Вместо("${handlerName}")\n`
+                  : '';
+
+          const mainDirective = execMode === 'server' ? '&НаСервере' : '&НаКлиенте';
+          let bodyLine = '\t// Вставить содержимое обработчика.';
+          let companionStub = '';
+
+          if (execMode === 'clientAndServerNoContext') {
+            const srvName = `${procName}НаСервереБезКонтекста`;
+            bodyLine = `\t${srvName}();`;
+            companionStub = `\n&НаСервереБезКонтекста\nПроцедура ${srvName}()\n\t// Вставить содержимое обработчика.\nКонецПроцедуры\n`;
+          } else if (execMode === 'clientAndServer') {
+            const srvName = `${procName}НаСервере`;
+            bodyLine = `\t${srvName}();`;
+            companionStub = `\n&НаСервере\nПроцедура ${srvName}()\n\t// Вставить содержимое обработчика.\nКонецПроцедуры\n`;
+          } else if (callType === 'instead') {
+            bodyLine = `\t// ПродолжитьВызов(${req.paramSig});\n\t// Вставить содержимое обработчика.`;
+          }
+
+          const stub = `\n${mainDirective}\n${interceptorLine}Процедура ${procName}(${req.paramSig})\n${bodyLine}\nКонецПроцедуры\n${companionStub}`;
+          const lines = targetTab.content.split(/\r?\n/);
+          const regIdx = lines.findIndex((l) => /#Область\s+/i.test(l) && l.includes(req.regionName));
+          let nextCode = targetTab.content;
+          let targetLine = lines.length + 2;
+
+          if (regIdx !== -1) {
+            const closeIdx = lines.findIndex((l, idx) => idx > regIdx && /^#КонецОбласти(?:\s|$)/i.test(l.trim()));
+            if (closeIdx !== -1) {
+              lines.splice(closeIdx, 0, stub);
+              nextCode = lines.join('\n');
+              targetLine = closeIdx + 2;
+            }
+          } else {
+            nextCode = targetTab.content.trimEnd() + `\n\n#Область ${req.regionName}\n${stub}\n#КонецОбласти\n`;
+            targetLine = lines.length + 4;
+          }
+
+          if (callType === 'normal') {
+            req.bindEvent?.(procName);
+          }
+
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.id === req.tabId
+                ? { ...t, content: nextCode, scrollToLine: targetLine + Math.random() * 0.0001 }
+                : t
+            )
+          );
+          setFormSubViews((p) => ({ ...p, [req.tabId]: 'module' }));
+          setRightTab('structure');
+        }}
+      />
+
+      {pendingCloseTab && (
+        <div className="modal-backdrop">
+          <div className="modal-card" style={{ width: 430, maxWidth: '94vw' }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <span>Сохранить изменения?</span>
+              <button type="button" className="icon-btn" onClick={() => setPendingCloseTab(null)} title="Отмена">
+                <X size={15} />
+              </button>
+            </div>
+            <div className="modal-body" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div style={{ fontSize: 13, lineHeight: 1.45, color: 'var(--text-main)' }}>
+                Во вкладке <b>«{pendingCloseTab.title}»</b> есть несохранённые изменения. Сохранить их перед закрытием?
+              </div>
+              <div className="modal-footer" style={{ paddingTop: 4, display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn-primary-sm"
+                  onClick={async () => {
+                    const tabToClose = pendingCloseTab;
+                    setPendingCloseTab(null);
+                    await handleSaveTab(tabToClose);
+                    forceCloseTab(tabToClose.id);
+                  }}
+                >
+                  Сохранить
+                </button>
+                <button
+                  type="button"
+                  className="btn-danger-sm"
+                  onClick={() => {
+                    const id = pendingCloseTab.id;
+                    setPendingCloseTab(null);
+                    forceCloseTab(id);
+                  }}
+                >
+                  Не сохранять
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary-sm"
+                  onClick={() => setPendingCloseTab(null)}
+                >
+                  Отмена
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

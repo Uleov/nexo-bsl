@@ -49,11 +49,19 @@ export type PropertyTarget =
       selection: FormSelection;
       model: FormModel;
       readOnly: boolean;
+      onUpdateFormProps: (patch: Record<string, string | boolean>) => void;
+      onUpdateFormEvent: (eventName: string, handler: string) => void;
       onUpdateItem: (uid: string, patch: Partial<FormItemNode>) => void;
       onUpdateAttr: (uid: string, patch: Partial<FormAttributeNode>) => void;
       onUpdateCmd: (uid: string, patch: Partial<FormCommandNode>) => void;
       onUpdateParam: (uid: string, patch: Partial<FormParameterNode>) => void;
-      onJumpHandler: (handler: string, isServer: boolean, paramSig: string, region: string) => void;
+      onJumpHandler: (
+        handler: string,
+        isServer: boolean,
+        paramSig: string,
+        region: string,
+        bindEvent?: (finalHandler: string) => void
+      ) => void;
     }
   | null;
 
@@ -74,26 +82,140 @@ interface PropertyPaletteProps {
 }
 
 const EVENT_HINTS: Record<string, string[]> = {
-  InputField: ['OnChange', 'StartChoice', 'Clearing', 'Opening'],
+  InputField: [
+    'OnChange',
+    'StartChoice',
+    'StartListChoice',
+    'Clearing',
+    'Tuning',
+    'Opening',
+    'Creating',
+    'ChoiceProcessing',
+    'EditTextChange',
+    'AutoComplete',
+    'TextEditEnd',
+    'CommandCreationProcessing',
+    'MultipleValuesAdd',
+    'MultipleValuesDelete',
+    'MultipleValueOpen',
+    'MultipleValueURLProcessing',
+  ],
   CheckBoxField: ['OnChange'],
   LabelField: ['URLProcessing', 'Click'],
+  LabelDecoration: ['URLProcessing', 'Click'],
+  PictureDecoration: ['Click'],
   Button: ['Click'],
-  Table: ['Selection', 'OnActivateRow', 'BeforeAddRow', 'BeforeDeleteRow', 'OnChange'],
+  Table: [
+    'Selection',
+    'OnActivateRow',
+    'BeforeAddRow',
+    'BeforeRowChange',
+    'BeforeDeleteRow',
+    'OnStartEdit',
+    'BeforeEditEnd',
+    'OnEditEnd',
+    'AfterDeleteRow',
+    'OnChange',
+    'OnActivateField',
+    'OnActivateCell',
+    'DragStart',
+    'DragCheck',
+    'Drag',
+    'DragEnd',
+  ],
   Pages: ['OnCurrentPageChange'],
 };
 
 const EVENT_RU: Record<string, string> = {
   OnChange: 'ПриИзменении',
   StartChoice: 'НачалоВыбора',
+  StartListChoice: 'НачалоВыбораИзСписка',
   Clearing: 'Очистка',
+  Tuning: 'Регулирование',
   Opening: 'Открытие',
+  Creating: 'Создание',
+  ChoiceProcessing: 'ОбработкаВыбора',
+  EditTextChange: 'ИзменениеТекстаРедактирования',
+  AutoComplete: 'АвтоПодбор',
+  TextEditEnd: 'ОкончаниеВводаТекста',
+  CommandCreationProcessing: 'ОбработкаФормированияКоманд',
+  MultipleValuesAdd: 'ДобавлениеМножественныхЗначений',
+  MultipleValuesDelete: 'УдалениеМножественныхЗначений',
+  MultipleValueOpen: 'ОткрытиеМножественногоЗначения',
+  MultipleValueURLProcessing: 'ОбработкаНавигационнойСсылкиМножественногоЗначения',
   URLProcessing: 'ОбработкаНавигационнойСсылки',
   Click: 'Нажатие',
   Selection: 'Выбор',
   OnActivateRow: 'ПриАктивизацииСтроки',
   BeforeAddRow: 'ПередНачаломДобавления',
+  BeforeRowChange: 'ПередНачаломИзменения',
   BeforeDeleteRow: 'ПередУдалением',
+  OnStartEdit: 'ПриНачалеРедактирования',
+  BeforeEditEnd: 'ПередОкончаниемРедактирования',
+  OnEditEnd: 'ПриОкончанииРедактирования',
+  AfterDeleteRow: 'ПослеУдаления',
+  OnActivateField: 'ПриАктивизацииПоля',
+  OnActivateCell: 'ПриАктивизацииЯчейки',
+  DragStart: 'НачалоПеретаскивания',
+  DragCheck: 'ПроверкаПеретаскивания',
+  Drag: 'Перетаскивание',
+  DragEnd: 'ОкончаниеПеретаскивания',
   OnCurrentPageChange: 'ПриСменеСтраницы',
+};
+
+const EVENT_SIG: Record<string, string> = {
+  OnChange: 'Элемент',
+  StartChoice: 'Элемент, ДанныеВыбора, СтандартнаяОбработка',
+  StartListChoice: 'Элемент, СтандартнаяОбработка',
+  Clearing: 'Элемент, СтандартнаяОбработка',
+  Tuning: 'Элемент, Направление, СтандартнаяОбработка',
+  Opening: 'Элемент, СтандартнаяОбработка',
+  Creating: 'Элемент, СтандартнаяОбработка',
+  ChoiceProcessing: 'Элемент, ВыбранноеЗначение, СтандартнаяОбработка',
+  EditTextChange: 'Элемент, Текст, СтандартнаяОбработка',
+  AutoComplete: 'Элемент, Текст, ДанныеВыбора, ПараметрыПолученияДанных, Ожидание, СтандартнаяОбработка',
+  TextEditEnd: 'Элемент, Текст, Значение, СтандартнаяОбработка',
+  CommandCreationProcessing: 'Элемент, Команды',
+  MultipleValuesAdd: 'Элемент, Значение, СтандартнаяОбработка',
+  MultipleValuesDelete: 'Элемент, Значение, СтандартнаяОбработка',
+  MultipleValueOpen: 'Элемент, Значение, СтандартнаяОбработка',
+  MultipleValueURLProcessing: 'Элемент, Значение, НавигационнаяСсылка, СтандартнаяОбработка',
+  URLProcessing: 'Элемент, НавигационнаяСсылка, СтандартнаяОбработка',
+  Click: 'Элемент',
+  Selection: 'Элемент, ВыбраннаяСтрока, Поле, СтандартнаяОбработка',
+  OnActivateRow: 'Элемент',
+  BeforeAddRow: 'Элемент, Отказ, Копирование, Родитель, Группа, Параметр',
+  BeforeRowChange: 'Элемент, Отказ',
+  BeforeDeleteRow: 'Элемент, Отказ',
+  OnStartEdit: 'Элемент, НоваяСтрока, Копирование',
+  BeforeEditEnd: 'Элемент, НоваяСтрока, ОтменаРедактирования, Отказ',
+  OnEditEnd: 'Элемент, НоваяСтрока, ОтменаРедактирования',
+  AfterDeleteRow: 'Элемент',
+  OnActivateField: 'Элемент',
+  OnActivateCell: 'Элемент',
+  OnCurrentPageChange: 'Элемент, ТекущаяСтраница',
+};
+
+const ITEM_TAG_RU: Record<string, string> = {
+  InputField: 'Поле ввода',
+  LabelField: 'Поле надписи',
+  CheckBoxField: 'Поле флажка',
+  RadioButtonField: 'Поле переключателя',
+  PictureField: 'Поле картинки',
+  TextDocumentField: 'Поле текстового документа',
+  SpreadsheetDocumentField: 'Поле табличного документа',
+  HTMLDocumentField: 'Поле HTML документа',
+  UsualGroup: 'Обычная группа',
+  Pages: 'Страницы',
+  Page: 'Страница',
+  CommandBar: 'Командная панель',
+  AutoCommandBar: 'Командная панель формы',
+  Button: 'Кнопка',
+  Popup: 'Подменю',
+  ButtonGroup: 'Группа кнопок',
+  Table: 'Таблица',
+  LabelDecoration: 'Декорация - Надпись',
+  PictureDecoration: 'Декорация - Картинка',
 };
 
 function findFormItem(items: FormItemNode[], uid: string): FormItemNode | null {
@@ -128,6 +250,8 @@ export const PropertyPalette: React.FC<PropertyPaletteProps> = ({
     hierarchy: true,
     view: true,
     usage: true,
+    appearance: true,
+    layout: true,
     help: true,
     events: true,
   });
@@ -158,6 +282,10 @@ export const PropertyPalette: React.FC<PropertyPaletteProps> = ({
     if (selection.kind === 'attribute') {
       const a = model.attributes.find((x) => x.uid === selection.uid);
       return `Свойства: ${a?.name ?? 'Реквизит'}`;
+    }
+    if (selection.kind === 'attribute-col') {
+      const a = model.attributes.find((x) => x.uid === selection.attrUid);
+      return a ? `Свойства: ${a.name}.${selection.colName}` : `Свойства: ${selection.colName}`;
     }
     if (selection.kind === 'command') {
       const c = model.commands.find((x) => x.uid === selection.uid);
@@ -913,43 +1041,394 @@ const FormSelectionProperties: React.FC<{
   toggleGroup: (k: string) => void;
   matchesSearch: (l: string) => boolean;
 }> = ({ target, openGroups, toggleGroup, matchesSearch }) => {
-  const { selection, model, readOnly, onUpdateItem, onUpdateAttr, onUpdateCmd, onJumpHandler } = target;
+  const {
+    selection,
+    model,
+    readOnly,
+    onUpdateFormProps,
+    onUpdateFormEvent,
+    onUpdateItem,
+    onUpdateAttr,
+    onUpdateCmd,
+    onJumpHandler,
+  } = target;
 
   if (!selection || selection.kind === 'form') {
-    const stdEvents = [
+    const fp = model.formProps ?? {};
+    const strProp = (k: string, def = '') => (typeof fp[k] === 'string' ? (fp[k] as string) : def);
+    const boolProp = (k: string, def: boolean) =>
+      typeof fp[k] === 'boolean' ? (fp[k] as boolean) : def;
+
+    const stdEvents: { name: string; label: string; server: boolean; sig: string }[] = [
       { name: 'OnCreateAtServer', label: 'ПриСозданииНаСервере', server: true, sig: 'Отказ, СтандартнаяОбработка' },
       { name: 'OnOpen', label: 'ПриОткрытии', server: false, sig: 'Отказ' },
+      { name: 'OnReopen', label: 'ПриПовторномОткрытии', server: false, sig: '' },
+      { name: 'BeforeClose', label: 'ПередЗакрытием', server: false, sig: 'Отказ, ЗавершениеРаботы, ТекстПредупреждения, СтандартнаяОбработка' },
+      { name: 'OnClose', label: 'ПриЗакрытии', server: false, sig: 'ЗавершениеРаботы' },
+      { name: 'ChoiceProcessing', label: 'ОбработкаВыбора', server: false, sig: 'ВыбранноеЗначение, ИсточникВыбора' },
+      { name: 'NotificationProcessing', label: 'ОбработкаОповещения', server: false, sig: 'ИмяСобытия, Параметр, Источник' },
+      { name: 'ActivationProcessing', label: 'ОбработкаАктивизации', server: false, sig: '' },
+      { name: 'NewWriteProcessing', label: 'ОбработкаЗаписиНового', server: false, sig: 'Объект, Источник, СтандартнаяОбработка' },
+      { name: 'FillCheckProcessingAtServer', label: 'ОбработкаПроверкиЗаполненияНаСервере', server: true, sig: 'Отказ, ПроверяемыеРеквизиты' },
+      { name: 'ExternalEvent', label: 'ВнешнееСобытие', server: false, sig: 'Источник, Событие, Данные' },
+      { name: 'OnSaveDataInSettingsAtServer', label: 'ПриСохраненииДанныхВНастройкахНаСервере', server: true, sig: 'Настройки' },
+      { name: 'BeforeLoadDataFromSettingsAtServer', label: 'ПередЗагрузкойДанныхИзНастроекНаСервере', server: true, sig: 'Настройки' },
+      { name: 'OnLoadDataFromSettingsAtServer', label: 'ПриЗагрузкеДанныхИзНастроекНаСервере', server: true, sig: 'Настройки' },
+      { name: 'URLProcessing', label: 'ОбработкаНавигационнойСсылки', server: false, sig: 'ДанныеНавигационнойСсылки, СтандартнаяОбработка' },
       { name: 'OnReadAtServer', label: 'ПриЧтенииНаСервере', server: true, sig: 'ТекущийОбъект' },
+      { name: 'BeforeWrite', label: 'ПередЗаписью', server: false, sig: 'Отказ, ПараметрыЗаписи' },
       { name: 'BeforeWriteAtServer', label: 'ПередЗаписьюНаСервере', server: true, sig: 'Отказ, ТекущийОбъект, ПараметрыЗаписи' },
+      { name: 'OnWriteAtServer', label: 'ПриЗаписиНаСервере', server: true, sig: 'Отказ, ТекущийОбъект, ПараметрыЗаписи' },
       { name: 'AfterWriteAtServer', label: 'ПослеЗаписиНаСервере', server: true, sig: 'ТекущийОбъект, ПараметрыЗаписи' },
       { name: 'AfterWrite', label: 'ПослеЗаписи', server: false, sig: 'ПараметрыЗаписи' },
-      { name: 'OnClose', label: 'ПриЗакрытии', server: false, sig: 'ЗавершениеРаботы' },
     ];
+
     return (
-      <PropCategory
-        title="События формы:"
-        open={Boolean(openGroups.events)}
-        onToggle={() => toggleGroup('events')}
-      >
-        {stdEvents.map((ev) => {
-          const assigned = model.events.find((e) => e.name === ev.name);
-          if (!matchesSearch(ev.label)) return null;
-          return (
-            <GridRow key={ev.name} label={ev.label}>
-              <div className="pg-event">
-                <span className="pg-event-val">{assigned?.handler || '—'}</span>
-                <button
-                  className="btn-icon-xs"
-                  title="Открыть/создать обработчик в модуле"
-                  onClick={() => onJumpHandler(assigned?.handler || ev.label, ev.server, ev.sig, 'ОбработчикиСобытийФормы')}
-                >
-                  <Zap size={11} />
-                </button>
-              </div>
+      <>
+        <PropCategory title="Основные:" open={Boolean(openGroups.main)} onToggle={() => toggleGroup('main')}>
+          {matchesSearch('Заголовок') && (
+            <GridRow label="Заголовок">
+              <input
+                type="text"
+                value={strProp('Title')}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ Title: e.target.value })}
+              />
             </GridRow>
-          );
-        })}
-      </PropCategory>
+          )}
+          {matchesSearch('АвтоЗаголовок') && (
+            <GridRow label="АвтоЗаголовок">
+              <input
+                type="checkbox"
+                checked={boolProp('AutoTitle', true)}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ AutoTitle: e.target.checked })}
+              />
+            </GridRow>
+          )}
+          {matchesSearch('Доступность') && (
+            <GridRow label="Доступность">
+              <input
+                type="checkbox"
+                checked={boolProp('Enabled', true)}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ Enabled: e.target.checked })}
+              />
+            </GridRow>
+          )}
+          {matchesSearch('Разрешить изменять форму') && (
+            <GridRow label="Разрешить изменять форму">
+              <input
+                type="checkbox"
+                checked={boolProp('Customizable', true)}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ Customizable: e.target.checked })}
+              />
+            </GridRow>
+          )}
+          {matchesSearch('Группировка') && (
+            <GridRow label="Группировка">
+              <select
+                value={strProp('Group', 'Vertical')}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ Group: e.target.value })}
+              >
+                <option value="Vertical">Вертикальная</option>
+                <option value="HorizontalIfPossible">Горизонтальная если возможно</option>
+                <option value="AlwaysHorizontal">Горизонтальная всегда</option>
+              </select>
+            </GridRow>
+          )}
+        </PropCategory>
+
+        <PropCategory title="Использование:" open={Boolean(openGroups.usage)} onToggle={() => toggleGroup('usage')}>
+          {matchesSearch('ПоложениеКоманднойПанели') && (
+            <GridRow label="ПоложениеКоманднойПанели">
+              <select
+                value={strProp('CommandBarLocation', 'Auto')}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ CommandBarLocation: e.target.value })}
+              >
+                <option value="Auto">Авто</option>
+                <option value="Top">Верх</option>
+                <option value="Bottom">Низ</option>
+                <option value="None">Нет</option>
+              </select>
+            </GridRow>
+          )}
+          {matchesSearch('РежимОткрытияОкна') && (
+            <GridRow label="РежимОткрытияОкна">
+              <select
+                value={strProp('WindowOpeningMode', 'Independent')}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ WindowOpeningMode: e.target.value })}
+              >
+                <option value="Independent">Независимый</option>
+                <option value="LockOwnerWindow">Блокировать окно владельца</option>
+                <option value="LockWholeInterface">Блокировать весь интерфейс</option>
+              </select>
+            </GridRow>
+          )}
+          {matchesSearch('ПоведениеКлавишиEnter') && (
+            <GridRow label="ПоведениеКлавишиEnter">
+              <select
+                value={strProp('EnterKeyBehavior', 'ControlNavigation')}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ EnterKeyBehavior: e.target.value })}
+              >
+                <option value="ControlNavigation">Переход по элементам</option>
+                <option value="DefaultButton">Кнопка по умолчанию</option>
+              </select>
+            </GridRow>
+          )}
+          {matchesSearch('ПроверятьЗаполнениеАвтоматически') && (
+            <GridRow label="ПроверятьЗаполнениеАвтоматически">
+              <input
+                type="checkbox"
+                checked={boolProp('AutoFillCheck', true)}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ AutoFillCheck: e.target.checked })}
+              />
+            </GridRow>
+          )}
+          {matchesSearch('АвтоНавигационнаяСсылка') && (
+            <GridRow label="АвтоНавигационнаяСсылка">
+              <input
+                type="checkbox"
+                checked={boolProp('AutoURL', true)}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ AutoURL: e.target.checked })}
+              />
+            </GridRow>
+          )}
+          {matchesSearch('ОтображатьЗаголовок') && (
+            <GridRow label="ОтображатьЗаголовок">
+              <input
+                type="checkbox"
+                checked={boolProp('ShowTitle', true)}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ ShowTitle: e.target.checked })}
+              />
+            </GridRow>
+          )}
+          {matchesSearch('ОтображатьКнопкуЗакрытия') && (
+            <GridRow label="ОтображатьКнопкуЗакрытия">
+              <input
+                type="checkbox"
+                checked={boolProp('ShowCloseButton', true)}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ ShowCloseButton: e.target.checked })}
+              />
+            </GridRow>
+          )}
+          {matchesSearch('ОтображениеОбсуждений') && (
+            <GridRow label="ОтображениеОбсуждений">
+              <select
+                value={strProp('ConversationsRepresentation', 'Auto')}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ ConversationsRepresentation: e.target.value })}
+              >
+                <option value="Auto">Авто</option>
+                <option value="Show">Отображать</option>
+                <option value="DontShow">Не отображать</option>
+              </select>
+            </GridRow>
+          )}
+          {matchesSearch('АвтоматическоеСохранениеДанныхВНастройках') && (
+            <GridRow label="АвтоматическоеСохранениеДанныхВНастройках">
+              <select
+                value={strProp('AutoSaveDataInSettings', 'DontUse')}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ AutoSaveDataInSettings: e.target.value })}
+              >
+                <option value="DontUse">Не использовать</option>
+                <option value="Use">Использовать</option>
+              </select>
+            </GridRow>
+          )}
+          {matchesSearch('СохранениеДанныхВНастройках') && (
+            <GridRow label="СохранениеДанныхВНастройках">
+              <select
+                value={strProp('SaveDataInSettings', 'DontUse')}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ SaveDataInSettings: e.target.value })}
+              >
+                <option value="DontUse">Не использовать</option>
+                <option value="UseList">Использовать список</option>
+              </select>
+            </GridRow>
+          )}
+          {matchesSearch('Сохранять настройки окна') && (
+            <GridRow label="Сохранять настройки окна">
+              <input
+                type="checkbox"
+                checked={boolProp('SaveWindowSettings', true)}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ SaveWindowSettings: e.target.checked })}
+              />
+            </GridRow>
+          )}
+        </PropCategory>
+
+        <PropCategory title="Оформление и расположение:" open={Boolean(openGroups.view)} onToggle={() => toggleGroup('view')}>
+          {matchesSearch('Вариант масштаба') && (
+            <GridRow label="Вариант масштаба">
+              <select
+                value={strProp('ScalingMode', 'Auto')}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ ScalingMode: e.target.value })}
+              >
+                <option value="Auto">Авто</option>
+                <option value="Normal">Обычный</option>
+                <option value="Compact">Компактный</option>
+              </select>
+            </GridRow>
+          )}
+          {matchesSearch('ГоризонтальныйИнтервал') && (
+            <GridRow label="ГоризонтальныйИнтервал">
+              <select
+                value={strProp('HorizontalSpacing', 'Auto')}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ HorizontalSpacing: e.target.value })}
+              >
+                <option value="Auto">Авто</option>
+                <option value="Half">Половинный</option>
+                <option value="Single">Одинарный</option>
+                <option value="OneAndHalf">Полуторный</option>
+                <option value="Double">Двойной</option>
+              </select>
+            </GridRow>
+          )}
+          {matchesSearch('ВертикальныйИнтервал') && (
+            <GridRow label="ВертикальныйИнтервал">
+              <select
+                value={strProp('VerticalSpacing', 'Auto')}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ VerticalSpacing: e.target.value })}
+              >
+                <option value="Auto">Авто</option>
+                <option value="Half">Половинный</option>
+                <option value="Single">Одинарный</option>
+                <option value="OneAndHalf">Полуторный</option>
+                <option value="Double">Двойной</option>
+              </select>
+            </GridRow>
+          )}
+          {matchesSearch('ГоризонтальноеПоложениеПодчиненных') && (
+            <GridRow label="ГоризонтальноеПоложениеПодчиненных">
+              <select
+                value={strProp('HorizontalAlignInGroup', 'Auto')}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ HorizontalAlignInGroup: e.target.value })}
+              >
+                <option value="Auto">Авто</option>
+                <option value="Left">Лево</option>
+                <option value="Center">Центр</option>
+                <option value="Right">Право</option>
+              </select>
+            </GridRow>
+          )}
+          {matchesSearch('ВертикальноеПоложениеПодчиненных') && (
+            <GridRow label="ВертикальноеПоложениеПодчиненных">
+              <select
+                value={strProp('VerticalAlignInGroup', 'Auto')}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ VerticalAlignInGroup: e.target.value })}
+              >
+                <option value="Auto">Авто</option>
+                <option value="Top">Верх</option>
+                <option value="Center">Центр</option>
+                <option value="Bottom">Низ</option>
+              </select>
+            </GridRow>
+          )}
+          {matchesSearch('Ширина') && (
+            <GridRow label="Ширина">
+              <input
+                type="text"
+                value={strProp('Width', '0')}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ Width: e.target.value })}
+              />
+            </GridRow>
+          )}
+          {matchesSearch('Высота') && (
+            <GridRow label="Высота">
+              <input
+                type="text"
+                value={strProp('Height', '0')}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ Height: e.target.value })}
+              />
+            </GridRow>
+          )}
+          {matchesSearch('ВертикальнаяПрокрутка') && (
+            <GridRow label="ВертикальнаяПрокрутка">
+              <select
+                value={strProp('VerticalScroll', 'Auto')}
+                disabled={readOnly}
+                onChange={(e) => onUpdateFormProps({ VerticalScroll: e.target.value })}
+              >
+                <option value="Auto">Авто</option>
+                <option value="UseAlways">Использовать всегда</option>
+                <option value="UseIfNecessary">Использовать при необходимости</option>
+                <option value="UseWithoutStretch">Использовать без растяжения</option>
+              </select>
+            </GridRow>
+          )}
+        </PropCategory>
+
+        <PropCategory
+          title="События:"
+          open={Boolean(openGroups.events)}
+          onToggle={() => toggleGroup('events')}
+        >
+          {stdEvents.map((ev) => {
+            const assigned = model.events.find((e) => e.name === ev.name);
+            if (!matchesSearch(ev.label)) return null;
+            return (
+              <GridRow key={ev.name} label={ev.label}>
+                <div className="pg-event">
+                  <input
+                    type="text"
+                    value={assigned?.handler || ''}
+                    disabled={readOnly}
+                    placeholder=""
+                    onChange={(e) => onUpdateFormEvent(ev.name, e.target.value)}
+                  />
+                  {assigned?.handler && !readOnly && (
+                    <button
+                      type="button"
+                      className="btn-icon-xs"
+                      title="Очистить обработчик"
+                      onClick={() => onUpdateFormEvent(ev.name, '')}
+                    >
+                      ×
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-icon-xs"
+                    title="Открыть / создать обработчик события в модуле формы"
+                    onClick={() => {
+                      const hName = assigned?.handler || ev.label;
+                      onJumpHandler(
+                        hName,
+                        ev.server,
+                        ev.sig,
+                        'ОбработчикиСобытийФормы',
+                        assigned?.handler ? undefined : (finalH) => onUpdateFormEvent(ev.name, finalH)
+                      );
+                    }}
+                  >
+                    <Zap size={11} />
+                  </button>
+                </div>
+              </GridRow>
+            );
+          })}
+        </PropCategory>
+      </>
     );
   }
 
@@ -960,6 +1439,22 @@ const FormSelectionProperties: React.FC<{
         : (model.autoCommandBar ? findFormItem(model.autoCommandBar.children, selection.uid) : null) ??
           findFormItem(model.childItems, selection.uid);
     if (!it) return null;
+
+    const rp = it.rawProps ?? {};
+    const rStr = (k: string, def = '') => (rp[k] !== undefined ? String(rp[k]) : def);
+    const rBool = (k: string, def = false) => (typeof rp[k] === 'boolean' ? (rp[k] as boolean) : def);
+    const setRaw = (patch: Record<string, string | boolean>) =>
+      onUpdateItem(it.uid, { rawProps: { ...rp, ...patch } });
+
+    const isField = it.tag.endsWith('Field');
+    const isInput = it.tag === 'InputField';
+    const autoYesNo = (
+      <>
+        <option value="">Авто</option>
+        <option value="true">Да</option>
+        <option value="false">Нет</option>
+      </>
+    );
 
     return (
       <>
@@ -974,7 +1469,12 @@ const FormSelectionProperties: React.FC<{
               <input type="text" value={it.title} disabled={readOnly} onChange={(e) => onUpdateItem(it.uid, { title: e.target.value })} />
             </GridRow>
           )}
-          {matchesSearch('ПутьКДанным') && (
+          {matchesSearch('Вид') && (
+            <GridRow label="Вид">
+              <input type="text" value={ITEM_TAG_RU[it.tag] ?? it.tag} disabled />
+            </GridRow>
+          )}
+          {(isField || it.tag === 'Table') && matchesSearch('ПутьКДанным') && (
             <GridRow label="ПутьКДанным">
               <input type="text" value={it.dataPath} disabled={readOnly} onChange={(e) => onUpdateItem(it.uid, { dataPath: e.target.value })} />
             </GridRow>
@@ -993,9 +1493,28 @@ const FormSelectionProperties: React.FC<{
               </select>
             </GridRow>
           )}
-        </PropCategory>
-
-        <PropCategory title="Использование:" open={Boolean(openGroups.usage)} onToggle={() => toggleGroup('usage')}>
+          {it.tag === 'UsualGroup' && matchesSearch('ОтображатьЗаголовок') && (
+            <GridRow label="ОтображатьЗаголовок">
+              <input
+                type="checkbox"
+                checked={it.showTitle !== false}
+                disabled={readOnly}
+                onChange={(e) => onUpdateItem(it.uid, { showTitle: e.target.checked, rawProps: { ...rp, ShowTitle: e.target.checked } })}
+              />
+            </GridRow>
+          )}
+          {isField && matchesSearch('ПоложениеЗаголовка') && (
+            <GridRow label="ПоложениеЗаголовка">
+              <select value={it.titleLocation ?? ''} disabled={readOnly} onChange={(e) => onUpdateItem(it.uid, { titleLocation: e.target.value || undefined })}>
+                <option value="">Авто</option>
+                <option value="None">Нет</option>
+                <option value="Left">Лево</option>
+                <option value="Right">Право</option>
+                <option value="Top">Верх</option>
+                <option value="Bottom">Низ</option>
+              </select>
+            </GridRow>
+          )}
           {matchesSearch('Видимость') && (
             <GridRow label="Видимость">
               <input type="checkbox" checked={it.visible !== false} disabled={readOnly} onChange={(e) => onUpdateItem(it.uid, { visible: e.target.checked })} />
@@ -1011,9 +1530,437 @@ const FormSelectionProperties: React.FC<{
               <input type="checkbox" checked={Boolean(it.readOnly)} disabled={readOnly} onChange={(e) => onUpdateItem(it.uid, { readOnly: e.target.checked })} />
             </GridRow>
           )}
+          {matchesSearch('ПропускатьПриВводе') && (
+            <GridRow label="ПропускатьПриВводе">
+              <select value={rStr('SkipOnInput')} disabled={readOnly} onChange={(e) => setRaw({ SkipOnInput: e.target.value })}>
+                {autoYesNo}
+              </select>
+            </GridRow>
+          )}
+          {matchesSearch('АктивизироватьПоУмолчанию') && (
+            <GridRow label="АктивизироватьПоУмолчанию">
+              <input type="checkbox" checked={rBool('DefaultItem', false)} disabled={readOnly} onChange={(e) => setRaw({ DefaultItem: e.target.checked })} />
+            </GridRow>
+          )}
+          {matchesSearch('ВажностьПриОтображении') && (
+            <GridRow label="ВажностьПриОтображении">
+              <select value={rStr('DisplayImportance')} disabled={readOnly} onChange={(e) => setRaw({ DisplayImportance: e.target.value })}>
+                <option value="">Авто</option>
+                <option value="Usual">Обычная</option>
+                <option value="High">Высокая</option>
+                <option value="VeryHigh">Очень высокая</option>
+                <option value="Low">Низкая</option>
+              </select>
+            </GridRow>
+          )}
+          {matchesSearch('ПоведениеПриНедоступностиОсновногоСервера') && (
+            <GridRow label="ПоведениеПриНедоступностиОсновногоСервера">
+              <select value={rStr('MainServerUnavailabilityBehavior')} disabled={readOnly} onChange={(e) => setRaw({ MainServerUnavailabilityBehavior: e.target.value })}>
+                <option value="">Авто</option>
+                <option value="Disable">Недоступность</option>
+                <option value="ReadOnly">Только просмотр</option>
+              </select>
+            </GridRow>
+          )}
+          {isInput && matchesSearch('Маска') && (
+            <GridRow label="Маска">
+              <input type="text" value={rStr('Mask')} disabled={readOnly} onChange={(e) => setRaw({ Mask: e.target.value })} />
+            </GridRow>
+          )}
+          {isInput && matchesSearch('РежимПароля') && (
+            <GridRow label="РежимПароля">
+              <select value={rStr('PasswordMode')} disabled={readOnly} onChange={(e) => setRaw({ PasswordMode: e.target.value })}>
+                {autoYesNo}
+              </select>
+            </GridRow>
+          )}
+          {isInput && matchesSearch('МногострочныйРежим') && (
+            <GridRow label="МногострочныйРежим">
+              <select value={rStr('MultiLine')} disabled={readOnly} onChange={(e) => setRaw({ MultiLine: e.target.value })}>
+                {autoYesNo}
+              </select>
+            </GridRow>
+          )}
+          {isInput && matchesSearch('РасширенноеРедактирование') && (
+            <GridRow label="РасширенноеРедактирование">
+              <select value={rStr('ExtendedEdit')} disabled={readOnly} onChange={(e) => setRaw({ ExtendedEdit: e.target.value })}>
+                {autoYesNo}
+              </select>
+            </GridRow>
+          )}
+        </PropCategory>
+
+        <PropCategory title="Использование:" open={Boolean(openGroups.usage)} onToggle={() => toggleGroup('usage')}>
+          {isField && matchesSearch('ОтображениеПредупрежденияПриРедактировании') && (
+            <GridRow label="ОтображениеПредупрежденияПриРедактировании">
+              <select value={rStr('WarningOnEditRepresentation')} disabled={readOnly} onChange={(e) => setRaw({ WarningOnEditRepresentation: e.target.value })}>
+                <option value="">Авто</option>
+                <option value="Show">Отображать</option>
+                <option value="DontShow">Не отображать</option>
+              </select>
+            </GridRow>
+          )}
+          {isField && matchesSearch('ПредупреждениеПриРедактировании') && (
+            <GridRow label="ПредупреждениеПриРедактировании">
+              <input type="text" value={rStr('EditWarning')} disabled={readOnly} onChange={(e) => setRaw({ EditWarning: e.target.value })} />
+            </GridRow>
+          )}
+          {matchesSearch('СочетаниеКлавиш') && (
+            <GridRow label="СочетаниеКлавиш">
+              <input type="text" value={rStr('Shortcut')} disabled={readOnly} onChange={(e) => setRaw({ Shortcut: e.target.value })} />
+            </GridRow>
+          )}
+          {isInput && (
+            <>
+              {matchesSearch('КнопкаВыпадающегоСписка') && (
+                <GridRow label="КнопкаВыпадающегоСписка">
+                  <select value={rStr('DropListButton')} disabled={readOnly} onChange={(e) => setRaw({ DropListButton: e.target.value })}>
+                    {autoYesNo}
+                  </select>
+                </GridRow>
+              )}
+              {matchesSearch('КнопкаВыбора') && (
+                <GridRow label="КнопкаВыбора">
+                  <select value={rStr('ChoiceButton')} disabled={readOnly} onChange={(e) => setRaw({ ChoiceButton: e.target.value })}>
+                    {autoYesNo}
+                  </select>
+                </GridRow>
+              )}
+              {matchesSearch('КнопкаОчистки') && (
+                <GridRow label="КнопкаОчистки">
+                  <select value={rStr('ClearButton')} disabled={readOnly} onChange={(e) => setRaw({ ClearButton: e.target.value })}>
+                    {autoYesNo}
+                  </select>
+                </GridRow>
+              )}
+              {matchesSearch('КнопкаРегулирования') && (
+                <GridRow label="КнопкаРегулирования">
+                  <select value={rStr('SpinButton')} disabled={readOnly} onChange={(e) => setRaw({ SpinButton: e.target.value })}>
+                    {autoYesNo}
+                  </select>
+                </GridRow>
+              )}
+              {matchesSearch('КнопкаОткрытия') && (
+                <GridRow label="КнопкаОткрытия">
+                  <select value={rStr('OpenButton')} disabled={readOnly} onChange={(e) => setRaw({ OpenButton: e.target.value })}>
+                    {autoYesNo}
+                  </select>
+                </GridRow>
+              )}
+              {matchesSearch('КнопкаСоздания') && (
+                <GridRow label="КнопкаСоздания">
+                  <select value={rStr('CreateButton')} disabled={readOnly} onChange={(e) => setRaw({ CreateButton: e.target.value })}>
+                    {autoYesNo}
+                  </select>
+                </GridRow>
+              )}
+              {matchesSearch('ОтображениеКнопкиВыбора') && (
+                <GridRow label="ОтображениеКнопкиВыбора">
+                  <select value={rStr('ChoiceButtonRepresentation')} disabled={readOnly} onChange={(e) => setRaw({ ChoiceButtonRepresentation: e.target.value })}>
+                    <option value="">Авто</option>
+                    <option value="ShowInInputField">Показывать в поле ввода</option>
+                    <option value="ShowInDropList">Показывать в выпадающем списке</option>
+                    <option value="ShowInDropListAndInInputField">В списке и в поле ввода</option>
+                  </select>
+                </GridRow>
+              )}
+              {matchesSearch('РежимВыбораИзСписка') && (
+                <GridRow label="РежимВыбораИзСписка">
+                  <input type="checkbox" checked={rBool('ListChoiceMode', false)} disabled={readOnly} onChange={(e) => setRaw({ ListChoiceMode: e.target.checked })} />
+                </GridRow>
+              )}
+              {matchesSearch('ВыбиратьТип') && (
+                <GridRow label="ВыбиратьТип">
+                  <input type="checkbox" checked={rBool('ChooseType', true)} disabled={readOnly} onChange={(e) => setRaw({ ChooseType: e.target.checked })} />
+                </GridRow>
+              )}
+              {matchesSearch('РежимВыбораНезаполненного') && (
+                <GridRow label="РежимВыбораНезаполненного">
+                  <select value={rStr('IncompleteChoiceMode')} disabled={readOnly} onChange={(e) => setRaw({ IncompleteChoiceMode: e.target.value })}>
+                    <option value="">При нажатии Enter</option>
+                    <option value="OnEnterPressed">При нажатии Enter</option>
+                    <option value="OnActivate">При активизации</option>
+                  </select>
+                </GridRow>
+              )}
+              {matchesSearch('РедактированиеТекста') && (
+                <GridRow label="РедактированиеТекста">
+                  <input type="checkbox" checked={rBool('TextEdit', true)} disabled={readOnly} onChange={(e) => setRaw({ TextEdit: e.target.checked })} />
+                </GridRow>
+              )}
+              {matchesSearch('ОбновлениеТекстаРедактирования') && (
+                <GridRow label="ОбновлениеТекстаРедактирования">
+                  <select value={rStr('EditTextUpdate')} disabled={readOnly} onChange={(e) => setRaw({ EditTextUpdate: e.target.value })}>
+                    <option value="">Авто</option>
+                    <option value="DontUse">Не использовать</option>
+                    <option value="OnValueChange">При изменении значения</option>
+                    <option value="Always">Всегда</option>
+                  </select>
+                </GridRow>
+              )}
+              {matchesSearch('АвтоПереносСтрок') && (
+                <GridRow label="АвтоПереносСтрок">
+                  <input type="checkbox" checked={rBool('AutoCellWidth', true)} disabled={readOnly} onChange={(e) => setRaw({ AutoCellWidth: e.target.checked })} />
+                </GridRow>
+              )}
+              {matchesSearch('АвтоОтметкаНезаполненного') && (
+                <GridRow label="АвтоОтметкаНезаполненного">
+                  <select value={rStr('AutoMarkIncomplete')} disabled={readOnly} onChange={(e) => setRaw({ AutoMarkIncomplete: e.target.value })}>
+                    {autoYesNo}
+                  </select>
+                </GridRow>
+              )}
+              {matchesSearch('АвтоВыборНезаполненного') && (
+                <GridRow label="АвтоВыборНезаполненного">
+                  <select value={rStr('AutoChoiceIncomplete')} disabled={readOnly} onChange={(e) => setRaw({ AutoChoiceIncomplete: e.target.value })}>
+                    {autoYesNo}
+                  </select>
+                </GridRow>
+              )}
+              {matchesSearch('ВыборГруппИЭлементов') && (
+                <GridRow label="ВыборГруппИЭлементов">
+                  <select value={rStr('ChoiceFoldersAndItems')} disabled={readOnly} onChange={(e) => setRaw({ ChoiceFoldersAndItems: e.target.value })}>
+                    <option value="">Авто</option>
+                    <option value="Items">Элементы</option>
+                    <option value="Folders">Группы</option>
+                    <option value="FoldersAndItems">Группы и элементы</option>
+                  </select>
+                </GridRow>
+              )}
+              {matchesSearch('БыстрыйВыбор') && (
+                <GridRow label="БыстрыйВыбор">
+                  <select value={rStr('QuickChoice')} disabled={readOnly} onChange={(e) => setRaw({ QuickChoice: e.target.value })}>
+                    {autoYesNo}
+                  </select>
+                </GridRow>
+              )}
+              {matchesSearch('ИсторияВыбораПриВводе') && (
+                <GridRow label="ИсторияВыбораПриВводе">
+                  <select value={rStr('ChoiceHistoryOnInput')} disabled={readOnly} onChange={(e) => setRaw({ ChoiceHistoryOnInput: e.target.value })}>
+                    <option value="">Авто</option>
+                    <option value="DontUse">Не использовать</option>
+                  </select>
+                </GridRow>
+              )}
+              {matchesSearch('АвтоОтображениеКнопкиОчистки') && (
+                <GridRow label="АвтоОтображениеКнопкиОчистки">
+                  <select value={rStr('AutoClearButton')} disabled={readOnly} onChange={(e) => setRaw({ AutoClearButton: e.target.value })}>
+                    {autoYesNo}
+                  </select>
+                </GridRow>
+              )}
+              {matchesSearch('АвтоОтображениеКнопкиОткрытия') && (
+                <GridRow label="АвтоОтображениеКнопкиОткрытия">
+                  <select value={rStr('AutoOpenButton')} disabled={readOnly} onChange={(e) => setRaw({ AutoOpenButton: e.target.value })}>
+                    {autoYesNo}
+                  </select>
+                </GridRow>
+              )}
+              {matchesSearch('АвтоИсправлениеПриВводеТекста') && (
+                <GridRow label="АвтоИсправлениеПриВводеТекста">
+                  <select value={rStr('AutoCorrectionOnTextInput')} disabled={readOnly} onChange={(e) => setRaw({ AutoCorrectionOnTextInput: e.target.value })}>
+                    <option value="">Авто</option>
+                    <option value="Use">Использовать</option>
+                    <option value="DontUse">Не использовать</option>
+                  </select>
+                </GridRow>
+              )}
+              {matchesSearch('ПроверкаПравописанияПриВводеТекста') && (
+                <GridRow label="ПроверкаПравописанияПриВводеТекста">
+                  <select value={rStr('SpellCheckingOnTextInput')} disabled={readOnly} onChange={(e) => setRaw({ SpellCheckingOnTextInput: e.target.value })}>
+                    <option value="">Авто</option>
+                    <option value="Use">Использовать</option>
+                    <option value="DontUse">Не использовать</option>
+                  </select>
+                </GridRow>
+              )}
+              {matchesSearch('АвтоИзменениеРегистраПриВводеТекста') && (
+                <GridRow label="АвтоИзменениеРегистраПриВводеТекста">
+                  <select value={rStr('AutoCapitalizationOnTextInput')} disabled={readOnly} onChange={(e) => setRaw({ AutoCapitalizationOnTextInput: e.target.value })}>
+                    <option value="">Авто</option>
+                    <option value="None">Нет</option>
+                    <option value="Words">Слова</option>
+                    <option value="Sentences">Предложения</option>
+                    <option value="AllCharacters">Все символы</option>
+                  </select>
+                </GridRow>
+              )}
+              {matchesSearch('СпециальныйРежимВводаТекста') && (
+                <GridRow label="СпециальныйРежимВводаТекста">
+                  <select value={rStr('SpecialTextInputMode')} disabled={readOnly} onChange={(e) => setRaw({ SpecialTextInputMode: e.target.value })}>
+                    <option value="">Авто</option>
+                    <option value="None">Нет</option>
+                    <option value="Digits">Цифры</option>
+                    <option value="Email">Электронная почта</option>
+                    <option value="URL">URL</option>
+                    <option value="PhoneNumber">Номер телефона</option>
+                  </select>
+                </GridRow>
+              )}
+              {matchesSearch('ПодсказкаАвтоЗаполнения') && (
+                <GridRow label="ПодсказкаАвтоЗаполнения">
+                  <select value={rStr('AutoFillHint')} disabled={readOnly} onChange={(e) => setRaw({ AutoFillHint: e.target.value })}>
+                    <option value="">Не использовать</option>
+                    <option value="Username">Имя пользователя</option>
+                    <option value="Password">Пароль</option>
+                    <option value="Email">Email</option>
+                  </select>
+                </GridRow>
+              )}
+            </>
+          )}
+          {matchesSearch('Подсказка') && (
+            <GridRow label="Подсказка">
+              <input type="text" value={rStr('ToolTip')} disabled={readOnly} onChange={(e) => setRaw({ ToolTip: e.target.value })} />
+            </GridRow>
+          )}
+          {matchesSearch('ОтображениеПодсказки') && (
+            <GridRow label="ОтображениеПодсказки">
+              <select value={rStr('ToolTipRepresentation')} disabled={readOnly} onChange={(e) => setRaw({ ToolTipRepresentation: e.target.value })}>
+                <option value="">Авто</option>
+                <option value="None">Нет</option>
+                <option value="Balloon">Всплывающая</option>
+                <option value="Button">Кнопка</option>
+                <option value="ShowAuto">Отображать авто</option>
+                <option value="ShowTop">Отображать сверху</option>
+                <option value="ShowLeft">Отображать слева</option>
+                <option value="ShowBottom">Отображать снизу</option>
+                <option value="ShowRight">Отображать справа</option>
+              </select>
+            </GridRow>
+          )}
+          {isInput && matchesSearch('ПодсказкаВвода') && (
+            <GridRow label="ПодсказкаВвода">
+              <input type="text" value={rStr('InputHint')} disabled={readOnly} onChange={(e) => setRaw({ InputHint: e.target.value })} />
+            </GridRow>
+          )}
+        </PropCategory>
+
+        <PropCategory title="Оформление:" open={Boolean(openGroups.appearance)} onToggle={() => toggleGroup('appearance')}>
+          {matchesSearch('ЦветТекстаЗаголовка') && (
+            <GridRow label="ЦветТекстаЗаголовка">
+              <input type="text" value={rStr('TitleTextColor')} placeholder="Авто" disabled={readOnly} onChange={(e) => setRaw({ TitleTextColor: e.target.value })} />
+            </GridRow>
+          )}
+          {matchesSearch('ШрифтЗаголовка') && (
+            <GridRow label="ШрифтЗаголовка">
+              <input type="text" value={rStr('TitleFont')} placeholder="Авто" disabled={readOnly} onChange={(e) => setRaw({ TitleFont: e.target.value })} />
+            </GridRow>
+          )}
+          {isInput && matchesSearch('КартинкаКнопкиВыбора') && (
+            <GridRow label="КартинкаКнопкиВыбора">
+              <input type="text" value={rStr('ChoiceButtonPicture')} disabled={readOnly} onChange={(e) => setRaw({ ChoiceButtonPicture: e.target.value })} />
+            </GridRow>
+          )}
+          {matchesSearch('ЦветФона') && (
+            <GridRow label="ЦветФона">
+              <input type="text" value={rStr('BackColor')} placeholder="Авто" disabled={readOnly} onChange={(e) => setRaw({ BackColor: e.target.value })} />
+            </GridRow>
+          )}
+          {matchesSearch('ЦветТекста') && (
+            <GridRow label="ЦветТекста">
+              <input type="text" value={rStr('TextColor')} placeholder="Авто" disabled={readOnly} onChange={(e) => setRaw({ TextColor: e.target.value })} />
+            </GridRow>
+          )}
+          {matchesSearch('ЦветРамки') && (
+            <GridRow label="ЦветРамки">
+              <input type="text" value={rStr('BorderColor')} placeholder="Авто" disabled={readOnly} onChange={(e) => setRaw({ BorderColor: e.target.value })} />
+            </GridRow>
+          )}
+          {matchesSearch('Шрифт') && (
+            <GridRow label="Шрифт">
+              <input type="text" value={rStr('Font')} placeholder="Авто" disabled={readOnly} onChange={(e) => setRaw({ Font: e.target.value })} />
+            </GridRow>
+          )}
+        </PropCategory>
+
+        <PropCategory title="Расположение:" open={Boolean(openGroups.layout)} onToggle={() => toggleGroup('layout')}>
+          {matchesSearch('ГоризонтальноеПоложениеВГруппе') && (
+            <GridRow label="ГоризонтальноеПоложениеВГруппе">
+              <select value={rStr('GroupHorizontalAlign')} disabled={readOnly} onChange={(e) => setRaw({ GroupHorizontalAlign: e.target.value })}>
+                <option value="">Авто</option>
+                <option value="Left">Лево</option>
+                <option value="Center">Центр</option>
+                <option value="Right">Право</option>
+              </select>
+            </GridRow>
+          )}
+          {matchesSearch('ВертикальноеПоложениеВГруппе') && (
+            <GridRow label="ВертикальноеПоложениеВГруппе">
+              <select value={rStr('GroupVerticalAlign')} disabled={readOnly} onChange={(e) => setRaw({ GroupVerticalAlign: e.target.value })}>
+                <option value="">Авто</option>
+                <option value="Top">Верх</option>
+                <option value="Center">Центр</option>
+                <option value="Bottom">Низ</option>
+              </select>
+            </GridRow>
+          )}
+          {matchesSearch('ГоризонтальноеПоложение') && (
+            <GridRow label="ГоризонтальноеПоложение">
+              <select value={rStr('HorizontalAlign')} disabled={readOnly} onChange={(e) => setRaw({ HorizontalAlign: e.target.value })}>
+                <option value="">Авто</option>
+                <option value="Left">Лево</option>
+                <option value="Center">Центр</option>
+                <option value="Right">Право</option>
+              </select>
+            </GridRow>
+          )}
           {matchesSearch('Ширина') && (
             <GridRow label="Ширина">
-              <input type="text" value={it.width ?? ''} disabled={readOnly} onChange={(e) => onUpdateItem(it.uid, { width: e.target.value || undefined })} />
+              <input type="text" value={it.width ?? '0'} disabled={readOnly} onChange={(e) => onUpdateItem(it.uid, { width: e.target.value || undefined })} />
+            </GridRow>
+          )}
+          {matchesSearch('Высота') && (
+            <GridRow label="Высота">
+              <input type="text" value={rStr('Height', '0')} disabled={readOnly} onChange={(e) => setRaw({ Height: e.target.value })} />
+            </GridRow>
+          )}
+          {matchesSearch('АвтоМаксимальнаяШирина') && (
+            <GridRow label="АвтоМаксимальнаяШирина">
+              <input type="checkbox" checked={rBool('AutoMaxWidth', true)} disabled={readOnly} onChange={(e) => setRaw({ AutoMaxWidth: e.target.checked })} />
+            </GridRow>
+          )}
+          {matchesSearch('АвтоМаксимальнаяВысота') && (
+            <GridRow label="АвтоМаксимальнаяВысота">
+              <input type="checkbox" checked={rBool('AutoMaxHeight', true)} disabled={readOnly} onChange={(e) => setRaw({ AutoMaxHeight: e.target.checked })} />
+            </GridRow>
+          )}
+          {isInput && matchesSearch('ВариантУправленияВысотой') && (
+            <GridRow label="ВариантУправленияВысотой">
+              <select value={rStr('HeightControlVariant')} disabled={readOnly} onChange={(e) => setRaw({ HeightControlVariant: e.target.value })}>
+                <option value="">Авто</option>
+                <option value="UseHeightInFormRows">По высоте в строках формы</option>
+                <option value="UseContentHeight">По содержимому</option>
+              </select>
+            </GridRow>
+          )}
+          {isInput && matchesSearch('ВысотаСпискаВыбора') && (
+            <GridRow label="ВысотаСпискаВыбора">
+              <input type="text" value={rStr('ChoiceListHeight', '0')} disabled={readOnly} onChange={(e) => setRaw({ ChoiceListHeight: e.target.value })} />
+            </GridRow>
+          )}
+          {isInput && matchesSearch('ШиринаВыпадающегоСписка') && (
+            <GridRow label="ШиринаВыпадающегоСписка">
+              <input type="text" value={rStr('DropListWidth', '0')} disabled={readOnly} onChange={(e) => setRaw({ DropListWidth: e.target.value })} />
+            </GridRow>
+          )}
+          {matchesSearch('РастягиватьПоГоризонтали') && (
+            <GridRow label="РастягиватьПоГоризонтали">
+              <select value={rStr('HorizontalStretch')} disabled={readOnly} onChange={(e) => setRaw({ HorizontalStretch: e.target.value })}>
+                {autoYesNo}
+              </select>
+            </GridRow>
+          )}
+          {matchesSearch('РастягиватьПоВертикали') && (
+            <GridRow label="РастягиватьПоВертикали">
+              <select value={rStr('VerticalStretch')} disabled={readOnly} onChange={(e) => setRaw({ VerticalStretch: e.target.value })}>
+                {autoYesNo}
+              </select>
+            </GridRow>
+          )}
+          {matchesSearch('ВысотаЗаголовка') && (
+            <GridRow label="ВысотаЗаголовка">
+              <input type="text" value={rStr('TitleHeight', '0')} disabled={readOnly} onChange={(e) => setRaw({ TitleHeight: e.target.value })} />
             </GridRow>
           )}
         </PropCategory>
@@ -1021,15 +1968,19 @@ const FormSelectionProperties: React.FC<{
         <PropCategory title="События:" open={Boolean(openGroups.events)} onToggle={() => toggleGroup('events')}>
           {(EVENT_HINTS[it.tag] ?? ['OnChange', 'Click']).map((evName) => {
             const ex = it.events.find((x) => x.name === evName);
-            const defHandler = `${it.name}${EVENT_RU[evName] ?? evName}`;
-            if (!matchesSearch(evName)) return null;
+            const ruLabel = EVENT_RU[evName] ?? evName;
+            const defHandler = `${it.name}${ruLabel}`;
+            const sig = EVENT_SIG[evName] ?? 'Элемент';
+            const region =
+              it.tag === 'Table' ? 'ОбработчикиСобытийЭлементовТаблицы' : 'ОбработчикиСобытийЭлементовШапкиФормы';
+            if (!matchesSearch(ruLabel) && !matchesSearch(evName)) return null;
             return (
-              <GridRow key={evName} label={EVENT_RU[evName] ?? evName}>
+              <GridRow key={evName} label={ruLabel}>
                 <div className="pg-event">
                   <input
                     type="text"
                     value={ex?.handler ?? ''}
-                    placeholder={defHandler}
+                    placeholder=""
                     disabled={readOnly}
                     onChange={(e) => {
                       const val = e.target.value;
@@ -1038,15 +1989,34 @@ const FormSelectionProperties: React.FC<{
                       onUpdateItem(it.uid, { events: next });
                     }}
                   />
+                  {ex?.handler && !readOnly && (
+                    <button
+                      type="button"
+                      className="btn-icon-xs"
+                      title="Очистить обработчик"
+                      onClick={() => onUpdateItem(it.uid, { events: it.events.filter((x) => x.name !== evName) })}
+                    >
+                      ×
+                    </button>
+                  )}
                   <button
+                    type="button"
                     className="btn-icon-xs"
-                    title="Перейти или создать обработчик"
+                    title="Перейти или создать обработчик события"
                     onClick={() => {
                       const h = ex?.handler || defHandler;
-                      if (!ex && !readOnly) {
-                        onUpdateItem(it.uid, { events: [...it.events, { name: evName, handler: h }] });
-                      }
-                      onJumpHandler(h, false, 'Элемент', 'ОбработчикиСобытийЭлементовШапкиФормы');
+                      onJumpHandler(
+                        h,
+                        false,
+                        sig,
+                        region,
+                        ex?.handler
+                          ? undefined
+                          : (finalH) =>
+                              onUpdateItem(it.uid, {
+                                events: [...it.events.filter((x) => x.name !== evName), { name: evName, handler: finalH }],
+                              })
+                      );
                     }}
                   >
                     <Zap size={11} />
@@ -1080,6 +2050,57 @@ const FormSelectionProperties: React.FC<{
         <GridRow label="Сохраняемые данные">
           <input type="checkbox" checked={a.savedData} disabled={readOnly} onChange={(e) => onUpdateAttr(a.uid, { savedData: e.target.checked })} />
         </GridRow>
+      </PropCategory>
+    );
+  }
+
+  if (selection.kind === 'attribute-col') {
+    const a = model.attributes.find((x) => x.uid === selection.attrUid);
+    const col = a?.columns.find((c) => c.name === selection.colName);
+    if (!a || !col) return null;
+    const fullPath = `${a.name}.${col.name}`;
+    const isUseAlways = (a.useAlwaysFields ?? []).includes(fullPath);
+    return (
+      <PropCategory title="Основные:" open={Boolean(openGroups.main)} onToggle={() => toggleGroup('main')}>
+        {matchesSearch('Имя') && (
+          <GridRow label="Имя">
+            <input type="text" value={col.name} disabled />
+          </GridRow>
+        )}
+        {matchesSearch('Заголовок') && (
+          <GridRow label="Заголовок">
+            <input type="text" value={col.title || col.name} disabled />
+          </GridRow>
+        )}
+        {matchesSearch('ПутьКДанным') && (
+          <GridRow label="ПутьКДанным">
+            <input type="text" value={fullPath} disabled />
+          </GridRow>
+        )}
+        {matchesSearch('Тип') && (
+          <GridRow label="Тип">
+            <span className="pg-type-badge">{col.typeDisplay}</span>
+          </GridRow>
+        )}
+        {matchesSearch('Использовать всегда') && (
+          <GridRow label="Использовать всегда">
+            <input
+              type="checkbox"
+              checked={isUseAlways}
+              disabled={readOnly}
+              onChange={(e) => {
+                const prevFields = a.useAlwaysFields ?? [];
+                const nextFields = e.target.checked
+                  ? [...prevFields.filter((f) => f !== fullPath), fullPath]
+                  : prevFields.filter((f) => f !== fullPath);
+                onUpdateAttr(a.uid, {
+                  useAlways: nextFields.length > 0,
+                  useAlwaysFields: nextFields,
+                });
+              }}
+            />
+          </GridRow>
+        )}
       </PropCategory>
     );
   }

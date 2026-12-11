@@ -92,7 +92,8 @@ npm run pack
 
 ## Обратная связь / Feedback
 
-По всем вопросам и предложениям по улучшению программы пишите в Telegram — **[@uleov](https://t.me/uleov)**.
+- Telegram-группа проекта: **[t.me/nexobsl](https://t.me/nexobsl)**
+- По всем вопросам и предложениям по улучшению программы пишите в Telegram — **[@uleov](https://t.me/uleov)**.
 
 ## Правовая информация и дисклеймер / Legal Notice
 

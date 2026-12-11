@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Download, ExternalLink, RefreshCw, Sparkles } from 'lucide-react';
+import { CheckCircle2, Download, ExternalLink, RefreshCw, Send, Sparkles } from 'lucide-react';
 import { AppReleaseEntry } from '../types';
 
 interface ReleasesTabProps {
@@ -179,6 +179,13 @@ export const ReleasesTab: React.FC<ReleasesTabProps> = ({
             onClick={() => loadReleases()}
           >
             <RefreshCw size={13} className={loading ? 'spin' : ''} /> Проверить
+          </button>
+          <button
+            className="ext-btn"
+            onClick={() => window.ideApi.openExternalUrl('https://t.me/nexobsl')}
+            title="Перейти в Telegram-группу Nexo BSL"
+          >
+            <Send size={13} color="#26a5e4" /> Telegram-группа
           </button>
           <button
             className="ext-btn"

@@ -267,7 +267,56 @@ export const MetadataObjectEditor: React.FC<MetadataObjectEditorProps> = ({
     model.category === 'CalculationRegisters';
 
   return (
-    <div className="md-editor-root">
+    <div
+      className="md-editor-root"
+      tabIndex={-1}
+      style={{ outline: 'none' }}
+      onKeyDown={(e) => {
+        if (e.key !== 'Delete' || readOnly || !selectedUuid) return;
+        const tag = (document.activeElement?.tagName || '').toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+        const dim = model.dimensions.find((d) => d.uuid === selectedUuid);
+        if (dim) {
+          e.preventDefault();
+          if (window.confirm(`Удалить измерение «${dim.name}»?`)) onDeleteChild('Dimension', dim.uuid);
+          return;
+        }
+        const res = model.resources.find((r) => r.uuid === selectedUuid);
+        if (res) {
+          e.preventDefault();
+          if (window.confirm(`Удалить ресурс «${res.name}»?`)) onDeleteChild('Resource', res.uuid);
+          return;
+        }
+        const ev = model.enumValues.find((v) => v.uuid === selectedUuid);
+        if (ev) {
+          e.preventDefault();
+          if (window.confirm(`Удалить значение перечисления «${ev.name}»?`)) onDeleteChild('EnumValue', ev.uuid);
+          return;
+        }
+        const attr = model.attributes.find((a) => a.uuid === selectedUuid);
+        if (attr) {
+          e.preventDefault();
+          if (window.confirm(`Удалить реквизит «${attr.name}»?`)) onDeleteChild('Attribute', attr.uuid);
+          return;
+        }
+        const ts = model.tabularSections.find((t) => t.uuid === selectedUuid);
+        if (ts) {
+          e.preventDefault();
+          if (window.confirm(`Удалить табличную часть «${ts.name}»?`)) onDeleteChild('TabularSection', ts.uuid);
+          return;
+        }
+        for (const t of model.tabularSections) {
+          const col = t.attributes.find((c) => c.uuid === selectedUuid);
+          if (col) {
+            e.preventDefault();
+            if (window.confirm(`Удалить реквизит «${col.name}» табличной части «${t.name}»?`)) {
+              onDeleteChild('Attribute', col.uuid, t.name);
+            }
+            return;
+          }
+        }
+      }}
+    >
       {/* Header bar */}
       <div className="md-editor-header">
         <div className="md-editor-title">

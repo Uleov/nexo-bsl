@@ -175,6 +175,133 @@ const SKIP_ITEM_CHILD_TAGS = new Set([
   'BorderColor',
 ]);
 
+const ITEM_V8RU_PROPS = new Set<string>([
+  'ToolTip',
+  'EditWarning',
+  'InputHint',
+]);
+
+const ITEM_BOOL_PROPS = new Set<string>([
+  'DefaultItem',
+  'ListChoiceMode',
+  'ChooseType',
+  'TextEdit',
+  'AutoCellWidth',
+  'AutoMaxWidth',
+  'AutoMaxHeight',
+  'Hyperlink',
+  'ShowTitle',
+  'DefaultButton',
+  'Autofill',
+]);
+
+const ITEM_SIMPLE_PROPS: string[] = [
+  'SkipOnInput',
+  'DefaultItem',
+  'DisplayImportance',
+  'MainServerUnavailabilityBehavior',
+  'Mask',
+  'PasswordMode',
+  'MultiLine',
+  'ExtendedEdit',
+  'WarningOnEditRepresentation',
+  'Shortcut',
+  'DropListButton',
+  'ChoiceButton',
+  'ClearButton',
+  'SpinButton',
+  'OpenButton',
+  'CreateButton',
+  'ChoiceButtonRepresentation',
+  'ListChoiceMode',
+  'ChooseType',
+  'IncompleteChoiceMode',
+  'TextEdit',
+  'EditTextUpdate',
+  'AutoCellWidth',
+  'AutoMarkIncomplete',
+  'AutoChoiceIncomplete',
+  'ChoiceFoldersAndItems',
+  'QuickChoice',
+  'ChoiceHistoryOnInput',
+  'AutoClearButton',
+  'AutoOpenButton',
+  'AutoCorrectionOnTextInput',
+  'SpellCheckingOnTextInput',
+  'AutoCapitalizationOnTextInput',
+  'SpecialTextInputMode',
+  'AutoFillHint',
+  'ToolTipRepresentation',
+  'TitleTextColor',
+  'TitleFont',
+  'ChoiceButtonPicture',
+  'BackColor',
+  'TextColor',
+  'BorderColor',
+  'Font',
+  'GroupHorizontalAlign',
+  'GroupVerticalAlign',
+  'HorizontalAlign',
+  'Height',
+  'AutoMaxWidth',
+  'AutoMaxHeight',
+  'HeightControlVariant',
+  'ChoiceListHeight',
+  'DropListWidth',
+  'HorizontalStretch',
+  'VerticalStretch',
+  'TitleHeight',
+  'Hyperlink',
+  'Format',
+  'EditFormat',
+  'HorizontalAlignInGroup',
+  'VerticalAlignInGroup',
+];
+
+function parseFormItemRawProps(ch: OrderedNode[]): Record<string, string | boolean> {
+  const out: Record<string, string | boolean> = {};
+  for (const tag of ITEM_V8RU_PROPS) {
+    const n = findChild(ch, tag);
+    if (n) {
+      const txt = extractV8RuText(n);
+      if (txt) out[tag] = txt;
+    }
+  }
+  for (const tag of ITEM_SIMPLE_PROPS) {
+    const n = findChild(ch, tag);
+    if (!n) continue;
+    const txt = getText(n).trim();
+    if (ITEM_BOOL_PROPS.has(tag)) {
+      if (txt === 'true' || txt === 'false') out[tag] = txt === 'true';
+    } else if (txt) {
+      out[tag] = txt;
+    }
+  }
+  return out;
+}
+
+function syncFormItemRawProps(ch: OrderedNode[], rawProps: Record<string, string | boolean> | undefined): void {
+  if (!rawProps) return;
+  for (const tag of ITEM_V8RU_PROPS) {
+    if (!(tag in rawProps)) continue;
+    const val = String(rawProps[tag] ?? '');
+    if (val || findChild(ch, tag)) {
+      setV8RuText(ch, tag, val);
+    }
+  }
+  for (const tag of ITEM_SIMPLE_PROPS) {
+    if (!(tag in rawProps)) continue;
+    const val = rawProps[tag];
+    if (typeof val === 'boolean') {
+      setSimpleTag(ch, tag, String(val));
+    } else if (typeof val === 'string') {
+      if (val || findChild(ch, tag)) {
+        setSimpleTag(ch, tag, val || undefined);
+      }
+    }
+  }
+}
+
 function parseFormItem(node: OrderedNode, uidPrefix: string): FormItemNode | null {
   const tag = getTagName(node);
   if (!tag || SKIP_ITEM_CHILD_TAGS.has(tag)) return null;
@@ -242,6 +369,7 @@ function parseFormItem(node: OrderedNode, uidPrefix: string): FormItemNode | nul
     readOnly: roText ? roText === 'true' : undefined,
     visible: visText ? visText === 'true' : undefined,
     enabled: enText ? enText === 'true' : undefined,
+    rawProps: parseFormItemRawProps(ch),
     events: parseEvents(findChild(ch, 'Events')),
     children,
   };
@@ -307,7 +435,13 @@ function parseAttributesFromFormChildren(formChildren: OrderedNode[]): FormAttri
     }
     const attrTypes = parseTypes(findChild(ch, 'Type'));
     const useAlwaysNode = findChild(ch, 'UseAlways');
-    const useAlways = Boolean(useAlwaysNode && getChildren(useAlwaysNode, 'UseAlways').length > 0);
+    const useAlwaysFields = useAlwaysNode
+      ? getChildren(useAlwaysNode, 'UseAlways')
+          .filter((n) => getTagName(n) === 'Field')
+          .map((n) => getText(n).trim())
+          .filter(Boolean)
+      : [];
+    const useAlways = useAlwaysFields.length > 0;
     attributes.push({
       uid: `attr_${idx}_${a[':@']?.['@_id'] ?? ''}`,
       name: a[':@']?.['@_name'] ?? '',
@@ -317,6 +451,7 @@ function parseAttributesFromFormChildren(formChildren: OrderedNode[]): FormAttri
       typeDisplay: format1CType(attrTypes),
       mainAttribute: getText(findChild(ch, 'MainAttribute')) === 'true',
       useAlways,
+      useAlwaysFields,
       savedData: getText(findChild(ch, 'SavedData')) === 'true',
       columns: cols,
     });
@@ -526,6 +661,62 @@ async function loadObjectAttributesForMainAttr(
   return { columns: cols, objectSynonyms, objectTypes };
 }
 
+const FORM_BOOL_PROPS = new Set([
+  'AutoTitle',
+  'Enabled',
+  'Customizable',
+  'AutoFillCheck',
+  'AutoURL',
+  'ShowTitle',
+  'ShowCloseButton',
+  'SaveWindowSettings',
+]);
+
+const FORM_SIMPLE_PROPS = [
+  'AutoTitle',
+  'Enabled',
+  'Customizable',
+  'Group',
+  'CommandBarLocation',
+  'WindowOpeningMode',
+  'EnterKeyBehavior',
+  'AutoFillCheck',
+  'AutoURL',
+  'VerticalAlignInGroup',
+  'HorizontalAlignInGroup',
+  'ShowTitle',
+  'ShowCloseButton',
+  'ConversationsRepresentation',
+  'AutoSaveDataInSettings',
+  'SaveDataInSettings',
+  'SaveWindowSettings',
+  'ScalingMode',
+  'HorizontalSpacing',
+  'VerticalSpacing',
+  'Width',
+  'Height',
+  'VerticalScroll',
+];
+
+function parseFormRootProps(formChildren: OrderedNode[]): Record<string, string | boolean> {
+  const out: Record<string, string | boolean> = {};
+  const titleNode = findChild(formChildren, 'Title');
+  if (titleNode) {
+    out.Title = extractV8RuText(titleNode);
+  }
+  for (const tag of FORM_SIMPLE_PROPS) {
+    const n = findChild(formChildren, tag);
+    if (!n) continue;
+    const txt = getText(n).trim();
+    if (FORM_BOOL_PROPS.has(tag)) {
+      out[tag] = txt === 'true';
+    } else if (txt) {
+      out[tag] = txt;
+    }
+  }
+  return out;
+}
+
 export async function loadFormModel(
   formXmlPath: string,
   modulePath: string,
@@ -536,6 +727,7 @@ export async function loadFormModel(
   const formNode = ast.find((n) => getTagName(n) === 'Form');
   const formChildren = formNode ? getChildren(formNode, 'Form') : [];
 
+  const formProps = parseFormRootProps(formChildren);
   const events = parseEvents(findChild(formChildren, 'Events'));
   const acbNode = findChild(formChildren, 'AutoCommandBar');
   const autoCommandBar = acbNode ? parseFormItem(acbNode, 'acb') : null;
@@ -614,6 +806,8 @@ export async function loadFormModel(
     formXmlPath,
     modulePath,
     hasModule: await exists(modulePath),
+    isExtensionForm: hasBaseFormNode,
+    formProps,
     events,
     autoCommandBar,
     childItems,
@@ -638,6 +832,7 @@ function buildNewFormItemNode(item: FormItemNode): OrderedNode {
   if (item.readOnly !== undefined) ch.push({ ReadOnly: [{ '#text': String(item.readOnly) }] });
   if (item.visible !== undefined) ch.push({ Visible: [{ '#text': String(item.visible) }] });
   if (item.enabled !== undefined) ch.push({ Enabled: [{ '#text': String(item.enabled) }] });
+  syncFormItemRawProps(ch, item.rawProps);
 
   if (item.tag !== 'UsualGroup' && item.tag !== 'Pages' && item.tag !== 'Page' && item.tag !== 'Button') {
     ch.push({
@@ -688,6 +883,7 @@ function syncFormItemNode(existing: OrderedNode | undefined, item: FormItemNode)
   if (item.enabled !== undefined || findChild(ch, 'Enabled')) {
     setSimpleTag(ch, 'Enabled', item.enabled !== undefined ? String(item.enabled) : undefined);
   }
+  syncFormItemRawProps(ch, item.rawProps);
   writeEvents(ch, item.events);
 
   const childItemsNode = findChild(ch, 'ChildItems');
@@ -718,6 +914,27 @@ export async function saveFormModel(model: FormModel): Promise<string> {
     throw new Error('Некорректный файл Form.xml: отсутствует корневой узел <Form>');
   }
   const formChildren = getChildren(formNode, 'Form');
+
+  // Sync Form Root Properties
+  if (model.formProps) {
+    if ('Title' in model.formProps) {
+      const titleVal = String(model.formProps.Title ?? '');
+      if (titleVal || findChild(formChildren, 'Title')) {
+        setV8RuText(formChildren, 'Title', titleVal);
+      }
+    }
+    for (const tag of FORM_SIMPLE_PROPS) {
+      if (!(tag in model.formProps)) continue;
+      const val = model.formProps[tag];
+      if (typeof val === 'boolean') {
+        setSimpleTag(formChildren, tag, String(val));
+      } else if (typeof val === 'string') {
+        if (val || findChild(formChildren, tag)) {
+          setSimpleTag(formChildren, tag, val || undefined);
+        }
+      }
+    }
+  }
 
   // Sync Form Events
   writeEvents(formChildren, model.events);
@@ -769,6 +986,18 @@ export async function saveFormModel(model: FormModel): Promise<string> {
       if (attr.title || findChild(ch, 'Title')) setV8RuText(ch, 'Title', attr.title);
       setSimpleTag(ch, 'MainAttribute', attr.mainAttribute ? 'true' : undefined);
       setSimpleTag(ch, 'SavedData', attr.savedData ? 'true' : undefined);
+      if (attr.useAlwaysFields !== undefined) {
+        const uaIdx = ch.findIndex((n) => getTagName(n) === 'UseAlways');
+        if (attr.useAlwaysFields.length === 0) {
+          if (uaIdx !== -1) ch.splice(uaIdx, 1);
+        } else {
+          const uaNode: OrderedNode = {
+            UseAlways: attr.useAlwaysFields.map((f) => ({ Field: [{ '#text': f }] })),
+          };
+          if (uaIdx !== -1) ch[uaIdx] = uaNode;
+          else ch.push(uaNode);
+        }
+      }
       return existing;
     }
     const ch: OrderedNode[] = [];

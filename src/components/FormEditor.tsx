@@ -1,19 +1,22 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
   Calculator,
   Calendar,
   CheckSquare,
+  ChevronRight,
   ClipboardCheck,
   Code2,
   Copy,
   FileCode2,
+  FileText,
   Folder,
   HelpCircle,
   Image as ImageIcon,
   Layers,
   LayoutTemplate,
+  List,
   MousePointerClick,
   Plus,
   Save,
@@ -22,7 +25,10 @@ import {
   Terminal,
   Trash2,
   Type,
+  X,
+  Zap,
 } from 'lucide-react';
+import { IconAttributePill } from './MetaIcons';
 import {
   BslProblem,
   FormAttributeNode,
@@ -58,18 +64,77 @@ interface FormEditorProps {
   onOpenSyntaxHelp?: (wordAtCursor: string) => void;
   onCtrlClickSymbol?: (symbolName: string, ownerName?: string) => void;
   onOpenQueryBuilder?: (req: QueryBuilderOpenRequest) => void;
+  onJumpEventHandler?: (
+    handler: string,
+    isServer: boolean,
+    paramSig: string,
+    region: string,
+    bindEvent?: (finalHandler: string) => void
+  ) => void;
+  onOpenPropertiesPanel?: () => void;
 }
 
-const NEW_ITEM_TEMPLATES: { tag: string; label: string; prefix: string }[] = [
-  { tag: 'InputField', label: 'Поле ввода', prefix: 'Поле' },
-  { tag: 'LabelField', label: 'Поле надписи', prefix: 'Надпись' },
-  { tag: 'CheckBoxField', label: 'Флажок', prefix: 'Флажок' },
-  { tag: 'UsualGroup', label: 'Обычная группа', prefix: 'Группа' },
-  { tag: 'Pages', label: 'Группа страниц', prefix: 'Страницы' },
-  { tag: 'Page', label: 'Страница', prefix: 'Страница' },
-  { tag: 'Table', label: 'Таблица', prefix: 'Таблица' },
-  { tag: 'Button', label: 'Кнопка', prefix: 'Кнопка' },
+const ELEMENT_PICKER_OPTIONS: {
+  id: string;
+  tag: string;
+  label: string;
+  prefix: string;
+  extra?: Partial<FormItemNode>;
+}[] = [
+  { id: 'UsualGroup', tag: 'UsualGroup', label: 'Группа - Обычная группа', prefix: 'Группа', extra: { groupDirection: 'Vertical', showTitle: true } },
+  { id: 'UsualGroupNoTitle', tag: 'UsualGroup', label: 'Группа - Обычная группа без отображения', prefix: 'Группа', extra: { groupDirection: 'Horizontal', showTitle: false } },
+  { id: 'Pages', tag: 'Pages', label: 'Группа - Страницы', prefix: 'Страницы' },
+  { id: 'Page', tag: 'Page', label: 'Группа - Страница', prefix: 'Страница' },
+  { id: 'CommandBar', tag: 'CommandBar', label: 'Группа - Командная панель', prefix: 'КоманднаяПанель' },
+  { id: 'InputField', tag: 'InputField', label: 'Поле - Поле ввода', prefix: 'Поле' },
+  { id: 'LabelField', tag: 'LabelField', label: 'Поле - Поле надписи', prefix: 'НадписьПоле' },
+  { id: 'CheckBoxField', tag: 'CheckBoxField', label: 'Поле - Поле флажка', prefix: 'Флажок' },
+  { id: 'Button', tag: 'Button', label: 'Кнопка', prefix: 'Кнопка' },
+  { id: 'Table', tag: 'Table', label: 'Таблица', prefix: 'Таблица' },
+  { id: 'LabelDecoration', tag: 'LabelDecoration', label: 'Декорация - Надпись', prefix: 'Декорация' },
+  { id: 'PictureDecoration', tag: 'PictureDecoration', label: 'Декорация - Картинка', prefix: 'Картинка' },
 ];
+
+const FORM_QUICK_EVENTS: { name: string; label: string; server: boolean; sig: string }[] = [
+  { name: 'OnCreateAtServer', label: 'ПриСозданииНаСервере', server: true, sig: 'Отказ, СтандартнаяОбработка' },
+  { name: 'OnOpen', label: 'ПриОткрытии', server: false, sig: 'Отказ' },
+  { name: 'BeforeClose', label: 'ПередЗакрытием', server: false, sig: 'Отказ, ЗавершениеРаботы, ТекстПредупреждения, СтандартнаяОбработка' },
+  { name: 'OnClose', label: 'ПриЗакрытии', server: false, sig: 'ЗавершениеРаботы' },
+  { name: 'ChoiceProcessing', label: 'ОбработкаВыбора', server: false, sig: 'ВыбранноеЗначение, ИсточникВыбора' },
+  { name: 'NotificationProcessing', label: 'ОбработкаОповещения', server: false, sig: 'ИмяСобытия, Параметр, Источник' },
+  { name: 'FillCheckProcessingAtServer', label: 'ОбработкаПроверкиЗаполненияНаСервере', server: true, sig: 'Отказ, ПроверяемыеРеквизиты' },
+  { name: 'OnReadAtServer', label: 'ПриЧтенииНаСервере', server: true, sig: 'ТекущийОбъект' },
+  { name: 'BeforeWriteAtServer', label: 'ПередЗаписьюНаСервере', server: true, sig: 'Отказ, ТекущийОбъект, ПараметрыЗаписи' },
+  { name: 'OnWriteAtServer', label: 'ПриЗаписиНаСервере', server: true, sig: 'Отказ, ТекущийОбъект, ПараметрыЗаписи' },
+  { name: 'AfterWrite', label: 'ПослеЗаписи', server: false, sig: 'ПараметрыЗаписи' },
+];
+
+const ITEM_QUICK_EVENTS: Record<string, { name: string; label: string; sig: string }[]> = {
+  InputField: [
+    { name: 'OnChange', label: 'ПриИзменении', sig: 'Элемент' },
+    { name: 'StartChoice', label: 'НачалоВыбора', sig: 'Элемент, ДанныеВыбора, СтандартнаяОбработка' },
+    { name: 'Clearing', label: 'Очистка', sig: 'Элемент, СтандартнаяОбработка' },
+    { name: 'Opening', label: 'Открытие', sig: 'Элемент, СтандартнаяОбработка' },
+  ],
+  CheckBoxField: [{ name: 'OnChange', label: 'ПриИзменении', sig: 'Элемент' }],
+  LabelField: [
+    { name: 'Click', label: 'Нажатие', sig: 'Элемент' },
+    { name: 'URLProcessing', label: 'ОбработкаНавигационнойСсылки', sig: 'Элемент, НавигационнаяСсылка, СтандартнаяОбработка' },
+  ],
+  LabelDecoration: [
+    { name: 'Click', label: 'Нажатие', sig: 'Элемент' },
+    { name: 'URLProcessing', label: 'ОбработкаНавигационнойСсылки', sig: 'Элемент, НавигационнаяСсылка, СтандартнаяОбработка' },
+  ],
+  Button: [{ name: 'Click', label: 'Нажатие', sig: 'Элемент' }],
+  Table: [
+    { name: 'Selection', label: 'Выбор', sig: 'Элемент, ВыбраннаяСтрока, Поле, СтандартнаяОбработка' },
+    { name: 'OnActivateRow', label: 'ПриАктивизацииСтроки', sig: 'Элемент' },
+    { name: 'BeforeAddRow', label: 'ПередНачаломДобавления', sig: 'Элемент, Отказ, Копирование, Родитель, Группа, Параметр' },
+    { name: 'BeforeDeleteRow', label: 'ПередУдалением', sig: 'Элемент, Отказ' },
+    { name: 'OnChange', label: 'ПриИзменении', sig: 'Элемент' },
+  ],
+  Pages: [{ name: 'OnCurrentPageChange', label: 'ПриСменеСтраницы', sig: 'Элемент, ТекущаяСтраница' }],
+};
 
 const STANDARD_BTN_TITLES: Record<string, string> = {
   ФормаЗаписатьИЗакрыть: 'Записать и закрыть',
@@ -158,6 +223,183 @@ function insertChildByUid(
   return inserted ? result : [...result, newItem];
 }
 
+const CONTAINER_TAGS = new Set([
+  'UsualGroup',
+  'Pages',
+  'Page',
+  'Table',
+  'AutoCommandBar',
+  'CommandBar',
+  'Popup',
+  'ButtonGroup',
+]);
+
+type DragSourcePayload =
+  | {
+      kind: 'attr';
+      name: string;
+      title: string;
+      dataPath: string;
+      types: string[];
+      typeDisplay: string;
+      columns?: FormAttributeNode['columns'];
+    }
+  | {
+      kind: 'command';
+      name: string;
+      title: string;
+    };
+
+function ensureUniqueItemName(model: FormModel, baseName: string): string {
+  const existing = new Set<string>();
+  const walk = (items: FormItemNode[]) => {
+    for (const it of items) {
+      existing.add(it.name.toLowerCase());
+      if (it.children.length > 0) walk(it.children);
+    }
+  };
+  if (model.autoCommandBar) walk([model.autoCommandBar]);
+  walk(model.childItems);
+  const clean = baseName.replace(/[^A-Za-zА-Яа-яЁё0-9_]/g, '') || 'Элемент';
+  if (!existing.has(clean.toLowerCase())) return clean;
+  let i = 1;
+  while (existing.has(`${clean}${i}`.toLowerCase())) i++;
+  return `${clean}${i}`;
+}
+
+function insertAtTargetInList(
+  items: FormItemNode[],
+  targetUid: string,
+  mode: 'before' | 'inside' | 'after',
+  newItem: FormItemNode
+): { list: FormItemNode[]; inserted: boolean } {
+  let inserted = false;
+  const out: FormItemNode[] = [];
+  for (const it of items) {
+    if (it.uid === targetUid) {
+      inserted = true;
+      if (mode === 'before') {
+        out.push(newItem, it);
+      } else if (mode === 'inside' && CONTAINER_TAGS.has(it.tag)) {
+        out.push({ ...it, children: [...it.children, newItem] });
+      } else {
+        out.push(it, newItem);
+      }
+      continue;
+    }
+    if (it.children.length > 0) {
+      const sub = insertAtTargetInList(it.children, targetUid, mode, newItem);
+      if (sub.inserted) {
+        inserted = true;
+        out.push({ ...it, children: sub.list });
+        continue;
+      }
+    }
+    out.push(it);
+  }
+  return { list: out, inserted };
+}
+
+function insertDroppedItemInModel(
+  model: FormModel,
+  targetUid: string | null,
+  mode: 'before' | 'inside' | 'after',
+  newItem: FormItemNode
+): FormModel {
+  if (!targetUid || targetUid === '__root__') {
+    return { ...model, childItems: [...model.childItems, newItem] };
+  }
+  if (model.autoCommandBar) {
+    if (model.autoCommandBar.uid === targetUid) {
+      if (mode === 'after') {
+        return { ...model, childItems: [newItem, ...model.childItems] };
+      }
+      return {
+        ...model,
+        autoCommandBar: {
+          ...model.autoCommandBar,
+          children: [...model.autoCommandBar.children, newItem],
+        },
+      };
+    }
+    const acbRes = insertAtTargetInList(model.autoCommandBar.children, targetUid, mode, newItem);
+    if (acbRes.inserted) {
+      return {
+        ...model,
+        autoCommandBar: { ...model.autoCommandBar, children: acbRes.list },
+      };
+    }
+  }
+  const childRes = insertAtTargetInList(model.childItems, targetUid, mode, newItem);
+  if (childRes.inserted) {
+    return { ...model, childItems: childRes.list };
+  }
+  return { ...model, childItems: [...model.childItems, newItem] };
+}
+
+function insertChildInModel(
+  model: FormModel,
+  parentUid: string | null,
+  newItem: FormItemNode
+): FormModel {
+  if (parentUid && model.autoCommandBar) {
+    if (model.autoCommandBar.uid === parentUid) {
+      return {
+        ...model,
+        autoCommandBar: {
+          ...model.autoCommandBar,
+          children: [...model.autoCommandBar.children, newItem],
+        },
+      };
+    }
+    const containsInAcb = (items: FormItemNode[]): boolean =>
+      items.some((it) => it.uid === parentUid || containsInAcb(it.children));
+    if (containsInAcb(model.autoCommandBar.children)) {
+      return {
+        ...model,
+        autoCommandBar: {
+          ...model.autoCommandBar,
+          children: insertChildByUid(model.autoCommandBar.children, parentUid, newItem),
+        },
+      };
+    }
+  }
+  return {
+    ...model,
+    childItems: insertChildByUid(model.childItems, parentUid, newItem),
+  };
+}
+
+function canMoveItemInList(items: FormItemNode[], uid: string, delta: -1 | 1): boolean {
+  const idx = items.findIndex((it) => it.uid === uid);
+  if (idx !== -1) {
+    const target = idx + delta;
+    return target >= 0 && target < items.length;
+  }
+  return items.some((it) => canMoveItemInList(it.children, uid, delta));
+}
+
+const TreeToggleIcon: React.FC<{ expanded: boolean }> = ({ expanded }) => (
+  <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+    <circle cx="6" cy="6" r="5" stroke="currentColor" strokeWidth="1" opacity="0.7" />
+    <line x1="3.5" y1="6" x2="8.5" y2="6" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+    {!expanded && (
+      <line x1="6" y1="3.5" x2="6" y2="8.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+    )}
+  </svg>
+);
+
+const renderAttrIcon = (types: string[], typeDisplay: string) => {
+  const joined = `${types.join(' ')} ${typeDisplay}`.toLowerCase();
+  if (joined.includes('dynamiclist') || joined.includes('динамическийсписок') || joined.includes('valuelist') || joined.includes('списокзначений')) {
+    return <List size={13} color="#2563eb" style={{ flexShrink: 0 }} />;
+  }
+  if (joined.includes('valuetable') || joined.includes('таблицазначений') || joined.includes('valuetree') || joined.includes('деревозначений') || joined.includes('табличная часть')) {
+    return <Table2 size={13} color="#0d9488" style={{ flexShrink: 0 }} />;
+  }
+  return <IconAttributePill />;
+};
+
 function getItemIcon(tag: string) {
   switch (tag) {
     case 'UsualGroup':
@@ -204,16 +446,75 @@ export const FormEditor: React.FC<FormEditorProps> = ({
   onOpenSyntaxHelp,
   onCtrlClickSymbol,
   onOpenQueryBuilder,
+  onJumpEventHandler,
+  onOpenPropertiesPanel,
 }) => {
   const [leftPaneTab, setLeftPaneTab] = useState<'elements' | 'cmdInterface'>('elements');
   const [rightPaneTab, setRightPaneTab] = useState<'attrs' | 'cmds' | 'params'>('attrs');
   const [collapsedTree, setCollapsedTree] = useState<Record<string, boolean>>({});
   const [expandedAttrs, setExpandedAttrs] = useState<Record<string, boolean>>({});
+  const [attrColWidths, setAttrColWidths] = useState<{ name: number; save: number; useAlways: number; type: number }>({
+    name: 215,
+    save: 34,
+    useAlways: 84,
+    type: 170,
+  });
   const [activePages, setActivePages] = useState<Record<string, string>>({});
-  const [addTag, setAddTag] = useState<string>('InputField');
+
+  const startResizeAttrCol = (
+    col: 'name' | 'save' | 'useAlways' | 'type',
+    e: React.MouseEvent
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startW = attrColWidths[col];
+    const minW = col === 'save' ? 28 : col === 'useAlways' ? 60 : 80;
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.max(minW, Math.min(600, startW + (ev.clientX - startX)));
+      setAttrColWidths((prev) => ({ ...prev, [col]: next }));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      document.body.style.cursor = '';
+    };
+    document.body.style.cursor = 'col-resize';
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+  const [elemCtxMenu, setElemCtxMenu] = useState<{
+    x: number;
+    y: number;
+    targetKind: 'form' | 'item';
+    item?: FormItemNode;
+    eventsSubOpen?: boolean;
+  } | null>(null);
+  const [elementPickerOpen, setElementPickerOpen] = useState(false);
+  const [elementPickerParentUid, setElementPickerParentUid] = useState<string | null>(null);
+  const [elementPickerSelected, setElementPickerSelected] = useState<string>('UsualGroup');
+  const [dragPayload, setDragPayload] = useState<DragSourcePayload | null>(null);
+  const [dragOverTarget, setDragOverTarget] = useState<{
+    uid: string;
+    mode: 'before' | 'inside' | 'after';
+  } | null>(null);
+
+  useEffect(() => {
+    if (!elemCtxMenu) return;
+    const close = () => setElemCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setElemCtxMenu(null);
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [elemCtxMenu]);
 
   // Lookup maps for resolving authentic 1C captions & types
-  const { cmdMap, attrMap } = useMemo(() => {
+  const { cmdMap, attrMap, usedDataPaths } = useMemo(() => {
     const cMap = new Map<string, FormCommandNode>();
     for (const c of model.commands) cMap.set(c.name, c);
     const aMap = new Map<string, { title: string; types: string[] }>();
@@ -224,8 +525,17 @@ export const FormEditor: React.FC<FormEditorProps> = ({
         aMap.set(col.name, { title: col.title || col.name, types: col.types });
       }
     }
-    return { cmdMap: cMap, attrMap: aMap };
-  }, [model.commands, model.attributes]);
+    const used = new Set<string>();
+    const collectPaths = (items: FormItemNode[]) => {
+      for (const it of items) {
+        if (it.dataPath) used.add(it.dataPath);
+        if (it.children.length > 0) collectPaths(it.children);
+      }
+    };
+    collectPaths(model.childItems);
+    if (model.autoCommandBar) collectPaths(model.autoCommandBar.children);
+    return { cmdMap: cMap, attrMap: aMap, usedDataPaths: used };
+  }, [model.commands, model.attributes, model.childItems, model.autoCommandBar]);
 
   const resolveCommand = (commandName: string): FormCommandNode | undefined => {
     if (!commandName || commandName === '0') return undefined;
@@ -282,49 +592,248 @@ export const FormEditor: React.FC<FormEditorProps> = ({
     return 'text';
   };
 
-  const handleAddItem = () => {
+  const createElementByPickerId = (pickerId: string, parentUid: string | null) => {
     if (readOnly) return;
-    const tpl = NEW_ITEM_TEMPLATES.find((t) => t.tag === addTag) ?? NEW_ITEM_TEMPLATES[0];
+    const opt = ELEMENT_PICKER_OPTIONS.find((o) => o.id === pickerId) ?? ELEMENT_PICKER_OPTIONS[0];
     const id = nextId(model);
-    const name = `${tpl.prefix}${id}`;
+    const name = `${opt.prefix}${id}`;
     const newItem: FormItemNode = {
       uid: `new_${id}_${Date.now()}`,
-      tag: tpl.tag,
+      tag: opt.tag,
       name,
       id,
       title: name,
       dataPath: '',
       commandName: '',
       representation: '',
-      groupDirection: tpl.tag === 'UsualGroup' ? 'Horizontal' : '',
+      groupDirection: opt.extra?.groupDirection ?? (opt.tag === 'UsualGroup' ? 'Horizontal' : ''),
+      showTitle: opt.extra?.showTitle,
       events: [],
       children: [],
     };
-    const parentUid = selection?.kind === 'item' ? selection.uid : null;
-    onUpdateModel({
-      ...model,
-      childItems: insertChildByUid(model.childItems, parentUid, newItem),
-    });
+    onUpdateModel(insertChildInModel(model, parentUid, newItem));
     onSelect({ kind: 'item', uid: newItem.uid });
   };
 
+  const handleDropPayloadToElements = (
+    targetUid: string | null,
+    mode: 'before' | 'inside' | 'after',
+    rawJson?: string
+  ) => {
+    if (readOnly) return;
+    let payload = dragPayload;
+    if (!payload && rawJson) {
+      try {
+        payload = JSON.parse(rawJson) as DragSourcePayload;
+      } catch {
+        payload = null;
+      }
+    }
+    if (!payload) return;
+
+    const baseIdNum = Number(nextId(model));
+    let idCounter = Number.isNaN(baseIdNum) ? 200 : baseIdNum;
+    const allocId = () => String(idCounter++);
+    const now = Date.now();
+
+    let newItem: FormItemNode;
+    if (payload.kind === 'command') {
+      const id = allocId();
+      const name = ensureUniqueItemName(model, payload.name);
+      newItem = {
+        uid: `drop_${id}_${now}`,
+        tag: 'Button',
+        name,
+        id,
+        title: payload.title || payload.name,
+        dataPath: '',
+        commandName: `Form.Command.${payload.name}`,
+        representation: '',
+        groupDirection: '',
+        events: [],
+        children: [],
+      };
+    } else {
+      const id = allocId();
+      const joined = `${payload.types.join(' ')} ${payload.typeDisplay}`.toLowerCase();
+      const isTable =
+        joined.includes('dynamiclist') ||
+        joined.includes('динамическийсписок') ||
+        joined.includes('valuetable') ||
+        joined.includes('таблицазначений') ||
+        joined.includes('valuetree') ||
+        joined.includes('деревозначений') ||
+        joined.includes('табличная часть');
+      const isBool = payload.types.includes('xs:boolean') && payload.types.length === 1;
+      const tag = isTable ? 'Table' : isBool ? 'CheckBoxField' : 'InputField';
+      const name = ensureUniqueItemName(model, payload.name.split('.').pop() || payload.name);
+      const children: FormItemNode[] = isTable && payload.columns && payload.columns.length > 0
+        ? payload.columns.slice(0, 20).map((col, idx) => {
+            const cId = allocId();
+            const cBool = col.types.includes('xs:boolean') && col.types.length === 1;
+            return {
+              uid: `drop_${cId}_${now}_${idx}`,
+              tag: cBool ? 'CheckBoxField' : 'InputField',
+              name: ensureUniqueItemName(model, `${name}${col.name}`),
+              id: cId,
+              title: col.title || col.name,
+              dataPath: `${payload.dataPath}.${col.name}`,
+              commandName: '',
+              representation: '',
+              groupDirection: '',
+              events: [],
+              children: [],
+            };
+          })
+        : [];
+      newItem = {
+        uid: `drop_${id}_${now}`,
+        tag,
+        name,
+        id,
+        title: payload.title || payload.name,
+        dataPath: payload.dataPath,
+        commandName: '',
+        representation: '',
+        groupDirection: '',
+        events: [],
+        children,
+      };
+    }
+
+    onUpdateModel(insertDroppedItemInModel(model, targetUid, mode, newItem));
+    onSelect({ kind: 'item', uid: newItem.uid });
+    setDragPayload(null);
+    setDragOverTarget(null);
+  };
+
+  const handleTriggerFormEvent = (ev: { name: string; label: string; server: boolean; sig: string }) => {
+    const existing = model.events.find((e) => e.name === ev.name);
+    const hName = existing?.handler || ev.label;
+    const bindEvent = (finalHandler: string) => {
+      if (readOnly) return;
+      const nextEvents = [
+        ...model.events.filter((e) => e.name !== ev.name),
+        { name: ev.name, handler: finalHandler },
+      ];
+      onUpdateModel({ ...model, events: nextEvents });
+    };
+    onJumpEventHandler?.(
+      hName,
+      ev.server,
+      ev.sig,
+      'ОбработчикиСобытийФормы',
+      existing?.handler ? undefined : bindEvent
+    );
+  };
+
+  const handleTriggerItemEvent = (item: FormItemNode, ev: { name: string; label: string; sig: string }) => {
+    const existing = item.events.find((e) => e.name === ev.name);
+    const hName = existing?.handler || `${item.name}${ev.label}`;
+    const bindEvent = (finalHandler: string) => {
+      if (readOnly) return;
+      const patchEvents = (items: FormItemNode[]): FormItemNode[] =>
+        items.map((it) => {
+          if (it.uid === item.uid) {
+            return {
+              ...it,
+              events: [...it.events.filter((e) => e.name !== ev.name), { name: ev.name, handler: finalHandler }],
+            };
+          }
+          if (it.children.length > 0) return { ...it, children: patchEvents(it.children) };
+          return it;
+        });
+      onUpdateModel({
+        ...model,
+        autoCommandBar: model.autoCommandBar
+          ? { ...model.autoCommandBar, children: patchEvents(model.autoCommandBar.children) }
+          : null,
+        childItems: patchEvents(model.childItems),
+      });
+    };
+    const region =
+      item.tag === 'Table' ? 'ОбработчикиСобытийЭлементовТаблицы' : 'ОбработчикиСобытийЭлементовШапкиФормы';
+    onJumpEventHandler?.(hName, false, ev.sig, region, existing?.handler ? undefined : bindEvent);
+  };
+
+  const handleAddItem = () => {
+    if (readOnly) return;
+    setElementPickerParentUid(selection?.kind === 'item' ? selection.uid : null);
+    setElementPickerSelected('UsualGroup');
+    setElementPickerOpen(true);
+  };
+
+  const isMovableItemSelected =
+    selection?.kind === 'item' && selection.uid !== model.autoCommandBar?.uid;
+
+  const canMoveUp =
+    isMovableItemSelected &&
+    !readOnly &&
+    (canMoveItemInList(model.childItems, selection.uid, -1) ||
+      Boolean(model.autoCommandBar && canMoveItemInList(model.autoCommandBar.children, selection.uid, -1)));
+
+  const canMoveDown =
+    isMovableItemSelected &&
+    !readOnly &&
+    (canMoveItemInList(model.childItems, selection.uid, 1) ||
+      Boolean(model.autoCommandBar && canMoveItemInList(model.autoCommandBar.children, selection.uid, 1)));
+
   const handleDeleteSelectedItem = () => {
-    if (selection?.kind !== 'item' || readOnly) return;
-    if (model.autoCommandBar?.uid === selection.uid) return;
+    if (!isMovableItemSelected || readOnly) return;
+    const uid = selection.uid;
     onUpdateModel({
       ...model,
-      childItems: deleteItemByUid(model.childItems, selection.uid),
+      autoCommandBar: model.autoCommandBar
+        ? { ...model.autoCommandBar, children: deleteItemByUid(model.autoCommandBar.children, uid) }
+        : null,
+      childItems: deleteItemByUid(model.childItems, uid),
     });
     onSelect({ kind: 'form' });
   };
 
   const handleMoveSelected = (delta: -1 | 1) => {
-    if (selection?.kind !== 'item' || readOnly) return;
+    if (!isMovableItemSelected || readOnly) return;
+    const uid = selection.uid;
     onUpdateModel({
       ...model,
-      childItems: moveItemByUid(model.childItems, selection.uid, delta),
+      autoCommandBar: model.autoCommandBar
+        ? { ...model.autoCommandBar, children: moveItemByUid(model.autoCommandBar.children, uid, delta) }
+        : null,
+      childItems: moveItemByUid(model.childItems, uid, delta),
     });
   };
+
+  const handleDeleteSelectedRight = () => {
+    if (readOnly || !selection) return;
+    if (selection.kind === 'attribute') {
+      const targetAttr = model.attributes.find((a) => a.uid === selection.uid);
+      if (!targetAttr || targetAttr.mainAttribute) return;
+      onUpdateModel({
+        ...model,
+        attributes: model.attributes.filter((a) => a.uid !== selection.uid),
+      });
+      onSelect({ kind: 'form' });
+    } else if (selection.kind === 'command') {
+      onUpdateModel({
+        ...model,
+        commands: model.commands.filter((c) => c.uid !== selection.uid),
+      });
+      onSelect({ kind: 'form' });
+    } else if (selection.kind === 'parameter') {
+      onUpdateModel({
+        ...model,
+        parameters: model.parameters.filter((p) => p.uid !== selection.uid),
+      });
+      onSelect({ kind: 'form' });
+    }
+  };
+
+  const canDeleteRightSelection =
+    !readOnly &&
+    ((selection?.kind === 'attribute' &&
+      !model.attributes.find((a) => a.uid === selection.uid)?.mainAttribute) ||
+      selection?.kind === 'command' ||
+      selection?.kind === 'parameter');
 
   const handleAddAttribute = () => {
     if (readOnly) return;
@@ -365,13 +874,56 @@ export const FormEditor: React.FC<FormEditorProps> = ({
     const isSel = selection?.kind === 'item' && selection.uid === node.uid;
     const isCollapsed = Boolean(collapsedTree[node.uid]);
     const hasChildren = node.children.length > 0;
+    const isDragOver = dragOverTarget?.uid === node.uid;
+    const dragCls = isDragOver
+      ? dragOverTarget.mode === 'before'
+        ? 'drag-over-before'
+        : dragOverTarget.mode === 'inside'
+          ? 'drag-over-inside'
+          : 'drag-over-after'
+      : '';
 
     return (
       <div key={node.uid}>
         <div
-          className={`onec-tree-row ${isSel ? 'selected' : ''}`}
+          className={`onec-tree-row ${isSel ? 'selected' : ''} ${dragCls}`}
           style={{ paddingLeft: `${6 + depth * 15}px` }}
           onClick={() => onSelect({ kind: 'item', uid: node.uid })}
+          onDragOver={(e) => {
+            if (readOnly || !dragPayload) return;
+            e.preventDefault();
+            e.stopPropagation();
+            e.dataTransfer.dropEffect = 'copy';
+            const rect = e.currentTarget.getBoundingClientRect();
+            const relY = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+            let mode: 'before' | 'inside' | 'after';
+            if (CONTAINER_TAGS.has(node.tag)) {
+              mode = relY < 0.25 ? 'before' : relY > 0.75 ? 'after' : 'inside';
+            } else {
+              mode = relY < 0.5 ? 'before' : 'after';
+            }
+            if (dragOverTarget?.uid !== node.uid || dragOverTarget.mode !== mode) {
+              setDragOverTarget({ uid: node.uid, mode });
+            }
+          }}
+          onDrop={(e) => {
+            if (readOnly) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const mode = dragOverTarget?.uid === node.uid ? dragOverTarget.mode : 'after';
+            handleDropPayloadToElements(node.uid, mode, e.dataTransfer.getData('application/x-nexo-form-item'));
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onSelect({ kind: 'item', uid: node.uid });
+            setElemCtxMenu({
+              x: Math.min(e.clientX, window.innerWidth - 265),
+              y: Math.min(e.clientY, window.innerHeight - 280),
+              targetKind: 'item',
+              item: node,
+            });
+          }}
         >
           {hasChildren ? (
             <span
@@ -381,7 +933,7 @@ export const FormEditor: React.FC<FormEditorProps> = ({
                 setCollapsedTree((p) => ({ ...p, [node.uid]: !p[node.uid] }));
               }}
             >
-              {isCollapsed ? '+' : '−'}
+              <TreeToggleIcon expanded={!isCollapsed} />
             </span>
           ) : (
             <span className="onec-tree-spacer" />
@@ -767,7 +1319,23 @@ export const FormEditor: React.FC<FormEditorProps> = ({
   };
 
   return (
-    <div className="form-editor-root">
+    <div
+      className="form-editor-root"
+      tabIndex={-1}
+      style={{ outline: 'none' }}
+      onKeyDown={(e) => {
+        if (subView !== 'design' || readOnly || e.key !== 'Delete') return;
+        const tag = (document.activeElement?.tagName || '').toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+        if (selection?.kind === 'item' && isMovableItemSelected) {
+          e.preventDefault();
+          handleDeleteSelectedItem();
+        } else if (canDeleteRightSelection) {
+          e.preventDefault();
+          handleDeleteSelectedRight();
+        }
+      }}
+    >
       {subView === 'module' && (
         <div className="form-main-stage">
           <BslEditorPane
@@ -806,38 +1374,115 @@ export const FormEditor: React.FC<FormEditorProps> = ({
           <div className="onec-form-top-split">
             <div className="onec-pane">
               <div className="onec-pane-toolbar">
-                <select
-                  value={addTag}
-                  onChange={(e) => setAddTag(e.target.value)}
+                <button
+                  type="button"
+                  onClick={handleAddItem}
                   disabled={readOnly}
-                  className="onec-select"
+                  title="Добавить элемент (Ins)"
                 >
-                  {NEW_ITEM_TEMPLATES.map((t) => (
-                    <option key={t.tag} value={t.tag}>
-                      {t.label}
-                    </option>
-                  ))}
-                </select>
-                <button onClick={handleAddItem} disabled={readOnly} title="Добавить элемент">
                   <Plus size={14} color="#16a34a" />
                 </button>
-                <button onClick={handleDeleteSelectedItem} disabled={readOnly} title="Удалить">
+                <button
+                  type="button"
+                  onClick={handleDeleteSelectedItem}
+                  disabled={readOnly || !isMovableItemSelected}
+                  title="Удалить элемент (Del)"
+                >
                   <Trash2 size={13} color="#dc2626" />
                 </button>
-                <button onClick={() => handleMoveSelected(-1)} disabled={readOnly} title="Вверх">
+                <button
+                  type="button"
+                  onClick={() => handleMoveSelected(-1)}
+                  disabled={!canMoveUp}
+                  title="Переместить вверх (Ctrl+Shift+Up)"
+                >
                   <ArrowUp size={13} />
                 </button>
-                <button onClick={() => handleMoveSelected(1)} disabled={readOnly} title="Вниз">
+                <button
+                  type="button"
+                  onClick={() => handleMoveSelected(1)}
+                  disabled={!canMoveDown}
+                  title="Переместить вниз (Ctrl+Shift+Down)"
+                >
                   <ArrowDown size={13} />
                 </button>
               </div>
 
-              <div className="onec-pane-body">
+              <div
+                className={`onec-pane-body ${dragOverTarget?.uid === '__root__' ? 'drag-over-root' : ''}`}
+                tabIndex={0}
+                onDragOver={(e) => {
+                  if (readOnly || !dragPayload || leftPaneTab !== 'elements') return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'copy';
+                  if (dragOverTarget?.uid !== '__root__') {
+                    setDragOverTarget({ uid: '__root__', mode: 'inside' });
+                  }
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    setDragOverTarget(null);
+                  }
+                }}
+                onDrop={(e) => {
+                  if (readOnly || leftPaneTab !== 'elements') return;
+                  e.preventDefault();
+                  handleDropPayloadToElements('__root__', 'inside', e.dataTransfer.getData('application/x-nexo-form-item'));
+                }}
+                onKeyDown={(e) => {
+                  if (leftPaneTab !== 'elements') return;
+                  if (e.key === 'Delete' && isMovableItemSelected && !readOnly) {
+                    e.preventDefault();
+                    handleDeleteSelectedItem();
+                  } else if (e.key === 'Insert' && !readOnly) {
+                    e.preventDefault();
+                    setElementPickerParentUid(selection?.kind === 'item' ? selection.uid : null);
+                    setElementPickerSelected('InputField');
+                    setElementPickerOpen(true);
+                  } else if (e.ctrlKey && e.shiftKey && e.key === 'ArrowUp' && canMoveUp) {
+                    e.preventDefault();
+                    handleMoveSelected(-1);
+                  } else if (e.ctrlKey && e.shiftKey && e.key === 'ArrowDown' && canMoveDown) {
+                    e.preventDefault();
+                    handleMoveSelected(1);
+                  } else if (e.altKey && e.key === 'Enter') {
+                    e.preventDefault();
+                    onOpenPropertiesPanel?.();
+                  }
+                }}
+              >
                 {leftPaneTab === 'elements' ? (
                   <div>
                     <div
-                      className={`onec-tree-row ${selection?.kind === 'form' ? 'selected' : ''}`}
+                      className={`onec-tree-row ${selection?.kind === 'form' ? 'selected' : ''} ${
+                        dragOverTarget?.uid === '__root__' ? 'drag-over-inside' : ''
+                      }`}
                       onClick={() => onSelect({ kind: 'form' })}
+                      onDragOver={(e) => {
+                        if (readOnly || !dragPayload) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.dataTransfer.dropEffect = 'copy';
+                        if (dragOverTarget?.uid !== '__root__') {
+                          setDragOverTarget({ uid: '__root__', mode: 'inside' });
+                        }
+                      }}
+                      onDrop={(e) => {
+                        if (readOnly) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        handleDropPayloadToElements('__root__', 'inside', e.dataTransfer.getData('application/x-nexo-form-item'));
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onSelect({ kind: 'form' });
+                        setElemCtxMenu({
+                          x: Math.min(e.clientX, window.innerWidth - 265),
+                          y: Math.min(e.clientY, window.innerHeight - 280),
+                          targetKind: 'form',
+                        });
+                      }}
                     >
                       <LayoutTemplate size={13} color="#2563eb" />
                       <span className="onec-tree-label">
@@ -883,6 +1528,14 @@ export const FormEditor: React.FC<FormEditorProps> = ({
                   </button>
                 )}
                 <button
+                  type="button"
+                  onClick={handleDeleteSelectedRight}
+                  disabled={!canDeleteRightSelection}
+                  title="Удалить выбранный реквизит / команду (Del)"
+                >
+                  <Trash2 size={13} color="#dc2626" />
+                </button>
+                <button
                   style={{ marginLeft: 'auto' }}
                   onClick={onSaveAll}
                   disabled={readOnly}
@@ -894,13 +1547,57 @@ export const FormEditor: React.FC<FormEditorProps> = ({
 
               <div className="onec-pane-body">
                 {rightPaneTab === 'attrs' && (
-                  <table className="onec-grid-table">
+                  <table
+                    className="onec-grid-table onec-grid-fixed"
+                    style={{
+                      width:
+                        attrColWidths.name +
+                        attrColWidths.save +
+                        attrColWidths.useAlways +
+                        attrColWidths.type,
+                    }}
+                  >
+                    <colgroup>
+                      <col style={{ width: attrColWidths.name }} />
+                      <col style={{ width: attrColWidths.save }} />
+                      <col style={{ width: attrColWidths.useAlways }} />
+                      <col style={{ width: attrColWidths.type }} />
+                    </colgroup>
                     <thead>
                       <tr>
-                        <th>Реквизит</th>
-                        <th style={{ width: 92 }}>Использовать всегда</th>
-                        <th style={{ width: 76 }}>Сохранение</th>
-                        <th>Тип</th>
+                        <th className="onec-th-resizable">
+                          <span>Реквизит</span>
+                          <span
+                            className="onec-col-resizer"
+                            onMouseDown={(e) => startResizeAttrCol('name', e)}
+                            title="Потяните, чтобы изменить ширину столбца"
+                          />
+                        </th>
+                        <th
+                          className="onec-th-resizable"
+                          style={{ textAlign: 'center' }}
+                          title="Отображается на форме (есть элемент с этим ПутьКДанным)"
+                        >
+                          <LayoutTemplate size={12} style={{ verticalAlign: 'middle', opacity: 0.75 }} />
+                          <span
+                            className="onec-col-resizer"
+                            onMouseDown={(e) => startResizeAttrCol('save', e)}
+                          />
+                        </th>
+                        <th className="onec-th-resizable" style={{ lineHeight: 1.15 }}>
+                          <span>Использовать всегда</span>
+                          <span
+                            className="onec-col-resizer"
+                            onMouseDown={(e) => startResizeAttrCol('useAlways', e)}
+                          />
+                        </th>
+                        <th className="onec-th-resizable">
+                          <span>Тип</span>
+                          <span
+                            className="onec-col-resizer"
+                            onMouseDown={(e) => startResizeAttrCol('type', e)}
+                          />
+                        </th>
                       </tr>
                     </thead>
                     <tbody>
@@ -911,9 +1608,29 @@ export const FormEditor: React.FC<FormEditorProps> = ({
                           <React.Fragment key={a.uid}>
                             <tr
                               className={isSel ? 'selected' : ''}
+                              draggable={!readOnly}
+                              onDragStart={(e) => {
+                                if (readOnly) return;
+                                const p: DragSourcePayload = {
+                                  kind: 'attr',
+                                  name: a.name,
+                                  title: a.title || a.name,
+                                  dataPath: a.name,
+                                  types: a.types,
+                                  typeDisplay: a.typeDisplay,
+                                  columns: a.columns,
+                                };
+                                setDragPayload(p);
+                                e.dataTransfer.setData('application/x-nexo-form-item', JSON.stringify(p));
+                                e.dataTransfer.effectAllowed = 'copy';
+                              }}
+                              onDragEnd={() => {
+                                setDragPayload(null);
+                                setDragOverTarget(null);
+                              }}
                               onClick={() => onSelect({ kind: 'attribute', uid: a.uid })}
                             >
-                              <td>
+                              <td title={a.name}>
                                 <div className="onec-cell-name">
                                   {a.columns.length > 0 ? (
                                     <span
@@ -923,32 +1640,112 @@ export const FormEditor: React.FC<FormEditorProps> = ({
                                         setExpandedAttrs((p) => ({ ...p, [a.uid]: !p[a.uid] }));
                                       }}
                                     >
-                                      {isExp ? '−' : '+'}
+                                      <TreeToggleIcon expanded={isExp} />
                                     </span>
                                   ) : (
                                     <span className="onec-tree-spacer" />
                                   )}
-                                  <span className={`dot-attr ${a.mainAttribute ? 'main-attr' : ''}`} />
-                                  <span className={a.mainAttribute ? 'font-bold' : ''}>{a.name}</span>
+                                  {renderAttrIcon(a.types, a.typeDisplay)}
+                                  <span className={`onec-cell-ellipsis ${a.mainAttribute ? 'font-bold' : ''}`}>
+                                    {a.name}
+                                  </span>
                                 </div>
                               </td>
                               <td className="center-cell">
-                                <input type="checkbox" readOnly checked={a.useAlways} />
+                                {usedDataPaths.has(a.name) && (
+                                  <span className="onec-onform-dot" title={`Выведен на форму (${a.name})`} />
+                                )}
                               </td>
-                              <td className="center-cell">
-                                <input type="checkbox" readOnly checked={a.savedData} />
+                              <td className="center-cell" />
+                              <td
+                                className={`onec-type-cell ${a.mainAttribute ? 'font-bold' : ''}`}
+                                title={a.typeDisplay}
+                              >
+                                {a.mainAttribute ? `(${a.typeDisplay})` : a.typeDisplay}
                               </td>
-                              <td className="onec-type-cell">{a.typeDisplay}</td>
                             </tr>
                             {isExp &&
-                              a.columns.map((col, ci) => (
-                                <tr key={`${a.uid}_col_${ci}`} className="sub-row">
-                                  <td style={{ paddingLeft: 28 }}>{col.name}</td>
-                                  <td />
-                                  <td />
-                                  <td className="onec-type-cell">{col.typeDisplay}</td>
-                                </tr>
-                              ))}
+                              a.columns.map((col, ci) => {
+                                const fullPath = `${a.name}.${col.name}`;
+                                const isOnForm = usedDataPaths.has(fullPath);
+                                const isColUseAlways = (a.useAlwaysFields ?? []).includes(fullPath);
+                                const isColSel =
+                                  selection?.kind === 'attribute-col' &&
+                                  selection.attrUid === a.uid &&
+                                  selection.colName === col.name;
+                                return (
+                                  <tr
+                                    key={`${a.uid}_col_${ci}`}
+                                    className={`sub-row ${isColSel ? 'selected' : ''}`}
+                                    draggable={!readOnly}
+                                    onDragStart={(e) => {
+                                      if (readOnly) return;
+                                      const p: DragSourcePayload = {
+                                        kind: 'attr',
+                                        name: col.name,
+                                        title: col.title || col.name,
+                                        dataPath: fullPath,
+                                        types: col.types,
+                                        typeDisplay: col.typeDisplay,
+                                      };
+                                      setDragPayload(p);
+                                      e.dataTransfer.setData('application/x-nexo-form-item', JSON.stringify(p));
+                                      e.dataTransfer.effectAllowed = 'copy';
+                                    }}
+                                    onDragEnd={() => {
+                                      setDragPayload(null);
+                                      setDragOverTarget(null);
+                                    }}
+                                    onClick={() =>
+                                      onSelect({ kind: 'attribute-col', attrUid: a.uid, colName: col.name })
+                                    }
+                                  >
+                                    <td className="onec-subattr-cell" title={col.name}>
+                                      <div className="onec-subattr-inner">
+                                        {renderAttrIcon(col.types, col.typeDisplay)}
+                                        <span className="onec-cell-ellipsis">{col.name}</span>
+                                      </div>
+                                    </td>
+                                    <td className="center-cell">
+                                      {isOnForm && (
+                                        <span
+                                          className="onec-onform-dot"
+                                          title={`Выведен на форму (${fullPath})`}
+                                        />
+                                      )}
+                                    </td>
+                                    <td className="center-cell" onClick={(e) => e.stopPropagation()}>
+                                      <input
+                                        type="checkbox"
+                                        className="onec-grid-chk"
+                                        disabled={readOnly}
+                                        checked={isColUseAlways}
+                                        onChange={(e) => {
+                                          const prevFields = a.useAlwaysFields ?? [];
+                                          const nextFields = e.target.checked
+                                            ? [...prevFields.filter((f) => f !== fullPath), fullPath]
+                                            : prevFields.filter((f) => f !== fullPath);
+                                          onUpdateModel({
+                                            ...model,
+                                            attributes: model.attributes.map((x) =>
+                                              x.uid === a.uid
+                                                ? {
+                                                    ...x,
+                                                    useAlways: nextFields.length > 0,
+                                                    useAlwaysFields: nextFields,
+                                                  }
+                                                : x
+                                            ),
+                                          });
+                                        }}
+                                      />
+                                    </td>
+                                    <td className="onec-type-cell" title={col.typeDisplay}>
+                                      {col.typeDisplay}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
                           </React.Fragment>
                         );
                       })}
@@ -970,6 +1767,22 @@ export const FormEditor: React.FC<FormEditorProps> = ({
                         <tr
                           key={c.uid}
                           className={selection?.kind === 'command' && selection.uid === c.uid ? 'selected' : ''}
+                          draggable={!readOnly}
+                          onDragStart={(e) => {
+                            if (readOnly) return;
+                            const p: DragSourcePayload = {
+                              kind: 'command',
+                              name: c.name,
+                              title: c.title || c.name,
+                            };
+                            setDragPayload(p);
+                            e.dataTransfer.setData('application/x-nexo-form-item', JSON.stringify(p));
+                            e.dataTransfer.effectAllowed = 'copy';
+                          }}
+                          onDragEnd={() => {
+                            setDragPayload(null);
+                            setDragOverTarget(null);
+                          }}
                           onClick={() => onSelect({ kind: 'command', uid: c.uid })}
                         >
                           <td>{c.name}</td>
@@ -1083,6 +1896,190 @@ export const FormEditor: React.FC<FormEditorProps> = ({
           <FileCode2 size={12} /> XML
         </button>
       </div>
+
+      {/* Right-click context menu for Form root & Elements tree */}
+      {elemCtxMenu && (() => {
+        const isFormRoot = elemCtxMenu.targetKind === 'form';
+        const item = elemCtxMenu.item;
+        const itemEvents = item ? ITEM_QUICK_EVENTS[item.tag] ?? ITEM_QUICK_EVENTS.InputField : [];
+        const isAcb = Boolean(item && model.autoCommandBar?.uid === item.uid);
+
+        return (
+          <div
+            className="onec-ctx-menu"
+            style={{ left: elemCtxMenu.x, top: elemCtxMenu.y }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div
+              className={`onec-ctx-item ${readOnly ? 'disabled' : ''}`}
+              onClick={() => {
+                if (readOnly) return;
+                setElementPickerParentUid(isFormRoot ? null : item?.uid ?? null);
+                setElementPickerSelected('UsualGroup');
+                setElemCtxMenu(null);
+                setElementPickerOpen(true);
+              }}
+            >
+              <Plus size={13} color="#16a34a" />
+              <span>Добавить</span>
+              <span className="onec-ctx-key">Ins</span>
+            </div>
+
+            {!isFormRoot && (
+              <>
+                <div
+                  className={`onec-ctx-item ${readOnly || isAcb ? 'disabled' : ''}`}
+                  onClick={() => {
+                    if (readOnly || isAcb) return;
+                    setElemCtxMenu(null);
+                    handleDeleteSelectedItem();
+                  }}
+                >
+                  <Trash2 size={13} color="#dc2626" />
+                  <span>Удалить</span>
+                  <span className="onec-ctx-key">Del</span>
+                </div>
+                <div
+                  className={`onec-ctx-item ${readOnly || isAcb ? 'disabled' : ''}`}
+                  onClick={() => {
+                    if (readOnly || isAcb) return;
+                    setElemCtxMenu(null);
+                    handleMoveSelected(-1);
+                  }}
+                >
+                  <ArrowUp size={13} />
+                  <span>Переместить вверх</span>
+                  <span className="onec-ctx-key">Ctrl+Shift+Up</span>
+                </div>
+                <div
+                  className={`onec-ctx-item ${readOnly || isAcb ? 'disabled' : ''}`}
+                  onClick={() => {
+                    if (readOnly || isAcb) return;
+                    setElemCtxMenu(null);
+                    handleMoveSelected(1);
+                  }}
+                >
+                  <ArrowDown size={13} />
+                  <span>Переместить вниз</span>
+                  <span className="onec-ctx-key">Ctrl+Shift+Down</span>
+                </div>
+              </>
+            )}
+
+            <div className="onec-ctx-sep" />
+
+            <div
+              className="onec-ctx-item"
+              onMouseEnter={() => setElemCtxMenu((m) => (m ? { ...m, eventsSubOpen: true } : null))}
+            >
+              <Zap size={13} color="#d97706" />
+              <span>События</span>
+              <ChevronRight size={13} style={{ marginLeft: 'auto' }} />
+              {elemCtxMenu.eventsSubOpen && (
+                <div className="onec-ctx-menu onec-ctx-submenu">
+                  {isFormRoot
+                    ? FORM_QUICK_EVENTS.map((ev) => {
+                        const assigned = model.events.find((e) => e.name === ev.name);
+                        return (
+                          <div
+                            key={ev.name}
+                            className="onec-ctx-item"
+                            onClick={() => {
+                              setElemCtxMenu(null);
+                              handleTriggerFormEvent(ev);
+                            }}
+                          >
+                            <span>{assigned?.handler || `<${ev.label}>`}</span>
+                          </div>
+                        );
+                      })
+                    : itemEvents.map((ev) => {
+                        const assigned = item?.events.find((e) => e.name === ev.name);
+                        return (
+                          <div
+                            key={ev.name}
+                            className="onec-ctx-item"
+                            onClick={() => {
+                              setElemCtxMenu(null);
+                              if (item) handleTriggerItemEvent(item, ev);
+                            }}
+                          >
+                            <span>{assigned?.handler || `<${ev.label}>`}</span>
+                          </div>
+                        );
+                      })}
+                </div>
+              )}
+            </div>
+
+            <div className="onec-ctx-sep" />
+
+            <div
+              className="onec-ctx-item"
+              onClick={() => {
+                setElemCtxMenu(null);
+                onSelect(isFormRoot ? { kind: 'form' } : { kind: 'item', uid: item!.uid });
+                onOpenPropertiesPanel?.();
+              }}
+            >
+              <FileText size={13} className="muted-icon" />
+              <span>Свойства</span>
+              <span className="onec-ctx-key">Alt+Enter</span>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 1C "Тип элемента" Picker Modal (when clicking Добавить from context menu) */}
+      {elementPickerOpen && (
+        <div className="modal-backdrop">
+          <div className="modal-card" style={{ width: 390 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <span>Тип элемента</span>
+              <button className="icon-btn" onClick={() => setElementPickerOpen(false)}>
+                <X size={15} />
+              </button>
+            </div>
+            <div className="modal-body" style={{ padding: 10 }}>
+              <div className="elem-picker-list">
+                {ELEMENT_PICKER_OPTIONS.map((opt) => (
+                  <div
+                    key={opt.id}
+                    className={`elem-picker-row ${elementPickerSelected === opt.id ? 'selected' : ''}`}
+                    onClick={() => setElementPickerSelected(opt.id)}
+                    onDoubleClick={() => {
+                      createElementByPickerId(opt.id, elementPickerParentUid);
+                      setElementPickerOpen(false);
+                    }}
+                  >
+                    {getItemIcon(opt.tag)}
+                    <span>{opt.label}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="modal-footer" style={{ paddingTop: 8 }}>
+                <button
+                  type="button"
+                  className="btn-primary-sm"
+                  onClick={() => {
+                    createElementByPickerId(elementPickerSelected, elementPickerParentUid);
+                    setElementPickerOpen(false);
+                  }}
+                >
+                  ОК
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary-sm"
+                  onClick={() => setElementPickerOpen(false)}
+                >
+                  Отмена
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

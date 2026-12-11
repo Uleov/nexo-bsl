@@ -438,6 +438,7 @@ export interface FormItemNode {
   visible?: boolean;
   enabled?: boolean;
   titleLocation?: string;
+  rawProps?: Record<string, string | boolean>;
   events: { name: string; handler: string }[];
   children: FormItemNode[];
 }
@@ -451,6 +452,7 @@ export interface FormAttributeNode {
   typeDisplay: string;
   mainAttribute: boolean;
   useAlways: boolean;
+  useAlwaysFields?: string[];
   savedData: boolean;
   columns: { name: string; id: string; title: string; types: string[]; typeDisplay: string }[];
 }
@@ -478,6 +480,8 @@ export interface FormModel {
   formXmlPath: string;
   modulePath: string;
   hasModule: boolean;
+  isExtensionForm?: boolean;
+  formProps?: Record<string, string | boolean>;
   events: { name: string; handler: string }[];
   autoCommandBar: FormItemNode | null;
   childItems: FormItemNode[];
@@ -493,6 +497,7 @@ export type FormSelection =
   | { kind: 'form' }
   | { kind: 'item'; uid: string }
   | { kind: 'attribute'; uid: string }
+  | { kind: 'attribute-col'; attrUid: string; colName: string }
   | { kind: 'command'; uid: string }
   | { kind: 'parameter'; uid: string }
   | null;
