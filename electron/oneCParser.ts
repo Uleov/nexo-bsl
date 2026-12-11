@@ -17,6 +17,7 @@ import {
   SourceSetInfo,
 } from './types';
 import { format1CType } from './typeFormat';
+import { buildOrderedXml, parseOrderedXml } from './xmlUtils';
 
 const execFileAsync = promisify(execFile);
 
@@ -824,7 +825,7 @@ export async function saveMetadataAttributeProps(attr: MetadataAttributeProps): 
   const findCh = (arr: Node[], t: string) => arr.find((c) => tagOf(c) === t);
 
   const rawXml = await fsp.readFile(attr.objectXmlPath, 'utf8');
-  const ast = orderedParser.parse(rawXml) as Node[];
+  const ast = parseOrderedXml(orderedParser, rawXml) as Node[];
   const mdo = ast.find((n) => tagOf(n) === 'MetaDataObject');
   if (!mdo) throw new Error('Некорректный XML объекта метаданных');
   const objNode = chOf(mdo, 'MetaDataObject').find((n) => {
@@ -886,10 +887,7 @@ export async function saveMetadataAttributeProps(attr: MetadataAttributeProps): 
   setSimple('FillChecking', attr.fillChecking || 'DontCheck');
   setSimple('Indexing', attr.indexing || 'DontIndex');
 
-  let out = orderedBuilder.build(ast);
-  if (!out.startsWith('<?xml')) {
-    out = '<?xml version="1.0" encoding="UTF-8"?>\r\n' + out;
-  }
+  const out = buildOrderedXml(orderedBuilder, ast);
   await fsp.writeFile(attr.objectXmlPath, out, 'utf8');
 }
 

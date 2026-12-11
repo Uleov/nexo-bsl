@@ -72,7 +72,7 @@ export const ideApi = {
   ) => ipcRenderer.invoke('ide:addMetadataChild', objectXmlPath, kind, options),
   deleteMetadataChild: (
     objectXmlPath: string,
-    kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue',
+    kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue' | 'Form',
     uuid: string,
     tabularSectionName?: string
   ) => ipcRenderer.invoke('ide:deleteMetadataChild', objectXmlPath, kind, uuid, tabularSectionName),
@@ -87,8 +87,11 @@ export const ideApi = {
   setTitleBarTheme: (mode: 'light' | 'dark'): Promise<void> =>
     ipcRenderer.invoke('ide:setTitleBarTheme', mode),
   exportCfe: (settings: OneCSettings) => ipcRenderer.invoke('ide:exportCfe', settings),
-  launchOneC: (settings: OneCSettings, mode: 'enterprise' | 'debug' | 'designer') =>
-    ipcRenderer.invoke('ide:launchOneC', settings, mode),
+  launchOneC: (
+    settings: OneCSettings,
+    mode: 'enterprise' | 'debug' | 'designer',
+    changedExtensions?: { name: string; sourcePath: string }[]
+  ) => ipcRenderer.invoke('ide:launchOneC', settings, mode, changedExtensions),
   lintBslFolder: (folderPath: string) => ipcRenderer.invoke('ide:lintBslFolder', folderPath),
   checkBslContent: (filePath: string, relativePath: string, content: string, hasBom: boolean) =>
     ipcRenderer.invoke('ide:checkBslContent', filePath, relativePath, content, hasBom),

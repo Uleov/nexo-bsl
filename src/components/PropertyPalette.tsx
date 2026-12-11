@@ -50,7 +50,7 @@ export type PropertyTarget =
       model: FormModel;
       readOnly: boolean;
       onUpdateFormProps: (patch: Record<string, string | boolean>) => void;
-      onUpdateFormEvent: (eventName: string, handler: string) => void;
+      onUpdateFormEvent: (eventName: string, handler: string, callType?: string) => void;
       onUpdateItem: (uid: string, patch: Partial<FormItemNode>) => void;
       onUpdateAttr: (uid: string, patch: Partial<FormAttributeNode>) => void;
       onUpdateCmd: (uid: string, patch: Partial<FormCommandNode>) => void;
@@ -60,7 +60,7 @@ export type PropertyTarget =
         isServer: boolean,
         paramSig: string,
         region: string,
-        bindEvent?: (finalHandler: string) => void
+        bindEvent?: (finalHandler: string, callType?: 'Before' | 'After' | 'Instead') => void
       ) => void;
     }
   | null;
@@ -1417,7 +1417,7 @@ const FormSelectionProperties: React.FC<{
                         ev.server,
                         ev.sig,
                         'ОбработчикиСобытийФормы',
-                        assigned?.handler ? undefined : (finalH) => onUpdateFormEvent(ev.name, finalH)
+                        assigned?.handler ? undefined : (finalH, ct) => onUpdateFormEvent(ev.name, finalH, ct)
                       );
                     }}
                   >

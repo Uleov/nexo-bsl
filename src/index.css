@@ -2632,9 +2632,12 @@ input:focus, select:focus, textarea:focus {
 .accent-blue { color: #60a5fa; }
 .accent-purple { color: #c084fc; }
 .accent-teal { color: #2dd4bf; }
-.accent-yellow { color: #fbbf24; }
-.accent-green { color: #34d399; }
-.accent-red { color: #f87171; }
+.accent-yellow { color: #b45309; }
+.accent-green { color: #15803d; }
+.accent-red { color: #dc2626; }
+.theme-dark .accent-yellow { color: #fbbf24; }
+.theme-dark .accent-green { color: #4ade80; }
+.theme-dark .accent-red { color: #f87171; }
 .folder-icon { color: #d9a05b; }
 .lock-icon { color: #d97706; flex-shrink: 0; }
 

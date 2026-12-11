@@ -140,40 +140,64 @@ export async function exportExtensionToCfe(settings: OneCSettings): Promise<Runn
 
 export async function launchOneCEnterprise(
   settings: OneCSettings,
-  mode: 'enterprise' | 'debug' | 'designer'
+  mode: 'enterprise' | 'debug' | 'designer',
+  changedExtensions?: { name: string; sourcePath: string }[]
 ): Promise<RunnerResult> {
   const t0 = Date.now();
   try {
     const exe = validatePlatformExe(settings);
     const connArgs = buildConnectionArgs(settings);
 
-    let preLog = '';
-    if (
-      (mode === 'enterprise' || mode === 'debug') &&
-      settings.autoLoadToDbBeforeRun &&
-      settings.extensionName.trim() &&
-      settings.extensionSourcePath.trim() &&
-      fs.existsSync(settings.extensionSourcePath.trim())
-    ) {
-      const loadRes = await run1Cv8Batch(exe, [
-        'DESIGNER',
-        ...connArgs,
-        '/LoadConfigFromFiles',
-        settings.extensionSourcePath.trim(),
-        '-Extension',
-        settings.extensionName.trim(),
-        '/UpdateDBCfg',
-        '-Extension',
-        settings.extensionName.trim(),
-      ]);
-      preLog = loadRes.logText;
-      if (loadRes.code !== 0) {
-        return {
-          ok: false,
-          message: `Ошибка загрузки расширения перед запуском 1С`,
-          log: loadRes.logText,
-          durationMs: Date.now() - t0,
-        };
+    const loadedNames: string[] = [];
+    const logs: string[] = [];
+    if ((mode === 'enterprise' || mode === 'debug') && settings.autoLoadToDbBeforeRun) {
+      const targets =
+        changedExtensions !== undefined
+          ? changedExtensions.filter((e) => e.name.trim() && e.sourcePath.trim() && fs.existsSync(e.sourcePath.trim()))
+          : settings.extensionName.trim() &&
+              settings.extensionSourcePath.trim() &&
+              fs.existsSync(settings.extensionSourcePath.trim())
+            ? [{ name: settings.extensionName.trim(), sourcePath: settings.extensionSourcePath.trim() }]
+            : [];
+
+      for (const ext of targets) {
+        const extName = ext.name.trim();
+        const loadRes = await run1Cv8Batch(exe, [
+          'DESIGNER',
+          ...connArgs,
+          '/LoadConfigFromFiles',
+          ext.sourcePath.trim(),
+          '-Extension',
+          extName,
+        ]);
+        if (loadRes.logText) logs.push(`[${extName} — загрузка XML]\n${loadRes.logText}`);
+        if (loadRes.code !== 0) {
+          return {
+            ok: false,
+            message: `Ошибка загрузки XML расширения «${extName}» перед запуском 1С`,
+            log: logs.join('\n\n'),
+            durationMs: Date.now() - t0,
+          };
+        }
+
+        const updateRes = await run1Cv8Batch(exe, [
+          'DESIGNER',
+          ...connArgs,
+          '/UpdateDBCfg',
+          '-Extension',
+          extName,
+        ]);
+        if (updateRes.logText) logs.push(`[${extName} — обновление БД]\n${updateRes.logText}`);
+        if (updateRes.code !== 0) {
+          return {
+            ok: false,
+            message: `Ошибка обновления конфигурации БД для расширения «${extName}»`,
+            log: logs.join('\n\n'),
+            durationMs: Date.now() - t0,
+          };
+        }
+
+        loadedNames.push(extName);
       }
     }
 
@@ -194,16 +218,17 @@ export async function launchOneCEnterprise(
     child.unref();
 
     const modeLabel =
-      mode === 'debug'
-        ? '1С:Предприятие (Отладка)'
-        : mode === 'designer'
-          ? 'Конфигуратор 1С'
-          : '1С:Предприятие';
-
+      mode === 'debug' ? 'Отладка 1С' : mode === 'designer' ? 'Конфигуратор 1С' : '1С:Предприятие';
+    const extSuffix =
+      loadedNames.length > 0
+        ? ` (обновлены расширения: ${loadedNames.join(', ')})`
+        : (mode === 'enterprise' || mode === 'debug') && settings.autoLoadToDbBeforeRun
+          ? ' (изменений в расширениях нет)'
+          : '';
     return {
       ok: true,
-      message: `Запущено: ${modeLabel}`,
-      log: preLog || undefined,
+      message: `${modeLabel} запущено${extSuffix}`,
+      log: logs.join('\n\n') || undefined,
       durationMs: Date.now() - t0,
     };
   } catch (err) {
@@ -494,24 +519,36 @@ export async function runExtensionAction(
 
     if (action === 'load-xml') {
       if (!payload.dirPath || !fs.existsSync(payload.dirPath)) throw new Error('Папка XML исходников не найдена.');
-      const res = await run1Cv8Batch(exe, [
+      const loadRes = await run1Cv8Batch(exe, [
         'DESIGNER',
         ...connArgs,
         '/LoadConfigFromFiles',
         payload.dirPath,
         '-Extension',
         extName,
+      ]);
+      if (loadRes.code !== 0) {
+        return {
+          ok: false,
+          message: `Ошибка загрузки XML в «${extName}»`,
+          log: loadRes.logText,
+          durationMs: Date.now() - t0,
+        };
+      }
+      const updateRes = await run1Cv8Batch(exe, [
+        'DESIGNER',
+        ...connArgs,
         '/UpdateDBCfg',
         '-Extension',
         extName,
       ]);
       return {
-        ok: res.code === 0,
+        ok: updateRes.code === 0,
         message:
-          res.code === 0
+          updateRes.code === 0
             ? `XML загружены и конфигурация БД обновлена для «${extName}»`
-            : `Ошибка загрузки XML в «${extName}»`,
-        log: res.logText,
+            : `XML загружены, но ошибка обновления БД для «${extName}»`,
+        log: [loadRes.logText, updateRes.logText].filter(Boolean).join('\n'),
         durationMs: Date.now() - t0,
       };
     }

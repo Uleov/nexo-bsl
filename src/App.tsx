@@ -104,6 +104,37 @@ import {
 const SETTINGS_STORAGE_KEY = 'nexo_bsl_settings_v1';
 const LEGACY_SETTINGS_KEY = '1c_studio_settings_v1';
 const LAST_PROJECT_STORAGE_KEY = 'nexo_bsl_last_project';
+const DIRTY_EXTENSIONS_STORAGE_KEY = 'nexo_bsl_dirty_extensions_v1';
+
+type DirtyExtensionsMap = Record<string, { name: string; sourcePath: string }>;
+
+function loadSavedDirtyExtensions(rootPath: string): DirtyExtensionsMap {
+  try {
+    const raw = localStorage.getItem(DIRTY_EXTENSIONS_STORAGE_KEY);
+    if (!raw) return {};
+    const all = JSON.parse(raw) as Record<string, DirtyExtensionsMap>;
+    const key = rootPath.replace(/\\/g, '/').toLowerCase();
+    return all[key] && typeof all[key] === 'object' ? all[key] : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveDirtyExtensionsForProject(rootPath: string, map: DirtyExtensionsMap): void {
+  try {
+    const raw = localStorage.getItem(DIRTY_EXTENSIONS_STORAGE_KEY);
+    const all: Record<string, DirtyExtensionsMap> = raw ? JSON.parse(raw) : {};
+    const key = rootPath.replace(/\\/g, '/').toLowerCase();
+    if (Object.keys(map).length === 0) {
+      delete all[key];
+    } else {
+      all[key] = map;
+    }
+    localStorage.setItem(DIRTY_EXTENSIONS_STORAGE_KEY, JSON.stringify(all));
+  } catch {
+    // ignore
+  }
+}
 
 const DEFAULT_SETTINGS: OneCSettings = {
   platformExePath: '',
@@ -254,6 +285,8 @@ export const App: React.FC = () => {
     obj: IndexedObject;
     ss: SourceSetInfo;
     model: MetadataObjectModel;
+    namePrefix?: string;
+    extraExistingNames?: string[];
   } | null>(null);
 
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
@@ -276,6 +309,18 @@ export const App: React.FC = () => {
 
   const [folderDiagnostics, setFolderDiagnostics] = useState<SyntaxDiagnostic[]>([]);
   const [extensionsList, setExtensionsList] = useState<ExtensionListEntry[]>([]);
+  const [dirtyExtensions, setDirtyExtensions] = useState<
+    Record<string, { name: string; sourcePath: string }>
+  >({});
+  const extensionsListRef = useRef<ExtensionListEntry[]>(extensionsList);
+  extensionsListRef.current = extensionsList;
+  const dirtyExtensionsRef = useRef(dirtyExtensions);
+  dirtyExtensionsRef.current = dirtyExtensions;
+
+  useEffect(() => {
+    if (!project?.rootPath) return;
+    saveDirtyExtensionsForProject(project.rootPath, dirtyExtensions);
+  }, [project?.rootPath, dirtyExtensions]);
   const [codeQuery, setCodeQuery] = useState('');
   const [codeResults, setCodeResults] = useState<CodeSearchMatch[]>([]);
   const [searchingCode, setSearchingCode] = useState(false);
@@ -585,10 +630,37 @@ export const App: React.FC = () => {
   const projectRef = useRef<ProjectInfo | null>(project);
   projectRef.current = project;
 
-  const markSelfWrite = useCallback((filePath?: string) => {
+  const markExtensionDirtyByPath = useCallback((filePath?: string) => {
     if (!filePath) return;
-    recentSelfWritesRef.current.set(filePath.toLowerCase(), Date.now());
+    const norm = filePath.replace(/\//g, '\\').toLowerCase();
+    const candidates: { name: string; sourcePath: string }[] = [];
+    for (const ss of projectRef.current?.sourceSets ?? []) {
+      if (ss.type === 'EXTENSION' && ss.absPath) {
+        candidates.push({ name: ss.configName || ss.name, sourcePath: ss.absPath });
+      }
+    }
+    for (const ext of extensionsListRef.current) {
+      if (ext.xmlPath) {
+        candidates.push({ name: ext.name, sourcePath: ext.xmlPath });
+      }
+    }
+    for (const c of candidates) {
+      const base = c.sourcePath.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+      if (norm === base || norm.startsWith(`${base}\\`)) {
+        setDirtyExtensions((prev) => (prev[base] ? prev : { ...prev, [base]: c }));
+        return;
+      }
+    }
   }, []);
+
+  const markSelfWrite = useCallback(
+    (filePath?: string) => {
+      if (!filePath) return;
+      recentSelfWritesRef.current.set(filePath.toLowerCase(), Date.now());
+      markExtensionDirtyByPath(filePath);
+    },
+    [markExtensionDirtyByPath]
+  );
 
   const addLog = useCallback((level: IdeLogEntry['level'], message: string) => {
     const time = new Date().toLocaleTimeString('ru-RU');
@@ -617,6 +689,7 @@ export const App: React.FC = () => {
           // ignore
         }
         setDetailsCache({});
+        setDirtyExtensions(loadSavedDirtyExtensions(info.rootPath));
 
         // Auto-populate extension name & source path in settings if not yet set
         const extSet = info.sourceSets.find((s) => s.type === 'EXTENSION');
@@ -1133,15 +1206,34 @@ export const App: React.FC = () => {
         addLog('warn', 'Сначала укажите путь к 1cv8.exe и информационной базе в настройках 1С.');
         return;
       }
+      const toLoad =
+        (mode === 'enterprise' || mode === 'debug') && oneCSettings.autoLoadToDbBeforeRun
+          ? Object.values(dirtyExtensionsRef.current)
+          : [];
       const key = mode === 'debug' ? 'launch-debug' : 'launch-enterprise';
-      beginTask(key, mode === 'debug' ? 'Запуск отладки 1С...' : 'Запуск 1С:Предприятие...');
+      const taskTitle =
+        toLoad.length > 0
+          ? `Загрузка расширений (${toLoad.map((e) => e.name).join(', ')}) и запуск 1С...`
+          : mode === 'debug'
+            ? 'Запуск отладки 1С...'
+            : 'Запуск 1С:Предприятие...';
+      beginTask(key, taskTitle);
       let ok = false;
       let msg = 'Запущено';
       try {
-        const res = await window.ideApi.launchOneC(oneCSettings, mode);
+        const res = await window.ideApi.launchOneC(oneCSettings, mode, toLoad);
         ok = res.ok;
         msg = res.message;
         if (res.ok) {
+          if (toLoad.length > 0) {
+            setDirtyExtensions((prev) => {
+              const copy = { ...prev };
+              for (const e of toLoad) {
+                delete copy[e.sourcePath.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()];
+              }
+              return copy;
+            });
+          }
           addLog('info', res.message);
         } else {
           setBottomOpen(true);
@@ -1316,11 +1408,20 @@ export const App: React.FC = () => {
           };
           applyFormModelChange(activeTab.id, nextModel);
         },
-        onUpdateFormEvent: (eventName: string, handler: string) => {
+        onUpdateFormEvent: (eventName: string, handler: string, callType?: string) => {
           if (readOnly) return;
           const clean = handler.trim();
+          const prevEv = model.events.find((e) => e.name === eventName);
+          const resolvedCallType = callType ?? prevEv?.callType;
           const filtered = model.events.filter((e) => e.name !== eventName);
-          const nextEvents = clean ? [...filtered, { name: eventName, handler: clean }] : filtered;
+          const nextEvents = clean
+            ? [
+                ...filtered,
+                resolvedCallType
+                  ? { name: eventName, handler: clean, callType: resolvedCallType }
+                  : { name: eventName, handler: clean },
+              ]
+            : filtered;
           const nextModel: FormModel = { ...model, events: nextEvents };
           applyFormModelChange(activeTab.id, nextModel);
         },
@@ -1374,7 +1475,7 @@ export const App: React.FC = () => {
           isServer: boolean,
           paramSig: string,
           regionName: string,
-          bindEvent?: (finalHandler: string) => void
+          bindEvent?: (finalHandler: string, callType?: 'Before' | 'After' | 'Instead') => void
         ) => {
           const lines = activeTab.content.split(/\r?\n/);
           const rx = new RegExp(`(?:Процедура|Функция)\\s+${handlerName}\\s*\\(`, 'i');
@@ -1515,6 +1616,7 @@ export const App: React.FC = () => {
   const handleCreateMetadataObject = async (ss: SourceSetInfo, category: MetadataCategoryKey) => {
     try {
       const { obj, model } = await window.ideApi.createMetadataObject(ss, category);
+      markExtensionDirtyByPath(obj.xmlPath);
       await reindexSingleSourceSet(ss);
       const tabId = `meta:${obj.xmlPath}`;
       const newTab: EditorTab = {
@@ -1575,6 +1677,41 @@ export const App: React.FC = () => {
     }
   };
 
+  const openFormWizardForObj = async (
+    obj: IndexedObject,
+    ss: SourceSetInfo,
+    model: MetadataObjectModel
+  ) => {
+    let namePrefix = '';
+    const extraExistingNames: string[] = [];
+    if (ss.type === 'EXTENSION') {
+      const normSs = ss.absPath.replace(/\\/g, '/').toLowerCase();
+      const extEntry = extensionsList.find((e) => {
+        const ep = e.xmlPath ? e.xmlPath.replace(/\\/g, '/').toLowerCase() : '';
+        return (ep && ep.startsWith(normSs)) || e.name === (ss.configName || ss.name);
+      });
+      namePrefix = extEntry?.namePrefix || '';
+      const mainSs = project?.sourceSets.find((s) => s.type === 'CONFIGURATION');
+      if (mainSs) {
+        const mainCat = (categoriesBySet[mainSs.name] ?? []).find((c) => c.key === obj.category);
+        const mainObj = mainCat?.objects.find(
+          (o) => o.name.toLowerCase() === obj.name.toLowerCase()
+        );
+        if (mainObj) {
+          try {
+            const det = detailsCache[mainObj.id] ?? (await window.ideApi.loadObjectDetails(mainObj));
+            for (const f of det.forms ?? []) {
+              extraExistingNames.push(f.name);
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+    setFormWizardCtx({ obj, ss, model, namePrefix, extraExistingNames });
+  };
+
   const handleAddMetadataChild = async (
     tab: EditorTab,
     kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue' | 'Form' | 'Module',
@@ -1584,7 +1721,7 @@ export const App: React.FC = () => {
     const ss = project.sourceSets.find((s) => s.name === tab.metadataModel!.sourceSetName);
     if (!ss) return;
     if (kind === 'Form') {
-      setFormWizardCtx({ obj: tab.metadataObject, ss, model: tab.metadataModel });
+      await openFormWizardForObj(tab.metadataObject, ss, tab.metadataModel);
       return;
     }
     try {
@@ -1654,6 +1791,7 @@ export const App: React.FC = () => {
     if (!window.confirm(`Удалить объект «${obj.name}» из ${ss.configName || ss.name}?`)) return;
     try {
       await window.ideApi.deleteMetadataObject(ss, obj);
+      markExtensionDirtyByPath(obj.xmlPath);
       await reindexSingleSourceSet(ss);
       setTabs((prev) => prev.filter((t) => t.filePath !== obj.xmlPath));
       addLog('info', `Удалён объект «${obj.name}»`);
@@ -1665,7 +1803,7 @@ export const App: React.FC = () => {
   const handleDeleteMetadataChildFromTree = async (
     obj: IndexedObject,
     ss: SourceSetInfo,
-    kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue',
+    kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue' | 'Form',
     name: string,
     uuid?: string,
     tabularSectionName?: string
@@ -1676,10 +1814,11 @@ export const App: React.FC = () => {
       Resource: `ресурс «${name}»`,
       TabularSection: `табличную часть «${name}»`,
       EnumValue: `значение перечисления «${name}»`,
+      Form: `форму «${name}»`,
     };
     if (!window.confirm(`Удалить ${labelMap[kind]} из «${obj.name}»?`)) return;
     try {
-      let targetUuid = uuid;
+      let targetUuid = kind === 'Form' ? name : uuid;
       if (!targetUuid) {
         const m = await window.ideApi.loadMetadataObjectModel(obj, ss);
         if (kind === 'TabularSection') {
@@ -1705,7 +1844,7 @@ export const App: React.FC = () => {
       markSelfWrite(obj.xmlPath);
       await window.ideApi.deleteMetadataChild(obj.xmlPath, kind, targetUuid, tabularSectionName);
       const afterFile = await window.ideApi.readFile(obj.xmlPath).catch(() => null);
-      if (beforeFile && afterFile && beforeFile.content !== afterFile.content) {
+      if (kind !== 'Form' && beforeFile && afterFile && beforeFile.content !== afterFile.content) {
         setTreeXmlHistory((prev) => ({
           past: [
             ...prev.past.slice(-49),
@@ -1720,6 +1859,24 @@ export const App: React.FC = () => {
           ],
           future: [],
         }));
+      }
+      if (kind === 'Form') {
+        if (selectedMetaForm?.name === name && selectedMetaFormCtx?.obj.id === obj.id) {
+          setSelectedMetaForm(null);
+          setSelectedMetaFormCtx(null);
+        }
+        const formDirNorm = `${obj.dirPath.replace(/\\/g, '/').toLowerCase()}/forms/${name.toLowerCase()}/`;
+        setTabs((prev) => {
+          const next = prev.filter((t) => {
+            const fp = (t.filePath || '').replace(/\\/g, '/').toLowerCase();
+            const fxp = (t.formModel?.formXmlPath || '').replace(/\\/g, '/').toLowerCase();
+            return !fp.startsWith(formDirNorm) && !fxp.startsWith(formDirNorm);
+          });
+          if (next.length !== prev.length && activeTabId && !next.some((t) => t.id === activeTabId)) {
+            setActiveTabId(next[next.length - 1]?.id ?? null);
+          }
+          return next;
+        });
       }
       if (selectedMetaAttr?.uuid === targetUuid) setSelectedMetaAttr(null);
       if (selectedMetaTs?.uuid === targetUuid) setSelectedMetaTs(null);
@@ -1744,7 +1901,7 @@ export const App: React.FC = () => {
     try {
       if (kind === 'Form') {
         const model = await window.ideApi.loadMetadataObjectModel(obj, ss);
-        setFormWizardCtx({ obj, ss, model });
+        await openFormWizardForObj(obj, ss, model);
         return;
       }
 
@@ -2590,6 +2747,11 @@ export const App: React.FC = () => {
         const exists = prev.some((x) => x.xmlPath.toLowerCase() === res.absPath.toLowerCase());
         return exists ? prev : [...prev, newEntry].sort((a, b) => a.name.localeCompare(b.name, 'ru'));
       });
+      const normKey = res.absPath.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+      setDirtyExtensions((prev) => ({
+        ...prev,
+        [normKey]: { name: res.name, sourcePath: res.absPath },
+      }));
       const cats = await window.ideApi.indexSourceSet(res.sourceSet);
       setProject((prev) => {
         if (!prev) return prev;
@@ -2617,6 +2779,7 @@ export const App: React.FC = () => {
           targetExtName: targetExt.name,
           formName,
         });
+        markExtensionDirtyByPath(targetExt.absPath);
         addLog('info', res.message);
 
         // Ensure target extension is mounted in project.sourceSets and re-indexed
@@ -2757,6 +2920,19 @@ export const App: React.FC = () => {
         });
         ok = res.ok;
         msg = res.message;
+        if (
+          res.ok &&
+          ext.xmlPath &&
+          (action === 'load-xml' || action === 'load-cfe' || action === 'load-and-dump-cfe')
+        ) {
+          const k = ext.xmlPath.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+          setDirtyExtensions((prev) => {
+            if (!(k in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[k];
+            return copy;
+          });
+        }
         addLog(
           res.ok ? 'info' : 'error',
           `${res.message}${res.durationMs ? ` (${res.durationMs} мс)` : ''}${res.log ? `\n${res.log}` : ''}`
@@ -3282,6 +3458,15 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const onShortcut = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyS') {
+        const curTab = tabsRef.current.find((t) => t.id === activeTabId);
+        if (curTab) {
+          e.preventDefault();
+          void handleSaveTab(curTab);
+        }
+        return;
+      }
       if (e.key === 'F7' && !e.ctrlKey && !e.altKey && !e.shiftKey) {
         e.preventDefault();
         void handleMainConfigAction('update-db-cfg');
@@ -3292,7 +3477,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onShortcut);
     return () => window.removeEventListener('keydown', onShortcut);
-  }, [handleMainConfigAction]);
+  }, [activeTabId, handleMainConfigAction, handleSaveTab]);
 
   const startResizeBottom = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
@@ -4387,6 +4572,14 @@ export const App: React.FC = () => {
             </span>
           )}
           <span className="status-item">Объектов: {allObjects.length}</span>
+          {oneCSettings.autoLoadToDbBeforeRun && Object.keys(dirtyExtensions).length > 0 && (
+            <span
+              className="status-item accent-green"
+              title={`При запуске 1С будут обновлены расширения: ${Object.values(dirtyExtensions).map((e) => e.name).join(', ')}`}
+            >
+              К загрузке в 1С: {Object.values(dirtyExtensions).map((e) => e.name).join(', ')}
+            </span>
+          )}
           {oneCSettings.autoBuildCfeOnSave && oneCSettings.cfeOutputPath && (
             <span className="status-item accent-green">Авто-.cfe: ВКЛ</span>
           )}
@@ -4438,6 +4631,8 @@ export const App: React.FC = () => {
       <FormWizardModal
         open={Boolean(formWizardCtx)}
         model={formWizardCtx?.model ?? null}
+        namePrefix={formWizardCtx?.namePrefix}
+        extraExistingNames={formWizardCtx?.extraExistingNames}
         onClose={() => setFormWizardCtx(null)}
         onSubmit={handleFormWizardSubmit}
       />
@@ -4454,18 +4649,28 @@ export const App: React.FC = () => {
 
           const prefix = req.extensionPrefix || 'Расш1_';
           const isInterceptor = callType !== 'normal';
-          const procName = isInterceptor
-            ? handlerName.startsWith(prefix)
-              ? handlerName
-              : `${prefix}${handlerName}`
-            : handlerName;
-
-          const interceptorLine =
+          const callSuffix =
             callType === 'before'
-              ? `&Перед("${handlerName}")\n`
+              ? 'Перед'
               : callType === 'after'
-                ? `&После("${handlerName}")\n`
+                ? 'После'
                 : callType === 'instead'
+                  ? 'Вместо'
+                  : '';
+          let procName = handlerName;
+          if (isInterceptor) {
+            if (!procName.startsWith(prefix)) procName = `${prefix}${procName}`;
+            if (callSuffix && !procName.endsWith(callSuffix)) procName = `${procName}${callSuffix}`;
+          }
+
+          // For form/element events bound in Form.xml (req.bindEvent), 1C binds them via <Events>,
+          // NOT via BSL &Перед/&После method interceptors.
+          const interceptorLine =
+            !req.bindEvent && callType === 'before'
+              ? `&Перед("${handlerName}")\n`
+              : !req.bindEvent && callType === 'after'
+                ? `&После("${handlerName}")\n`
+                : !req.bindEvent && callType === 'instead'
                   ? `&Вместо("${handlerName}")\n`
                   : '';
 
@@ -4481,7 +4686,7 @@ export const App: React.FC = () => {
             const srvName = `${procName}НаСервере`;
             bodyLine = `\t${srvName}();`;
             companionStub = `\n&НаСервере\nПроцедура ${srvName}()\n\t// Вставить содержимое обработчика.\nКонецПроцедуры\n`;
-          } else if (callType === 'instead') {
+          } else if (!req.bindEvent && callType === 'instead') {
             bodyLine = `\t// ПродолжитьВызов(${req.paramSig});\n\t// Вставить содержимое обработчика.`;
           }
 
@@ -4497,15 +4702,24 @@ export const App: React.FC = () => {
               lines.splice(closeIdx, 0, stub);
               nextCode = lines.join('\n');
               targetLine = closeIdx + 2;
+            } else {
+              nextCode = targetTab.content.trimEnd() + `\n${stub}\n`;
+              targetLine = lines.length + 2;
             }
           } else {
             nextCode = targetTab.content.trimEnd() + `\n\n#Область ${req.regionName}\n${stub}\n#КонецОбласти\n`;
             targetLine = lines.length + 4;
           }
 
-          if (callType === 'normal') {
-            req.bindEvent?.(procName);
-          }
+          const xmlCallType =
+            callType === 'before'
+              ? 'Before'
+              : callType === 'after'
+                ? 'After'
+                : callType === 'instead'
+                  ? 'Instead'
+                  : undefined;
+          req.bindEvent?.(procName, xmlCallType);
 
           setTabs((prev) =>
             prev.map((t) =>

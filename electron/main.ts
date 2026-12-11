@@ -344,7 +344,7 @@ function registerIpc(): void {
     async (
       _e,
       objectXmlPath: string,
-      kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue',
+      kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue' | 'Form',
       uuid: string,
       tabularSectionName?: string
     ) => {
@@ -396,9 +396,17 @@ function registerIpc(): void {
     return exportExtensionToCfe(settings);
   });
 
-  ipcMain.handle('ide:launchOneC', async (_e, settings: OneCSettings, mode: 'enterprise' | 'debug' | 'designer') => {
-    return launchOneCEnterprise(settings, mode);
-  });
+  ipcMain.handle(
+    'ide:launchOneC',
+    async (
+      _e,
+      settings: OneCSettings,
+      mode: 'enterprise' | 'debug' | 'designer',
+      changedExtensions?: { name: string; sourcePath: string }[]
+    ) => {
+      return launchOneCEnterprise(settings, mode, changedExtensions);
+    }
+  );
 
   ipcMain.handle('ide:lintBslFolder', async (_e, folderPath: string) => {
     return lintBslFolder(folderPath);

@@ -454,7 +454,8 @@ export interface FormItemNode {
   enabled?: boolean;
   titleLocation?: string;
   rawProps?: Record<string, string | boolean>;
-  events: { name: string; handler: string }[];
+  inheritedProps?: { title?: string; dataPath?: string; commandName?: string };
+  events: { name: string; handler: string; callType?: string }[];
   children: FormItemNode[];
 }
 
@@ -469,6 +470,7 @@ export interface FormAttributeNode {
   useAlways: boolean;
   useAlwaysFields?: string[];
   savedData: boolean;
+  fromBase?: boolean;
   columns: { name: string; id: string; title: string; types: string[]; typeDisplay: string }[];
 }
 
@@ -481,6 +483,7 @@ export interface FormCommandNode {
   action: string;
   pictureRef?: string;
   modifiesSavedData: boolean;
+  fromBase?: boolean;
 }
 
 export interface FormParameterNode {
@@ -489,6 +492,7 @@ export interface FormParameterNode {
   types: string[];
   typeDisplay: string;
   keyParameter: boolean;
+  fromBase?: boolean;
 }
 
 export interface FormModel {
@@ -497,7 +501,7 @@ export interface FormModel {
   hasModule: boolean;
   isExtensionForm?: boolean;
   formProps?: Record<string, string | boolean>;
-  events: { name: string; handler: string }[];
+  events: { name: string; handler: string; callType?: string }[];
   autoCommandBar: FormItemNode | null;
   childItems: FormItemNode[];
   attributes: FormAttributeNode[];

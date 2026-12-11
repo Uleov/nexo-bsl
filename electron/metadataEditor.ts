@@ -3,6 +3,7 @@ import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
 import { XMLBuilder, XMLParser } from 'fast-xml-parser';
+import { buildOrderedXml, parseOrderedXml } from './xmlUtils';
 import {
   AccountingFlagInfo,
   HttpUrlTemplateInfo,
@@ -598,17 +599,20 @@ export const CATEGORY_SPECS: Partial<Record<MetadataCategoryKey, CategoryMetaSpe
 type OrdNode = Record<string, unknown> & { ':@'?: Record<string, string>; '#text'?: string };
 
 function makeOrderedParser() {
-  return new XMLParser({
+  const parser = new XMLParser({
     preserveOrder: true,
     ignoreAttributes: false,
     attributeNamePrefix: '@_',
     trimValues: false,
     parseTagValue: false,
   });
+  return {
+    parse: (raw: string) => parseOrderedXml(parser, raw) as OrdNode[],
+  };
 }
 
 function makeOrderedBuilder() {
-  return new XMLBuilder({
+  const builder = new XMLBuilder({
     preserveOrder: true,
     ignoreAttributes: false,
     attributeNamePrefix: '@_',
@@ -616,6 +620,9 @@ function makeOrderedBuilder() {
     indentBy: '\t',
     suppressEmptyNode: true,
   });
+  return {
+    build: (ast: OrdNode[]) => buildOrderedXml(builder, ast),
+  };
 }
 
 function makeObjectParser() {
@@ -2408,7 +2415,12 @@ export async function saveMetadataAttributePropsFull(attr: MetadataAttributeProp
   setSimple('FillChecking', attr.fillChecking || 'DontCheck');
   setSimple('Indexing', attr.indexing || 'DontIndex');
   if (attr.fullTextSearch) setSimple('FullTextSearch', attr.fullTextSearch);
-  if (attr.use && !attr.tabularSectionName) setSimple('Use', attr.use);
+  const parentObjTag = tagOf(objNode);
+  const supportsUseProp =
+    parentObjTag === 'Catalog' ||
+    parentObjTag === 'ChartOfCharacteristicTypes' ||
+    parentObjTag === 'ChartOfAccounts';
+  if (attr.use && !attr.tabularSectionName && supportsUseProp) setSimple('Use', attr.use);
 
   let out = builder.build(ast);
   if (!out.startsWith('<?xml')) out = `${MD_XML_HEADER}\r\n` + out;
@@ -2458,7 +2470,15 @@ export async function saveMetadataTabularSectionProps(ts: MetadataTabularSection
   setSimple('Comment', ts.comment);
   setRu('ToolTip', ts.toolTip);
   setSimple('FillChecking', ts.fillChecking || 'DontCheck');
-  if (ts.use) setSimple('Use', ts.use);
+  const tsParentTag = tagOf(objNode);
+  if (
+    ts.use &&
+    (tsParentTag === 'Catalog' ||
+      tsParentTag === 'ChartOfCharacteristicTypes' ||
+      tsParentTag === 'ChartOfAccounts')
+  ) {
+    setSimple('Use', ts.use);
+  }
 
   let out = builder.build(ast);
   if (!out.startsWith('<?xml')) out = `${MD_XML_HEADER}\r\n` + out;
@@ -2640,8 +2660,6 @@ export async function addMetadataChild(
       `\t\t\t\t<v8:Value xsi:type="app:ApplicationUsePurpose">PlatformApplication</v8:Value>\r\n` +
       `\t\t\t\t<v8:Value xsi:type="app:ApplicationUsePurpose">MobilePlatformApplication</v8:Value>\r\n` +
       `\t\t\t</UsePurposes>\r\n` +
-      `\t\t\t<ExtendedPresentation/>\r\n` +
-      `\t\t\t<Explanation/>\r\n` +
       `\t\t</Properties>\r\n` +
       `\t</Form>\r\n` +
       `</MetaDataObject>\r\n`;
@@ -3003,7 +3021,7 @@ export async function addMetadataChild(
 
 export async function deleteMetadataChild(
   objectXmlPath: string,
-  kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue',
+  kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue' | 'Form',
   uuid: string,
   tabularSectionName?: string
 ): Promise<void> {
@@ -3022,6 +3040,49 @@ export async function deleteMetadataChild(
   if (!coNode) return;
   let container = chOf(coNode, 'ChildObjects');
 
+  if (kind === 'Form') {
+    const formName = uuid.trim();
+    const idx = container.findIndex(
+      (c) => tagOf(c) === 'Form' && String(chOf(c, 'Form')[0]?.['#text'] ?? '').trim() === formName
+    );
+    if (idx !== -1) {
+      container.splice(idx, 1);
+    }
+    const propsNode = findCh(chOf(objNode), 'Properties');
+    if (propsNode) {
+      const propsCh = chOf(propsNode, 'Properties');
+      const suffix = `.Form.${formName}`;
+      const defaultFormTags = [
+        'DefaultObjectForm',
+        'DefaultListForm',
+        'DefaultChoiceForm',
+        'DefaultFolderForm',
+        'DefaultFolderChoiceForm',
+        'DefaultRecordForm',
+      ];
+      for (const t of defaultFormTags) {
+        const node = findCh(propsCh, t);
+        const val = node ? String(chOf(node, t)[0]?.['#text'] ?? '') : '';
+        if (node && val.endsWith(suffix)) {
+          node[t] = [];
+        }
+      }
+    }
+    const out = builder.build(ast);
+    await fsp.writeFile(objectXmlPath, out, 'utf8');
+
+    const objDir = objectXmlPath.replace(/\.xml$/i, '');
+    const formMetaPath = path.join(objDir, 'Forms', `${formName}.xml`);
+    const formDirPath = path.join(objDir, 'Forms', formName);
+    if (fs.existsSync(formMetaPath)) {
+      await fsp.unlink(formMetaPath).catch(() => {});
+    }
+    if (fs.existsSync(formDirPath)) {
+      await fsp.rm(formDirPath, { recursive: true, force: true }).catch(() => {});
+    }
+    return;
+  }
+
   if (tabularSectionName) {
     const tsNode = container.find((c) => {
       if (tagOf(c) !== 'TabularSection') return false;
@@ -3037,8 +3098,7 @@ export async function deleteMetadataChild(
   const idx = container.findIndex((c) => tagOf(c) === kind && c[':@']?.['@_uuid'] === uuid);
   if (idx !== -1) {
     container.splice(idx, 1);
-    let out = builder.build(ast);
-    if (!out.startsWith('<?xml')) out = `${MD_XML_HEADER}\r\n` + out;
+    const out = builder.build(ast);
     await fsp.writeFile(objectXmlPath, out, 'utf8');
   }
 }
@@ -3764,8 +3824,6 @@ export async function saveMetadataFormProps(input: MetadataFormProps): Promise<M
       `\t\t\t<UsePurposes>\r\n` +
       `\t\t\t\t<v8:Value xsi:type="app:ApplicationUsePurpose">PlatformApplication</v8:Value>\r\n` +
       `\t\t\t</UsePurposes>\r\n` +
-      `${ruXmlTag('ExtendedPresentation', input.extendedPresentation)}\r\n` +
-      `${ruXmlTag('Explanation', input.explanation)}\r\n` +
       `\t\t</Properties>\r\n` +
       `\t</Form>\r\n` +
       `</MetaDataObject>\r\n`;
@@ -3807,12 +3865,6 @@ export async function saveMetadataFormProps(input: MetadataFormProps): Promise<M
       setSimple('Comment', input.comment);
       setSimple('FormType', input.formType || 'Managed');
       setSimple('IncludeHelpInContents', input.includeHelpInContents ? 'true' : 'false');
-      if (input.extendedPresentation || findCh(propsCh, 'ExtendedPresentation')) {
-        setRu('ExtendedPresentation', input.extendedPresentation);
-      }
-      if (input.explanation || findCh(propsCh, 'Explanation')) {
-        setRu('Explanation', input.explanation);
-      }
 
       let out = builder.build(ast);
       if (!out.startsWith('<?xml')) out = `${MD_XML_HEADER}\r\n` + out;

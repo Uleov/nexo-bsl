@@ -17,7 +17,7 @@ export interface EventHandlerCreateRequest {
   regionName: string;
   isExtensionForm: boolean;
   extensionPrefix?: string;
-  bindEvent?: (finalHandler: string) => void;
+  bindEvent?: (finalHandler: string, callType?: 'Before' | 'After' | 'Instead') => void;
 }
 
 interface EventHandlerModalProps {

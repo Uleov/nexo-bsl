@@ -1,6 +1,6 @@
 {
   "name": "nexo-bsl",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "license": "MIT",
   "description": "Nexo BSL — fast open-source desktop IDE for BSL (1C:Enterprise) XML configurations, CFE extensions, Managed Forms, Git & Syntax Assistant",
   "homepage": "https://github.com/Uleov/nexo-bsl#readme",

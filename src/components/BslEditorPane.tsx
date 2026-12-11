@@ -281,6 +281,15 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
         ctrlLinkDecorationsRef.current = editor.deltaDecorations(ctrlLinkDecorationsRef.current, []);
       }
     });
+
+    if (scrollToLine && scrollToLine >= 1) {
+      const line = Math.floor(scrollToLine);
+      setTimeout(() => {
+        editor.revealLineInCenter(line);
+        editor.setPosition({ lineNumber: line, column: 1 });
+        editor.focus();
+      }, 30);
+    }
   };
 
   useEffect(() => {
@@ -318,8 +327,9 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
   useEffect(() => {
     const editor = editorRef.current;
     if (!editor || !scrollToLine || scrollToLine < 1) return;
-    editor.revealLineInCenter(scrollToLine);
-    editor.setPosition({ lineNumber: scrollToLine, column: 1 });
+    const line = Math.floor(scrollToLine);
+    editor.revealLineInCenter(line);
+    editor.setPosition({ lineNumber: line, column: 1 });
     editor.focus();
   }, [scrollToLine]);
 

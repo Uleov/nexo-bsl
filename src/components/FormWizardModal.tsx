@@ -117,6 +117,8 @@ function getWizardTitle(category: MetadataCategoryKey): string {
 interface FormWizardModalProps {
   open: boolean;
   model: MetadataObjectModel | null;
+  namePrefix?: string;
+  extraExistingNames?: string[];
   onClose: () => void;
   onSubmit: (payload: FormWizardSubmitPayload) => Promise<void>;
 }
@@ -124,6 +126,8 @@ interface FormWizardModalProps {
 export const FormWizardModal: React.FC<FormWizardModalProps> = ({
   open,
   model,
+  namePrefix = '',
+  extraExistingNames = [],
   onClose,
   onSubmit,
 }) => {
@@ -154,22 +158,36 @@ export const FormWizardModal: React.FC<FormWizardModalProps> = ({
     return Array.from(new Set([...std, ...custom]));
   }, [model]);
 
+  const allExistingNames = useMemo(() => {
+    const s = new Set<string>();
+    if (model) {
+      for (const f of model.forms) s.add(f.name.toLowerCase());
+    }
+    for (const n of extraExistingNames) {
+      if (n) s.add(n.toLowerCase());
+    }
+    return s;
+  }, [model, extraExistingNames]);
+
+  const makePrefixedUnique = (base: string) => {
+    const prefix = namePrefix.trim();
+    const withPrefix =
+      prefix && !base.toLowerCase().startsWith(prefix.toLowerCase()) ? `${prefix}${base}` : base;
+    if (!allExistingNames.has(withPrefix.toLowerCase())) return withPrefix;
+    let i = 1;
+    while (allExistingNames.has(`${withPrefix}${i}`.toLowerCase())) i++;
+    return `${withPrefix}${i}`;
+  };
+
   useEffect(() => {
     if (!open || !model) return;
     const opts = getFormOptionsForCategory(model.category);
     const first = opts[0];
-    const existingNames = new Set(model.forms.map((f) => f.name.toLowerCase()));
-    const pickUnique = (base: string) => {
-      if (!existingNames.has(base.toLowerCase())) return base;
-      let i = 1;
-      while (existingNames.has(`${base}${i}`.toLowerCase())) i++;
-      return `${base}${i}`;
-    };
 
     setStep(1);
     setPurpose(first.purpose);
     setSetAsDefault(first.purpose !== 'arbitrary');
-    setName(pickUnique(first.defaultName));
+    setName(makePrefixedUnique(first.defaultName));
     setSynonym(first.defaultSynonym);
     setComment('');
     setError(null);
@@ -181,28 +199,44 @@ export const FormWizardModal: React.FC<FormWizardModalProps> = ({
     const tsInit: Record<string, boolean> = {};
     for (const ts of model.tabularSections) tsInit[ts.name] = true;
     setSelectedTs(tsInit);
-  }, [open, model, allAttrNames]);
+  }, [open, model, allAttrNames, namePrefix]);
 
   if (!open || !model) return null;
 
+  const validateName = (rawName: string): string | null => {
+    const cleanName = rawName.trim();
+    if (!/^[А-Яа-яЁёA-Za-z_][А-Яа-яЁёA-Za-z0-9_]*$/.test(cleanName)) {
+      return 'Имя формы должно быть корректным идентификатором 1С.';
+    }
+    if (allExistingNames.has(cleanName.toLowerCase())) {
+      return 'Имя не уникально!';
+    }
+    return null;
+  };
+
   const handleSelectPurpose = (opt: FormTypeOption) => {
     setPurpose(opt.purpose);
-    const existingNames = new Set(model.forms.map((f) => f.name.toLowerCase()));
-    let nextName = opt.defaultName;
-    if (existingNames.has(nextName.toLowerCase())) {
-      let i = 1;
-      while (existingNames.has(`${opt.defaultName}${i}`.toLowerCase())) i++;
-      nextName = `${opt.defaultName}${i}`;
-    }
-    setName(nextName);
+    setName(makePrefixedUnique(opt.defaultName));
     setSynonym(opt.defaultSynonym);
     setSetAsDefault(opt.purpose !== 'arbitrary');
+    setError(null);
+  };
+
+  const handleNextStep = () => {
+    const err = validateName(name);
+    if (err) {
+      setError(err);
+      return;
+    }
+    setError(null);
+    setStep(2);
   };
 
   const handleFinish = async () => {
     const cleanName = name.trim();
-    if (!/^[А-Яа-яЁёA-Za-z_][А-Яа-яЁёA-Za-z0-9_]*$/.test(cleanName)) {
-      setError('Имя формы должно быть корректным идентификатором 1С.');
+    const err = validateName(cleanName);
+    if (err) {
+      setError(err);
       setStep(1);
       return;
     }
@@ -282,7 +316,10 @@ export const FormWizardModal: React.FC<FormWizardModalProps> = ({
                   <input
                     className="form-input"
                     value={name}
-                    onChange={(e) => setName(e.target.value)}
+                    onChange={(e) => {
+                      setName(e.target.value);
+                      if (error) setError(null);
+                    }}
                     autoFocus
                   />
                 </label>
@@ -364,7 +401,7 @@ export const FormWizardModal: React.FC<FormWizardModalProps> = ({
               type="button"
               className="ext-btn"
               disabled={step === 2 || purpose === 'arbitrary' || submitting}
-              onClick={() => setStep(2)}
+              onClick={handleNextStep}
             >
               Далее <ChevronRight size={13} />
             </button>

@@ -158,7 +158,7 @@ interface ConfigurationTreeProps {
   onDeleteMetadataChildFromTree?: (
     obj: IndexedObject,
     ss: SourceSetInfo,
-    kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue',
+    kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue' | 'Form',
     name: string,
     uuid?: string,
     tabularSectionName?: string
@@ -229,9 +229,21 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
   const [formCtxMenu, setFormCtxMenu] = useState<{
     x: number;
     y: number;
+    ss: SourceSetInfo;
     obj: IndexedObject;
-    formName: string;
+    form: ObjectDetails['forms'][number];
+    catLabel: string;
     borrowSubOpen?: boolean;
+  } | null>(null);
+  const [childCtxMenu, setChildCtxMenu] = useState<{
+    x: number;
+    y: number;
+    ss: SourceSetInfo;
+    obj: IndexedObject;
+    kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue';
+    name: string;
+    uuid?: string;
+    tabularSectionName?: string;
   } | null>(null);
   const [focusedCat, setFocusedCat] = useState<{ ss: SourceSetInfo; category: MetadataCategoryKey } | null>(null);
   const [focusedSubFolder, setFocusedSubFolder] = useState<{
@@ -256,7 +268,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
     key: string;
     ss: SourceSetInfo;
     obj: IndexedObject;
-    kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue';
+    kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue' | 'Form';
     name: string;
     uuid?: string;
     tabularSectionName?: string;
@@ -286,6 +298,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
       setCatCtxMenu(null);
       setObjCtxMenu(null);
       setFormCtxMenu(null);
+      setChildCtxMenu(null);
       setSubFolderCtxMenu(null);
     };
     window.addEventListener('click', close);
@@ -1166,21 +1179,52 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                               selectedTreeChild?.key === cKey ? 'tree-row-focused' : ''
                                             }`}
                                             style={leafPad(leafDepth)}
-                                            onClick={() => {
-                                              setFocusedCat(null);
-                                              setFocusedSubFolder(null);
-                                              setSelectedObjId(null);
-                                              setSelectedFormKey(null);
-                                              setSelectedTreeChild({
-                                                key: cKey,
-                                                ss,
-                                                obj,
-                                                kind: 'Dimension',
-                                                name: d.name,
-                                                uuid: d.uuid,
-                                              });
-                                              onSelectMetadataAttr(d);
-                                            }}
+                                              onClick={() => {
+                                                setFocusedCat(null);
+                                                setFocusedSubFolder(null);
+                                                setSelectedObjId(null);
+                                                setSelectedFormKey(null);
+                                                setSelectedTreeChild({
+                                                  key: cKey,
+                                                  ss,
+                                                  obj,
+                                                  kind: 'Dimension',
+                                                  name: d.name,
+                                                  uuid: d.uuid,
+                                                });
+                                                onSelectMetadataAttr(d);
+                                              }}
+                                              onContextMenu={(e) => {
+                                                if (obj.isLocked || !onDeleteMetadataChildFromTree) return;
+                                                e.preventDefault();
+                                                e.stopPropagation();
+                                                setFocusedCat(null);
+                                                setFocusedSubFolder(null);
+                                                setSelectedObjId(null);
+                                                setSelectedFormKey(null);
+                                                setExtCtxMenu(null);
+                                                setCatCtxMenu(null);
+                                                setObjCtxMenu(null);
+                                                setFormCtxMenu(null);
+                                                setSubFolderCtxMenu(null);
+                                                setSelectedTreeChild({
+                                                  key: cKey,
+                                                  ss,
+                                                  obj,
+                                                  kind: 'Dimension',
+                                                  name: d.name,
+                                                  uuid: d.uuid,
+                                                });
+                                                setChildCtxMenu({
+                                                  x: Math.min(e.clientX, window.innerWidth - 220),
+                                                  y: Math.min(e.clientY, window.innerHeight - 100),
+                                                  ss,
+                                                  obj,
+                                                  kind: 'Dimension',
+                                                  name: d.name,
+                                                  uuid: d.uuid,
+                                                });
+                                              }}
                                             title={`${d.synonym || d.name} — ${d.typeText}`}
                                           >
                                             <IconDimension />
@@ -1216,21 +1260,52 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                               selectedTreeChild?.key === cKey ? 'tree-row-focused' : ''
                                             }`}
                                             style={leafPad(leafDepth)}
-                                            onClick={() => {
-                                              setFocusedCat(null);
-                                              setFocusedSubFolder(null);
-                                              setSelectedObjId(null);
-                                              setSelectedFormKey(null);
-                                              setSelectedTreeChild({
-                                                key: cKey,
-                                                ss,
-                                                obj,
-                                                kind: 'Resource',
-                                                name: r.name,
-                                                uuid: r.uuid,
-                                              });
-                                              onSelectMetadataAttr(r);
-                                            }}
+                                              onClick={() => {
+                                                setFocusedCat(null);
+                                                setFocusedSubFolder(null);
+                                                setSelectedObjId(null);
+                                                setSelectedFormKey(null);
+                                                setSelectedTreeChild({
+                                                  key: cKey,
+                                                  ss,
+                                                  obj,
+                                                  kind: 'Resource',
+                                                  name: r.name,
+                                                  uuid: r.uuid,
+                                                });
+                                                onSelectMetadataAttr(r);
+                                              }}
+                                              onContextMenu={(e) => {
+                                                if (obj.isLocked || !onDeleteMetadataChildFromTree) return;
+                                                e.preventDefault();
+                                                e.stopPropagation();
+                                                setFocusedCat(null);
+                                                setFocusedSubFolder(null);
+                                                setSelectedObjId(null);
+                                                setSelectedFormKey(null);
+                                                setExtCtxMenu(null);
+                                                setCatCtxMenu(null);
+                                                setObjCtxMenu(null);
+                                                setFormCtxMenu(null);
+                                                setSubFolderCtxMenu(null);
+                                                setSelectedTreeChild({
+                                                  key: cKey,
+                                                  ss,
+                                                  obj,
+                                                  kind: 'Resource',
+                                                  name: r.name,
+                                                  uuid: r.uuid,
+                                                });
+                                                setChildCtxMenu({
+                                                  x: Math.min(e.clientX, window.innerWidth - 220),
+                                                  y: Math.min(e.clientY, window.innerHeight - 100),
+                                                  ss,
+                                                  obj,
+                                                  kind: 'Resource',
+                                                  name: r.name,
+                                                  uuid: r.uuid,
+                                                });
+                                              }}
                                             title={`${r.synonym || r.name} — ${r.typeText}`}
                                           >
                                             <IconResource />
@@ -1266,21 +1341,52 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                               selectedTreeChild?.key === cKey ? 'tree-row-focused' : ''
                                             }`}
                                             style={leafPad(leafDepth)}
-                                            onClick={() => {
-                                              setFocusedCat(null);
-                                              setFocusedSubFolder(null);
-                                              setSelectedObjId(null);
-                                              setSelectedFormKey(null);
-                                              setSelectedTreeChild({
-                                                key: cKey,
-                                                ss,
-                                                obj,
-                                                kind: 'Attribute',
-                                                name: a.name,
-                                                uuid: a.uuid,
-                                              });
-                                              onSelectMetadataAttr(a);
-                                            }}
+                                              onClick={() => {
+                                                setFocusedCat(null);
+                                                setFocusedSubFolder(null);
+                                                setSelectedObjId(null);
+                                                setSelectedFormKey(null);
+                                                setSelectedTreeChild({
+                                                  key: cKey,
+                                                  ss,
+                                                  obj,
+                                                  kind: 'Attribute',
+                                                  name: a.name,
+                                                  uuid: a.uuid,
+                                                });
+                                                onSelectMetadataAttr(a);
+                                              }}
+                                              onContextMenu={(e) => {
+                                                if (obj.isLocked || !onDeleteMetadataChildFromTree) return;
+                                                e.preventDefault();
+                                                e.stopPropagation();
+                                                setFocusedCat(null);
+                                                setFocusedSubFolder(null);
+                                                setSelectedObjId(null);
+                                                setSelectedFormKey(null);
+                                                setExtCtxMenu(null);
+                                                setCatCtxMenu(null);
+                                                setObjCtxMenu(null);
+                                                setFormCtxMenu(null);
+                                                setSubFolderCtxMenu(null);
+                                                setSelectedTreeChild({
+                                                  key: cKey,
+                                                  ss,
+                                                  obj,
+                                                  kind: 'Attribute',
+                                                  name: a.name,
+                                                  uuid: a.uuid,
+                                                });
+                                                setChildCtxMenu({
+                                                  x: Math.min(e.clientX, window.innerWidth - 220),
+                                                  y: Math.min(e.clientY, window.innerHeight - 100),
+                                                  ss,
+                                                  obj,
+                                                  kind: 'Attribute',
+                                                  name: a.name,
+                                                  uuid: a.uuid,
+                                                });
+                                              }}
                                             title={`${a.synonym || a.name} — ${a.typeText}`}
                                           >
                                             <IconAttributePill />
@@ -1362,22 +1468,55 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                                     selectedTreeChild?.key === cKey ? 'tree-row-focused' : ''
                                                   }`}
                                                   style={leafPad(subLeafDepth)}
-                                                  onClick={() => {
-                                                    setFocusedCat(null);
-                                                    setFocusedSubFolder(null);
-                                                    setSelectedObjId(null);
-                                                    setSelectedFormKey(null);
-                                                    setSelectedTreeChild({
-                                                      key: cKey,
-                                                      ss,
-                                                      obj,
-                                                      kind: 'Attribute',
-                                                      name: ta.name,
-                                                      uuid: ta.uuid,
-                                                      tabularSectionName: ts.name,
-                                                    });
-                                                    onSelectMetadataAttr(ta);
-                                                  }}
+                                                    onClick={() => {
+                                                      setFocusedCat(null);
+                                                      setFocusedSubFolder(null);
+                                                      setSelectedObjId(null);
+                                                      setSelectedFormKey(null);
+                                                      setSelectedTreeChild({
+                                                        key: cKey,
+                                                        ss,
+                                                        obj,
+                                                        kind: 'Attribute',
+                                                        name: ta.name,
+                                                        uuid: ta.uuid,
+                                                        tabularSectionName: ts.name,
+                                                      });
+                                                      onSelectMetadataAttr(ta);
+                                                    }}
+                                                    onContextMenu={(e) => {
+                                                      if (obj.isLocked || !onDeleteMetadataChildFromTree) return;
+                                                      e.preventDefault();
+                                                      e.stopPropagation();
+                                                      setFocusedCat(null);
+                                                      setFocusedSubFolder(null);
+                                                      setSelectedObjId(null);
+                                                      setSelectedFormKey(null);
+                                                      setExtCtxMenu(null);
+                                                      setCatCtxMenu(null);
+                                                      setObjCtxMenu(null);
+                                                      setFormCtxMenu(null);
+                                                      setSubFolderCtxMenu(null);
+                                                      setSelectedTreeChild({
+                                                        key: cKey,
+                                                        ss,
+                                                        obj,
+                                                        kind: 'Attribute',
+                                                        name: ta.name,
+                                                        uuid: ta.uuid,
+                                                        tabularSectionName: ts.name,
+                                                      });
+                                                      setChildCtxMenu({
+                                                        x: Math.min(e.clientX, window.innerWidth - 220),
+                                                        y: Math.min(e.clientY, window.innerHeight - 100),
+                                                        ss,
+                                                        obj,
+                                                        kind: 'Attribute',
+                                                        name: ta.name,
+                                                        uuid: ta.uuid,
+                                                        tabularSectionName: ts.name,
+                                                      });
+                                                    }}
                                                   title={ta.typeText}
                                                 >
                                                   <IconAttributePill />
@@ -1416,19 +1555,48 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                             }`}
                                             style={leafPad(leafDepth)}
                                             title={ev.synonym}
-                                            onClick={() => {
-                                              setFocusedCat(null);
-                                              setFocusedSubFolder(null);
-                                              setSelectedObjId(null);
-                                              setSelectedFormKey(null);
-                                              setSelectedTreeChild({
-                                                key: cKey,
-                                                ss,
-                                                obj,
-                                                kind: 'EnumValue',
-                                                name: ev.name,
-                                              });
-                                            }}
+                                              onClick={() => {
+                                                setFocusedCat(null);
+                                                setFocusedSubFolder(null);
+                                                setSelectedObjId(null);
+                                                setSelectedFormKey(null);
+                                                setSelectedTreeChild({
+                                                  key: cKey,
+                                                  ss,
+                                                  obj,
+                                                  kind: 'EnumValue',
+                                                  name: ev.name,
+                                                });
+                                              }}
+                                              onContextMenu={(e) => {
+                                                if (obj.isLocked || !onDeleteMetadataChildFromTree) return;
+                                                e.preventDefault();
+                                                e.stopPropagation();
+                                                setFocusedCat(null);
+                                                setFocusedSubFolder(null);
+                                                setSelectedObjId(null);
+                                                setSelectedFormKey(null);
+                                                setExtCtxMenu(null);
+                                                setCatCtxMenu(null);
+                                                setObjCtxMenu(null);
+                                                setFormCtxMenu(null);
+                                                setSubFolderCtxMenu(null);
+                                                setSelectedTreeChild({
+                                                  key: cKey,
+                                                  ss,
+                                                  obj,
+                                                  kind: 'EnumValue',
+                                                  name: ev.name,
+                                                });
+                                                setChildCtxMenu({
+                                                  x: Math.min(e.clientX, window.innerWidth - 220),
+                                                  y: Math.min(e.clientY, window.innerHeight - 100),
+                                                  ss,
+                                                  obj,
+                                                  kind: 'EnumValue',
+                                                  name: ev.name,
+                                                });
+                                              }}
                                           >
                                             <IconAttributePill />
                                             <span className="tree-label">{ev.name}</span>
@@ -1460,44 +1628,59 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                               selectedFormKey === fKey ? 'tree-row-focused' : ''
                                             }`}
                                             style={leafPad(leafDepth)}
-                                            onClick={(e) => {
-                                              if (e.detail > 1) return;
-                                              setSelectedFormKey(fKey);
-                                              setSelectedObjId(null);
-                                              setSelectedTreeChild(null);
-                                              setFocusedCat(null);
-                                              setFocusedSubFolder(null);
-                                              onSelectMetadataForm?.(obj, f, ss);
-                                            }}
-                                            onDoubleClick={() =>
-                                              onOpenForm(
-                                                f.formXmlPath,
-                                                f.modulePath,
-                                                `${obj.name}.Форма ${f.name}`,
-                                                `${cat.label} • ${f.synonym}`,
-                                                obj.isLocked
-                                              )
-                                            }
-                                            onContextMenu={(e) => {
-                                              if (ss.type !== 'CONFIGURATION' || !onBorrowObjectToExtension) return;
-                                              e.preventDefault();
-                                              e.stopPropagation();
-                                              setSelectedFormKey(fKey);
-                                              setSelectedObjId(null);
-                                              setSelectedTreeChild(null);
-                                              setFocusedCat(null);
-                                              setFocusedSubFolder(null);
-                                              setExtCtxMenu(null);
-                                              setCatCtxMenu(null);
-                                              setObjCtxMenu(null);
-                                              setFormCtxMenu({
-                                                x: Math.min(e.clientX, window.innerWidth - 320),
-                                                y: Math.min(e.clientY, window.innerHeight - 180),
-                                                obj,
-                                                formName: f.name,
-                                                borrowSubOpen: true,
-                                              });
-                                            }}
+                                              onClick={(e) => {
+                                                if (e.detail > 1) return;
+                                                setSelectedFormKey(fKey);
+                                                setSelectedObjId(null);
+                                                setSelectedTreeChild({
+                                                  key: fKey,
+                                                  ss,
+                                                  obj,
+                                                  kind: 'Form',
+                                                  name: f.name,
+                                                });
+                                                setFocusedCat(null);
+                                                setFocusedSubFolder(null);
+                                                onSelectMetadataForm?.(obj, f, ss);
+                                              }}
+                                              onDoubleClick={() =>
+                                                onOpenForm(
+                                                  f.formXmlPath,
+                                                  f.modulePath,
+                                                  `${obj.name}.Форма ${f.name}`,
+                                                  `${cat.label} • ${f.synonym}`,
+                                                  obj.isLocked
+                                                )
+                                              }
+                                              onContextMenu={(e) => {
+                                                e.preventDefault();
+                                                e.stopPropagation();
+                                                setSelectedFormKey(fKey);
+                                                setSelectedObjId(null);
+                                                setSelectedTreeChild({
+                                                  key: fKey,
+                                                  ss,
+                                                  obj,
+                                                  kind: 'Form',
+                                                  name: f.name,
+                                                });
+                                                setFocusedCat(null);
+                                                setFocusedSubFolder(null);
+                                                setExtCtxMenu(null);
+                                                setCatCtxMenu(null);
+                                                setObjCtxMenu(null);
+                                                setChildCtxMenu(null);
+                                                setSubFolderCtxMenu(null);
+                                                setFormCtxMenu({
+                                                  x: Math.min(e.clientX, window.innerWidth - 320),
+                                                  y: Math.min(e.clientY, window.innerHeight - 200),
+                                                  ss,
+                                                  obj,
+                                                  form: f,
+                                                  catLabel: cat.label,
+                                                  borrowSubOpen: false,
+                                                });
+                                              }}
                                             title={`Свойства формы «${f.name}» (двойной клик — открыть форму)`}
                                           >
                                             <IconFormNode isExtension={isExt} />
@@ -2241,7 +2424,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
         );
       })()}
 
-      {formCtxMenu && onBorrowObjectToExtension && (
+      {formCtxMenu && (
         <div
           className="onec-ctx-menu"
           style={{ left: formCtxMenu.x, top: formCtxMenu.y }}
@@ -2249,31 +2432,98 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
         >
           <div
             className="onec-ctx-item"
-            onMouseEnter={() => setFormCtxMenu((m) => (m ? { ...m, borrowSubOpen: true } : null))}
+            onClick={() => {
+              const { obj, form, catLabel } = formCtxMenu;
+              setFormCtxMenu(null);
+              onOpenForm(
+                form.formXmlPath,
+                form.modulePath,
+                `${obj.name}.Форма ${form.name}`,
+                `${catLabel} • ${form.synonym}`,
+                obj.isLocked
+              );
+            }}
           >
-            <Puzzle size={13} color="#ca8a04" /> Добавить форму в расширение
-            <ChevronRight size={13} style={{ marginLeft: 'auto' }} />
-            {formCtxMenu.borrowSubOpen && (
-              <div className="onec-ctx-menu onec-ctx-submenu">
-                {borrowableExtensions.length === 0 ? (
-                  <div className="onec-ctx-item disabled">Нет локальных расширений</div>
-                ) : (
-                  borrowableExtensions.map((ext) => (
-                    <div
-                      key={ext.absPath}
-                      className="onec-ctx-item"
-                      onClick={() => {
-                        const { obj, formName } = formCtxMenu;
-                        setFormCtxMenu(null);
-                        onBorrowObjectToExtension(obj, ext, formName);
-                      }}
-                    >
-                      <IconConfigRoot isExtension={true} /> {ext.name}
-                    </div>
-                  ))
-                )}
+            <IconFormNode isExtension={formCtxMenu.ss.type === 'EXTENSION'} /> Открыть форму
+          </div>
+          {onSelectMetadataForm && (
+            <div
+              className="onec-ctx-item"
+              onClick={() => {
+                const { obj, form, ss } = formCtxMenu;
+                setFormCtxMenu(null);
+                onSelectMetadataForm(obj, form, ss);
+              }}
+            >
+              <Settings2 size={13} /> Свойства
+            </div>
+          )}
+          {formCtxMenu.ss.type === 'CONFIGURATION' && onBorrowObjectToExtension && (
+            <div
+              className="onec-ctx-item"
+              onMouseEnter={() => setFormCtxMenu((m) => (m ? { ...m, borrowSubOpen: true } : null))}
+            >
+              <Puzzle size={13} color="#ca8a04" /> Добавить форму в расширение
+              <ChevronRight size={13} style={{ marginLeft: 'auto' }} />
+              {formCtxMenu.borrowSubOpen && (
+                <div className="onec-ctx-menu onec-ctx-submenu">
+                  {borrowableExtensions.length === 0 ? (
+                    <div className="onec-ctx-item disabled">Нет локальных расширений</div>
+                  ) : (
+                    borrowableExtensions.map((ext) => (
+                      <div
+                        key={ext.absPath}
+                        className="onec-ctx-item"
+                        onClick={() => {
+                          const { obj, form } = formCtxMenu;
+                          setFormCtxMenu(null);
+                          onBorrowObjectToExtension(obj, ext, form.name);
+                        }}
+                      >
+                        <IconConfigRoot isExtension={true} /> {ext.name}
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+          {onDeleteMetadataChildFromTree && !formCtxMenu.obj.isLocked && (
+            <>
+              <div className="onec-ctx-sep" />
+              <div
+                className="onec-ctx-item"
+                style={{ color: '#dc2626' }}
+                onClick={() => {
+                  const { obj, ss, form } = formCtxMenu;
+                  setFormCtxMenu(null);
+                  onDeleteMetadataChildFromTree(obj, ss, 'Form', form.name);
+                }}
+              >
+                <Trash2 size={13} /> Удалить
+                <span className="onec-ctx-shortcut">Del</span>
               </div>
-            )}
+            </>
+          )}
+        </div>
+      )}
+      {childCtxMenu && onDeleteMetadataChildFromTree && !childCtxMenu.obj.isLocked && (
+        <div
+          className="onec-ctx-menu"
+          style={{ left: childCtxMenu.x, top: childCtxMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div
+            className="onec-ctx-item"
+            style={{ color: '#dc2626' }}
+            onClick={() => {
+              const { obj, ss, kind, name, uuid, tabularSectionName } = childCtxMenu;
+              setChildCtxMenu(null);
+              onDeleteMetadataChildFromTree(obj, ss, kind, name, uuid, tabularSectionName);
+            }}
+          >
+            <Trash2 size={13} /> Удалить
+            <span className="onec-ctx-shortcut">Del</span>
           </div>
         </div>
       )}
@@ -2320,6 +2570,27 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
             <span>{subFolderCtxMenu.label}</span>
             <span className="onec-ctx-key">Ins</span>
           </div>
+          {subFolderCtxMenu.tabularSectionName &&
+            onDeleteMetadataChildFromTree &&
+            !subFolderCtxMenu.obj.isLocked && (
+              <>
+                <div className="onec-ctx-sep" />
+                <div
+                  className="onec-ctx-item"
+                  style={{ color: '#dc2626' }}
+                  onClick={() => {
+                    const { obj, ss, tabularSectionName } = subFolderCtxMenu;
+                    setSubFolderCtxMenu(null);
+                    if (tabularSectionName) {
+                      onDeleteMetadataChildFromTree(obj, ss, 'TabularSection', tabularSectionName);
+                    }
+                  }}
+                >
+                  <Trash2 size={13} /> Удалить табличную часть
+                  <span className="onec-ctx-key">Del</span>
+                </div>
+              </>
+            )}
         </div>
       )}
     </div>

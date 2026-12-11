@@ -9,6 +9,7 @@ import {
   FormParameterNode,
 } from './types';
 import { format1CType } from './typeFormat';
+import { buildOrderedXml, parseOrderedXml } from './xmlUtils';
 
 type OrderedNode = Record<string, unknown> & {
   ':@'?: Record<string, string>;
@@ -130,20 +131,24 @@ function setSimpleTag(parentChildren: OrderedNode[], tag: string, value: string 
   }
 }
 
-function parseEvents(eventsNode: OrderedNode | undefined): { name: string; handler: string }[] {
+function parseEvents(eventsNode: OrderedNode | undefined): { name: string; handler: string; callType?: string }[] {
   if (!eventsNode) return [];
-  const res: { name: string; handler: string }[] = [];
+  const res: { name: string; handler: string; callType?: string }[] = [];
   for (const c of getChildren(eventsNode, 'Events')) {
     if (getTagName(c) === 'Event') {
       const name = c[':@']?.['@_name'] ?? '';
+      const callType = c[':@']?.['@_callType'];
       const handler = getText(c);
-      if (name) res.push({ name, handler });
+      if (name) res.push(callType ? { name, handler, callType } : { name, handler });
     }
   }
   return res;
 }
 
-function writeEvents(parentChildren: OrderedNode[], events: { name: string; handler: string }[]): void {
+function writeEvents(
+  parentChildren: OrderedNode[],
+  events: { name: string; handler: string; callType?: string }[]
+): void {
   const idx = parentChildren.findIndex((c) => getTagName(c) === 'Events');
   const valid = events.filter((e) => e.name && e.handler);
   if (valid.length === 0) {
@@ -151,10 +156,14 @@ function writeEvents(parentChildren: OrderedNode[], events: { name: string; hand
     return;
   }
   const node: OrderedNode = {
-    Events: valid.map((e) => ({
-      Event: [{ '#text': e.handler }],
-      ':@': { '@_name': e.name },
-    })),
+    Events: valid.map((e) => {
+      const attrs: Record<string, string> = { '@_name': e.name };
+      if (e.callType) attrs['@_callType'] = e.callType;
+      return {
+        Event: [{ '#text': e.handler }],
+        ':@': attrs,
+      };
+    }),
   };
   if (idx !== -1) parentChildren[idx] = node;
   else parentChildren.push(node);
@@ -514,9 +523,22 @@ function enrichItemsFromBase(items: FormItemNode[], baseMap: Map<string, FormIte
   for (const it of items) {
     const base = baseMap.get(it.name);
     if (base) {
-      if (!it.title && base.title) it.title = base.title;
-      if ((!it.dataPath || it.dataPath === '0') && base.dataPath) it.dataPath = base.dataPath;
-      if ((!it.commandName || it.commandName === '0') && base.commandName) it.commandName = base.commandName;
+      const inh: { title?: string; dataPath?: string; commandName?: string } = {};
+      if (!it.title && base.title) {
+        it.title = base.title;
+        inh.title = base.title;
+      }
+      if ((!it.dataPath || it.dataPath === '0') && base.dataPath) {
+        it.dataPath = base.dataPath;
+        inh.dataPath = base.dataPath;
+      }
+      if ((!it.commandName || it.commandName === '0') && base.commandName) {
+        it.commandName = base.commandName;
+        inh.commandName = base.commandName;
+      }
+      if (Object.keys(inh).length > 0) {
+        it.inheritedProps = inh;
+      }
       if (it.defaultButton === undefined && base.defaultButton !== undefined) it.defaultButton = base.defaultButton;
       if (!it.pictureRef && base.pictureRef) it.pictureRef = base.pictureRef;
       if (it.autofill === undefined && base.autofill !== undefined) it.autofill = base.autofill;
@@ -594,7 +616,7 @@ async function loadObjectAttributesForMainAttr(
     if (!(await exists(xmlFile))) continue;
     try {
       const raw = await fsp.readFile(xmlFile, 'utf8');
-      const ast = orderedParser.parse(raw) as OrderedNode[];
+      const ast = parseOrderedXml(orderedParser, raw) as OrderedNode[];
       const mdo = ast.find((n) => getTagName(n) === 'MetaDataObject');
       const objNode = mdo
         ? getChildren(mdo, 'MetaDataObject').find((n) => {
@@ -723,7 +745,7 @@ export async function loadFormModel(
   baseSourcePath?: string
 ): Promise<FormModel> {
   const rawXml = await fsp.readFile(formXmlPath, 'utf8');
-  const ast = orderedParser.parse(rawXml) as OrderedNode[];
+  const ast = parseOrderedXml(orderedParser, rawXml) as OrderedNode[];
   const formNode = ast.find((n) => getTagName(n) === 'Form');
   const formChildren = formNode ? getChildren(formNode, 'Form') : [];
 
@@ -752,19 +774,19 @@ export async function loadFormModel(
     if (baseXmlPath) {
       try {
         const baseRaw = await fsp.readFile(baseXmlPath, 'utf8');
-        const baseAst = orderedParser.parse(baseRaw) as OrderedNode[];
+        const baseAst = parseOrderedXml(orderedParser, baseRaw) as OrderedNode[];
         const baseForm = baseAst.find((n) => getTagName(n) === 'Form');
         const baseCh = baseForm ? getChildren(baseForm, 'Form') : [];
 
-        const baseAttrs = parseAttributesFromFormChildren(baseCh);
+        const baseAttrs = parseAttributesFromFormChildren(baseCh).map((a) => ({ ...a, fromBase: true }));
         const existingAttrNames = new Set(attributes.map((a) => a.name));
         attributes = [...baseAttrs.filter((a) => !existingAttrNames.has(a.name)), ...attributes];
 
-        const baseCmds = parseCommandsFromFormChildren(baseCh);
+        const baseCmds = parseCommandsFromFormChildren(baseCh).map((c) => ({ ...c, fromBase: true }));
         const existingCmdNames = new Set(commands.map((c) => c.name));
         commands = [...baseCmds.filter((c) => !existingCmdNames.has(c.name)), ...commands];
 
-        const baseParams = parseParametersFromFormChildren(baseCh);
+        const baseParams = parseParametersFromFormChildren(baseCh).map((p) => ({ ...p, fromBase: true }));
         const existingParamNames = new Set(parameters.map((p) => p.name));
         parameters = [...baseParams.filter((p) => !existingParamNames.has(p.name)), ...parameters];
 
@@ -867,9 +889,19 @@ function syncFormItemNode(existing: OrderedNode | undefined, item: FormItemNode)
   existing[':@'] = { ...(existing[':@'] ?? {}), '@_name': item.name, '@_id': item.id };
   const ch = getChildren(existing, item.tag);
 
-  if (item.title || findChild(ch, 'Title')) setV8RuText(ch, 'Title', item.title);
-  if (item.dataPath || findChild(ch, 'DataPath')) setSimpleTag(ch, 'DataPath', item.dataPath);
-  if (item.commandName || findChild(ch, 'CommandName')) setSimpleTag(ch, 'CommandName', item.commandName);
+  const inh = item.inheritedProps;
+  if ((!inh?.title || item.title !== inh.title) && (item.title || findChild(ch, 'Title'))) {
+    setV8RuText(ch, 'Title', item.title);
+  }
+  if ((!inh?.dataPath || item.dataPath !== inh.dataPath) && (item.dataPath || findChild(ch, 'DataPath'))) {
+    setSimpleTag(ch, 'DataPath', item.dataPath);
+  }
+  if (
+    (!inh?.commandName || item.commandName !== inh.commandName) &&
+    (item.commandName || findChild(ch, 'CommandName'))
+  ) {
+    setSimpleTag(ch, 'CommandName', item.commandName);
+  }
   if (item.representation || findChild(ch, 'Representation')) setSimpleTag(ch, 'Representation', item.representation);
   if (item.groupDirection || findChild(ch, 'Group')) setSimpleTag(ch, 'Group', item.groupDirection);
   if (item.width !== undefined || findChild(ch, 'Width')) setSimpleTag(ch, 'Width', item.width);
@@ -908,7 +940,7 @@ function syncFormItemNode(existing: OrderedNode | undefined, item: FormItemNode)
 
 export async function saveFormModel(model: FormModel): Promise<string> {
   const rawXml = await fsp.readFile(model.formXmlPath, 'utf8');
-  const ast = orderedParser.parse(rawXml) as OrderedNode[];
+  const ast = parseOrderedXml(orderedParser, rawXml) as OrderedNode[];
   const formNode = ast.find((n) => getTagName(n) === 'Form');
   if (!formNode) {
     throw new Error('Некорректный файл Form.xml: отсутствует корневой узел <Form>');
@@ -965,7 +997,8 @@ export async function saveFormModel(model: FormModel): Promise<string> {
     });
   }
 
-  // Sync Attributes
+  // Sync Attributes (never dump base-inherited attributes into extension Form.xml)
+  const ownAttributes = model.attributes.filter((a) => !a.fromBase);
   let attrsNode = findChild(formChildren, 'Attributes');
   const existingAttrsMap = new Map<string, OrderedNode>();
   if (attrsNode) {
@@ -974,11 +1007,12 @@ export async function saveFormModel(model: FormModel): Promise<string> {
         existingAttrsMap.set(`${ea[':@']?.['@_id'] ?? ''}_${ea[':@']?.['@_name'] ?? ''}`, ea);
       }
     }
-  } else {
+  } else if (ownAttributes.length > 0) {
     attrsNode = { Attributes: [] };
     formChildren.push(attrsNode);
   }
-  attrsNode.Attributes = model.attributes.map((attr) => {
+  if (attrsNode) {
+    attrsNode.Attributes = ownAttributes.map((attr) => {
     const existing = existingAttrsMap.get(`${attr.id}_${attr.name}`);
     if (existing) {
       existing[':@'] = { ...(existing[':@'] ?? {}), '@_name': attr.name, '@_id': attr.id };
@@ -1009,13 +1043,15 @@ export async function saveFormModel(model: FormModel): Promise<string> {
     });
     if (attr.mainAttribute) ch.push({ MainAttribute: [{ '#text': 'true' }] });
     if (attr.savedData) ch.push({ SavedData: [{ '#text': 'true' }] });
-    return {
-      Attribute: ch,
-      ':@': { '@_name': attr.name, '@_id': attr.id },
-    };
-  });
+      return {
+        Attribute: ch,
+        ':@': { '@_name': attr.name, '@_id': attr.id },
+      };
+    });
+  }
 
-  // Sync Commands
+  // Sync Commands (never dump base-inherited commands into extension Form.xml)
+  const ownCommands = model.commands.filter((c) => !c.fromBase);
   let cmdsNode = findChild(formChildren, 'Commands');
   const existingCmdsMap = new Map<string, OrderedNode>();
   if (cmdsNode) {
@@ -1024,11 +1060,12 @@ export async function saveFormModel(model: FormModel): Promise<string> {
         existingCmdsMap.set(`${ec[':@']?.['@_id'] ?? ''}_${ec[':@']?.['@_name'] ?? ''}`, ec);
       }
     }
-  } else {
+  } else if (ownCommands.length > 0) {
     cmdsNode = { Commands: [] };
     formChildren.push(cmdsNode);
   }
-  cmdsNode.Commands = model.commands.map((cmd) => {
+  if (cmdsNode) {
+    cmdsNode.Commands = ownCommands.map((cmd) => {
     const existing = existingCmdsMap.get(`${cmd.id}_${cmd.name}`);
     if (existing) {
       existing[':@'] = { ...(existing[':@'] ?? {}), '@_name': cmd.name, '@_id': cmd.id };
@@ -1044,16 +1081,14 @@ export async function saveFormModel(model: FormModel): Promise<string> {
     if (cmd.toolTip) setV8RuText(ch, 'ToolTip', cmd.toolTip);
     if (cmd.action) ch.push({ Action: [{ '#text': cmd.action }] });
     if (cmd.modifiesSavedData) ch.push({ ModifiesSavedData: [{ '#text': 'true' }] });
-    return {
-      Command: ch,
-      ':@': { '@_name': cmd.name, '@_id': cmd.id },
-    };
-  });
-
-  let xmlOut = orderedBuilder.build(ast);
-  if (!xmlOut.startsWith('<?xml')) {
-    xmlOut = '<?xml version="1.0" encoding="UTF-8"?>\r\n' + xmlOut;
+      return {
+        Command: ch,
+        ':@': { '@_name': cmd.name, '@_id': cmd.id },
+      };
+    });
   }
+
+  const xmlOut = buildOrderedXml(orderedBuilder, ast);
   await fsp.writeFile(model.formXmlPath, xmlOut, 'utf8');
   return xmlOut;
 }
