@@ -11,6 +11,7 @@
   --text-muted: #5f6368;
   --accent: #2563eb;
   --accent-soft: #dcebfc;
+  --danger-text: #dc2626;
 }
 
 .theme-light {
@@ -26,6 +27,7 @@
   --text-muted: #5f6368;
   --accent: #2563eb;
   --accent-soft: #dcebfc;
+  --danger-text: #dc2626;
 }
 
 .theme-dark {
@@ -42,6 +44,7 @@
   --text-muted: #7f8694;
   --accent: #3b82f6;
   --accent-soft: rgba(59, 130, 246, 0.16);
+  --danger-text: #f87171;
 }
 
 * {
@@ -2269,7 +2272,7 @@ input:focus, select:focus, textarea:focus {
 
 .tree-row-remove-btn:hover {
   background: rgba(220, 38, 38, 0.12);
-  color: #dc2626;
+  color: var(--danger-text);
 }
 
 .md-section-divider {

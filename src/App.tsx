@@ -105,8 +105,35 @@ const SETTINGS_STORAGE_KEY = 'nexo_bsl_settings_v1';
 const LEGACY_SETTINGS_KEY = '1c_studio_settings_v1';
 const LAST_PROJECT_STORAGE_KEY = 'nexo_bsl_last_project';
 const DIRTY_EXTENSIONS_STORAGE_KEY = 'nexo_bsl_dirty_extensions_v1';
+const EXT_LAST_LOADED_STORAGE_KEY = 'nexo_bsl_ext_last_loaded_v1';
 
 type DirtyExtensionsMap = Record<string, { name: string; sourcePath: string }>;
+
+function normExtKey(p: string): string {
+  return p.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+}
+
+function loadExtLastLoadedMap(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(EXT_LAST_LOADED_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function recordExtLoadedNow(sourcePaths: string[]): void {
+  try {
+    const map = loadExtLastLoadedMap();
+    const now = Date.now();
+    for (const p of sourcePaths) {
+      if (p) map[normExtKey(p)] = now;
+    }
+    localStorage.setItem(EXT_LAST_LOADED_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
 
 function loadSavedDirtyExtensions(rootPath: string): DirtyExtensionsMap {
   try {
@@ -719,6 +746,40 @@ export const App: React.FC = () => {
         setCategoriesBySet(map);
         const discoveredExts = await window.ideApi.discoverLocalExtensions(rootPath);
         setExtensionsList(discoveredExts);
+
+        // Detect extensions modified offline (e.g. by AI agents while Nexo BSL was closed)
+        const lastLoadedMap = loadExtLastLoadedMap();
+        const extCandidates: { name: string; sourcePath: string }[] = [];
+        for (const ss of info.sourceSets) {
+          if (ss.type === 'EXTENSION' && ss.absPath) {
+            extCandidates.push({ name: ss.configName || ss.name, sourcePath: ss.absPath });
+          }
+        }
+        for (const ext of discoveredExts) {
+          if (ext.xmlPath) {
+            extCandidates.push({ name: ext.name, sourcePath: ext.xmlPath });
+          }
+        }
+        const seenExtKeys = new Set<string>();
+        const offlineDirty: DirtyExtensionsMap = {};
+        for (const cand of extCandidates) {
+          const k = normExtKey(cand.sourcePath);
+          if (seenExtKeys.has(k)) continue;
+          seenExtKeys.add(k);
+          const lastLoaded = lastLoadedMap[k];
+          if (!lastLoaded) continue;
+          try {
+            const latestMs = await window.ideApi.getLatestMtimeMs(cand.sourcePath);
+            if (latestMs > lastLoaded + 1000) {
+              offlineDirty[k] = cand;
+            }
+          } catch {
+            // ignore
+          }
+        }
+        if (Object.keys(offlineDirty).length > 0) {
+          setDirtyExtensions((prev) => ({ ...offlineDirty, ...prev }));
+        }
         window.ideApi.gitGetStatus(rootPath).then(setGitStatus).catch(() => setGitStatus(null));
 
         // Preload details for extension objects in background so tree expansion is instant (0 jitter)
@@ -820,6 +881,11 @@ export const App: React.FC = () => {
       const lastSelf = recentSelfWritesRef.current.get(norm);
       if (lastSelf && Date.now() - lastSelf < 1200) {
         return;
+      }
+
+      // Mark extension dirty when modified externally (e.g. by AI agents or scripts)
+      if (/\.(bsl|xml)$/i.test(filePath)) {
+        markExtensionDirtyByPath(filePath);
       }
 
       // 1. Update any matching open editor tabs
@@ -1226,6 +1292,7 @@ export const App: React.FC = () => {
         msg = res.message;
         if (res.ok) {
           if (toLoad.length > 0) {
+            recordExtLoadedNow(toLoad.map((e) => e.sourcePath));
             setDirtyExtensions((prev) => {
               const copy = { ...prev };
               for (const e of toLoad) {
@@ -2926,6 +2993,7 @@ export const App: React.FC = () => {
           (action === 'load-xml' || action === 'load-cfe' || action === 'load-and-dump-cfe')
         ) {
           const k = ext.xmlPath.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+          recordExtLoadedNow([ext.xmlPath]);
           setDirtyExtensions((prev) => {
             if (!(k in prev)) return prev;
             const copy = { ...prev };

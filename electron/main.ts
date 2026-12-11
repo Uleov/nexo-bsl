@@ -366,6 +366,35 @@ function registerIpc(): void {
     return borrowObjectToExtension(params);
   });
 
+  ipcMain.handle('ide:getLatestMtimeMs', async (_e, dirPath: string): Promise<number> => {
+    if (!dirPath || !fs.existsSync(dirPath)) return 0;
+    let maxMs = 0;
+    const walk = async (cur: string) => {
+      let entries: fs.Dirent[];
+      try {
+        entries = await fs.promises.readdir(cur, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const ent of entries) {
+        if (ent.name === '.git' || ent.name === 'node_modules') continue;
+        const full = path.join(cur, ent.name);
+        if (ent.isDirectory()) {
+          await walk(full);
+        } else if (/\.(bsl|xml)$/i.test(ent.name)) {
+          try {
+            const st = await fs.promises.stat(full);
+            if (st.mtimeMs > maxMs) maxMs = st.mtimeMs;
+          } catch {
+            // ignore
+          }
+        }
+      }
+    };
+    await walk(dirPath);
+    return maxMs;
+  });
+
   ipcMain.handle('ide:pickExeFile', async () => {
     const res = await dialog.showOpenDialog({
       title: 'Укажите исполняемый файл платформы 1С (1cv8.exe)',

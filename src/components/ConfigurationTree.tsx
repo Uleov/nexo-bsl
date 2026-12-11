@@ -1978,7 +1978,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                     onRemoveSourceSetFromTree(target);
                   }}
                 >
-                  <X size={13} color="#dc2626" /> Убрать из дерева
+                  <X size={13} color="var(--danger-text)" /> Убрать из дерева
                 </div>
               )}
             </>
@@ -2347,7 +2347,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                 onDeleteMetadataObject(obj, ss);
               }}
             >
-              <Trash2 size={13} color="#dc2626" />
+              <Trash2 size={13} color="var(--danger-text)" />
               <span>Удалить</span>
               <span className="onec-ctx-key">Del</span>
             </div>
@@ -2493,7 +2493,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
               <div className="onec-ctx-sep" />
               <div
                 className="onec-ctx-item"
-                style={{ color: '#dc2626' }}
+                style={{ color: 'var(--danger-text)' }}
                 onClick={() => {
                   const { obj, ss, form } = formCtxMenu;
                   setFormCtxMenu(null);
@@ -2501,7 +2501,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                 }}
               >
                 <Trash2 size={13} /> Удалить
-                <span className="onec-ctx-shortcut">Del</span>
+                <span className="onec-ctx-key">Del</span>
               </div>
             </>
           )}
@@ -2515,7 +2515,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
         >
           <div
             className="onec-ctx-item"
-            style={{ color: '#dc2626' }}
+            style={{ color: 'var(--danger-text)' }}
             onClick={() => {
               const { obj, ss, kind, name, uuid, tabularSectionName } = childCtxMenu;
               setChildCtxMenu(null);
@@ -2523,7 +2523,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
             }}
           >
             <Trash2 size={13} /> Удалить
-            <span className="onec-ctx-shortcut">Del</span>
+            <span className="onec-ctx-key">Del</span>
           </div>
         </div>
       )}
@@ -2577,7 +2577,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                 <div className="onec-ctx-sep" />
                 <div
                   className="onec-ctx-item"
-                  style={{ color: '#dc2626' }}
+                  style={{ color: 'var(--danger-text)' }}
                   onClick={() => {
                     const { obj, ss, tabularSectionName } = subFolderCtxMenu;
                     setSubFolderCtxMenu(null);

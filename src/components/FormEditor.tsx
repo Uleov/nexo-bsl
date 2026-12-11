@@ -1388,7 +1388,7 @@ export const FormEditor: React.FC<FormEditorProps> = ({
                   disabled={readOnly || !isMovableItemSelected}
                   title="Удалить элемент (Del)"
                 >
-                  <Trash2 size={13} color="#dc2626" />
+                  <Trash2 size={13} color="var(--danger-text)" />
                 </button>
                 <button
                   type="button"
@@ -1533,7 +1533,7 @@ export const FormEditor: React.FC<FormEditorProps> = ({
                   disabled={!canDeleteRightSelection}
                   title="Удалить выбранный реквизит / команду (Del)"
                 >
-                  <Trash2 size={13} color="#dc2626" />
+                  <Trash2 size={13} color="var(--danger-text)" />
                 </button>
                 <button
                   style={{ marginLeft: 'auto' }}
@@ -1935,7 +1935,7 @@ export const FormEditor: React.FC<FormEditorProps> = ({
                     handleDeleteSelectedItem();
                   }}
                 >
-                  <Trash2 size={13} color="#dc2626" />
+                  <Trash2 size={13} color="var(--danger-text)" />
                   <span>Удалить</span>
                   <span className="onec-ctx-key">Del</span>
                 </div>
