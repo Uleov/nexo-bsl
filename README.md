@@ -20,13 +20,13 @@
 ## Скриншоты
 
 ### Рабочая область с BSL-кодом и структурой модуля
-![Nexo BSL — редактор BSL-кода и структура модуля](docs/screenshots/bsl-editor-v050.png)
+![Nexo BSL — редактор BSL-кода и структура модуля](docs/screenshots/bsl-editor-v055.png)
 
 ### Визуальный редактор управляемых форм и полная палитра свойств
-![Nexo BSL — визуальный редактор управляемых форм 1С](docs/screenshots/form-editor-v050.png)
+![Nexo BSL — визуальный редактор управляемых форм 1С](docs/screenshots/form-editor-v055.png)
 
 ### Конструктор запроса 1С (в отдельной вкладке)
-![Nexo BSL — Конструктор запроса 1С](docs/screenshots/query-builder-v050.png)
+![Nexo BSL — Конструктор запроса 1С](docs/screenshots/query-builder-v055.png)
 
 ---
 
