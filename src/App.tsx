@@ -692,7 +692,25 @@ export const App: React.FC = () => {
   const addLog = useCallback((level: IdeLogEntry['level'], message: string) => {
     const time = new Date().toLocaleTimeString('ru-RU');
     setLogs((prev) => [{ id: `${Date.now()}_${Math.random()}`, time, level, message }, ...prev].slice(0, 200));
+    window.ideApi?.appendLog?.(level, message).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    const onWinError = (ev: ErrorEvent) => {
+      const msg = ev.error?.stack || `${ev.message} (${ev.filename}:${ev.lineno})`;
+      addLog('error', `Необработанная ошибка UI: ${msg}`);
+    };
+    const onRejection = (ev: PromiseRejectionEvent) => {
+      const reason = ev.reason instanceof Error ? ev.reason.stack || ev.reason.message : String(ev.reason);
+      addLog('error', `Необработанное отклонение промиса: ${reason}`);
+    };
+    window.addEventListener('error', onWinError);
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => {
+      window.removeEventListener('error', onWinError);
+      window.removeEventListener('unhandledrejection', onRejection);
+    };
+  }, [addLog]);
 
   const saveSettings = useCallback((next: OneCSettings) => {
     setOneCSettings(next);
@@ -4356,9 +4374,59 @@ export const App: React.FC = () => {
                 >
                   Результаты поиска <span className="pill-count">{codeResults.length}</span>
                 </button>
-                <button className="bottom-close" onClick={() => setBottomOpen(false)}>
-                  <X size={13} />
-                </button>
+                <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <button
+                    type="button"
+                    className="status-btn"
+                    style={{ fontSize: 11, padding: '2px 7px' }}
+                    title="Сохранить файл лога для отправки разработчику"
+                    onClick={async () => {
+                      try {
+                        const ctx = {
+                          projectRoot: project?.rootPath || null,
+                          sourceSets: (project?.sourceSets ?? []).map((s) => ({
+                            name: s.configName || s.name,
+                            type: s.type,
+                            absPath: s.absPath,
+                          })),
+                          dirtyExtensions: Object.values(dirtyExtensions).map((e) => e.name),
+                          oneCSettings: {
+                            platformExePath: oneCSettings.platformExePath,
+                            connectionType: oneCSettings.connectionType,
+                            infobasePath: oneCSettings.infobasePath,
+                            serverName: oneCSettings.serverName,
+                            refName: oneCSettings.refName,
+                            hasCustomConnString: Boolean(oneCSettings.customConnString),
+                            hasUserName: Boolean(oneCSettings.userName),
+                            hasPassword: Boolean(oneCSettings.password),
+                            autoLoadToDbBeforeRun: oneCSettings.autoLoadToDbBeforeRun,
+                            extraArgs: oneCSettings.extraArgs,
+                          },
+                        };
+                        const saved = await window.ideApi.exportLogFile(ctx);
+                        if (saved) addLog('info', `Диагностический лог сохранён: ${saved}`);
+                      } catch (err) {
+                        addLog('error', `Не удалось сохранить лог: ${String(err)}`);
+                      }
+                    }}
+                  >
+                    Сохранить лог
+                  </button>
+                  <button
+                    type="button"
+                    className="status-btn"
+                    style={{ fontSize: 11, padding: '2px 7px' }}
+                    title="Открыть папку с файлом nexo-bsl.log"
+                    onClick={() => {
+                      window.ideApi.openLogsFolder().catch(() => {});
+                    }}
+                  >
+                    Папка логов
+                  </button>
+                  <button className="bottom-close" style={{ marginLeft: 2 }} onClick={() => setBottomOpen(false)}>
+                    <X size={13} />
+                  </button>
+                </div>
               </div>
               <div className="bottom-panel-body">
                 {bottomTab === 'problems' && (

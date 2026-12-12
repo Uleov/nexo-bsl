@@ -882,6 +882,9 @@ declare global {
         assetName: string
       ) => Promise<{ ok: boolean; message: string }>;
       openExternalUrl: (url: string) => Promise<boolean>;
+      appendLog: (level: 'info' | 'warn' | 'error', message: string) => Promise<boolean>;
+      openLogsFolder: () => Promise<string>;
+      exportLogFile: (contextSnapshot?: Record<string, unknown>) => Promise<string | null>;
       onUpdateProgress: (
         cb: (payload: { percent: number; receivedBytes: number; totalBytes: number }) => void
       ) => () => void;

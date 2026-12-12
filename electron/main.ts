@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeImage } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import {
@@ -37,6 +37,7 @@ import {
   runMainConfigAction,
 } from './oneCRunner';
 import { checkBslContent, lintBslFolder } from './bslLinter';
+import { buildDiagnosticHeader, getLogFilePath, writeAppLog } from './logger';
 import {
   checkForAppUpdate,
   downloadAndInstallUpdate,
@@ -199,7 +200,17 @@ function createWindow(): void {
   }
 }
 
+process.on('uncaughtException', (err) => {
+  writeAppLog('ERROR', 'MAIN', `uncaughtException: ${err?.stack || err?.message || String(err)}`);
+});
+
+process.on('unhandledRejection', (reason) => {
+  const msg = reason instanceof Error ? reason.stack || reason.message : String(reason);
+  writeAppLog('ERROR', 'MAIN', `unhandledRejection: ${msg}`);
+});
+
 app.whenReady().then(() => {
+  writeAppLog('INFO', 'APP', `Nexo BSL v${getAppVersion()} запущен (Electron ${process.versions.electron}, ${process.platform} ${process.arch})`);
   registerIpc();
   createWindow();
 
@@ -213,6 +224,22 @@ app.on('window-all-closed', () => {
 });
 
 function registerIpc(): void {
+  // Wrap ipcMain.handle so every backend exception is captured with full stack trace in nexo-bsl.log
+  const origHandle = ipcMain.handle.bind(ipcMain);
+  const trackedHandle: typeof ipcMain.handle = (channel, listener) => {
+    return origHandle(channel, async (event, ...args) => {
+      const t0 = Date.now();
+      try {
+        return await listener(event, ...args);
+      } catch (err) {
+        const dur = Date.now() - t0;
+        const stack = err instanceof Error ? err.stack || err.message : String(err);
+        writeAppLog('ERROR', `IPC:${channel}`, `Failed in ${dur}ms\n${stack}`);
+        throw err;
+      }
+    });
+  };
+  ipcMain.handle = trackedHandle;
   ipcMain.handle('ide:pickProjectFolder', async () => {
     const res = await dialog.showOpenDialog({
       title: 'Открыть папку проекта (XML/BSL)',
@@ -512,6 +539,42 @@ function registerIpc(): void {
   ipcMain.handle('ide:openExternalUrl', async (_e, url: string) => {
     openExternalUrl(url);
     return true;
+  });
+
+  ipcMain.handle('ide:appendLog', async (_e, level: 'info' | 'warn' | 'error', message: string) => {
+    const mapped = level === 'error' ? 'ERROR' : level === 'warn' ? 'WARN' : 'INFO';
+    writeAppLog(mapped, 'UI', message);
+    return true;
+  });
+
+  ipcMain.handle('ide:openLogsFolder', async () => {
+    const logPath = getLogFilePath();
+    if (!fs.existsSync(logPath)) {
+      writeAppLog('INFO', 'APP', `Nexo BSL v${getAppVersion()} — журнал создан`);
+    }
+    shell.showItemInFolder(logPath);
+    return logPath;
+  });
+
+  ipcMain.handle('ide:exportLogFile', async (_e, contextSnapshot?: Record<string, unknown>) => {
+    const logPath = getLogFilePath();
+    if (!fs.existsSync(logPath)) {
+      writeAppLog('INFO', 'APP', `Nexo BSL v${getAppVersion()} — журнал создан`);
+    }
+    const stamp = new Date().toISOString().slice(0, 10);
+    const res = await dialog.showSaveDialog({
+      title: 'Сохранить диагностический лог Nexo BSL',
+      defaultPath: `nexo-bsl-log-${stamp}.txt`,
+      filters: [
+        { name: 'Текстовый лог', extensions: ['txt', 'log'] },
+        { name: 'Все файлы', extensions: ['*'] },
+      ],
+    });
+    if (res.canceled || !res.filePath) return null;
+    const header = buildDiagnosticHeader(getAppVersion(), contextSnapshot);
+    const body = await fs.promises.readFile(logPath, 'utf8').catch(() => '');
+    await fs.promises.writeFile(res.filePath, header + body, 'utf8');
+    return res.filePath;
   });
 
   ipcMain.handle('ide:setTitleBarTheme', async (_e, mode: 'light' | 'dark') => {

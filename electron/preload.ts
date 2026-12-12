@@ -144,6 +144,11 @@ export const ideApi = {
   downloadAndInstallUpdate: (downloadUrl: string, assetName: string) =>
     ipcRenderer.invoke('ide:downloadAndInstallUpdate', downloadUrl, assetName),
   openExternalUrl: (url: string) => ipcRenderer.invoke('ide:openExternalUrl', url),
+  appendLog: (level: 'info' | 'warn' | 'error', message: string) =>
+    ipcRenderer.invoke('ide:appendLog', level, message),
+  openLogsFolder: () => ipcRenderer.invoke('ide:openLogsFolder'),
+  exportLogFile: (contextSnapshot?: Record<string, unknown>) =>
+    ipcRenderer.invoke('ide:exportLogFile', contextSnapshot),
   onUpdateProgress: (
     cb: (payload: { percent: number; receivedBytes: number; totalBytes: number }) => void
   ) => {

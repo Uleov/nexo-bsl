@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import { execFile, spawn } from 'child_process';
 import { ExtensionListEntry, OneCSettings, RunnerResult } from './types';
+import { maskSensitiveArgs, writeAppLog } from './logger';
 
 function buildConnectionArgs(settings: OneCSettings): string[] {
   const args: string[] = [];
@@ -33,7 +34,7 @@ function buildConnectionArgs(settings: OneCSettings): string[] {
   return args;
 }
 
-function validatePlatformExe(settings: OneCSettings): string {
+function validatePlatformExe(settings: OneCSettings, requireDesigner = true): string {
   const exe = settings.platformExePath.trim();
   if (!exe) {
     throw new Error('Не указан путь к 1cv8.exe в настройках 1С.');
@@ -41,29 +42,118 @@ function validatePlatformExe(settings: OneCSettings): string {
   if (!fs.existsSync(exe)) {
     throw new Error(`Файл платформы 1С не найден: ${exe}`);
   }
+  if (requireDesigner && /1cv8c\.exe$/i.test(exe)) {
+    const sibling = path.join(path.dirname(exe), '1cv8.exe');
+    if (fs.existsSync(sibling)) {
+      writeAppLog('WARN', '1C', `Указан тонкий клиент (${exe}), для режима DESIGNER автоматически выбран ${sibling}`);
+      return sibling;
+    }
+    throw new Error(
+      `Указан тонкий клиент (${path.basename(exe)}), который не поддерживает режим Конфигуратора (DESIGNER). Укажите путь к 1cv8.exe в «Настройках 1С».`
+    );
+  }
   return exe;
 }
 
-function run1Cv8Batch(exe: string, args: string[], timeoutMs = 180000): Promise<{ code: number; logText: string }> {
+function decode1CLogBuffer(buf: Buffer): string {
+  if (buf.length === 0) return '';
+  // UTF-16 LE BOM
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    return buf.subarray(2).toString('utf16le').trim();
+  }
+  // UTF-8 BOM
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    return buf.subarray(3).toString('utf8').trim();
+  }
+  const utf8 = buf.toString('utf8');
+  if (!utf8.includes('\uFFFD')) {
+    return utf8.replace(/^\uFEFF/, '').trim();
+  }
+  try {
+    return new TextDecoder('windows-1251').decode(buf).trim();
+  } catch {
+    return utf8.replace(/^\uFEFF/, '').trim();
+  }
+}
+
+function formatCmdLine(exe: string, args: string[]): string {
+  const masked = maskSensitiveArgs(args).map((a) => (/\s/.test(a) ? `"${a}"` : a));
+  return `"${path.basename(exe)}" ${masked.join(' ')}`;
+}
+
+function run1Cv8Batch(exe: string, args: string[], timeoutMs = 300000): Promise<{ code: number; logText: string }> {
   return new Promise((resolve) => {
+    const t0 = Date.now();
     const logFile = path.join(os.tmpdir(), `1c_ide_log_${Date.now()}_${Math.random().toString(36).slice(2)}.txt`);
-    const fullArgs = [...args, '/DisableStartupDialogs', '/Out', logFile];
-    execFile(exe, fullArgs, { timeout: timeoutMs, windowsHide: true }, async (err) => {
-      let logText = '';
+    const fullArgs = [...args, '/DisableStartupDialogs', '/DisableStartupMessages', '/Out', logFile];
+    const cmdDisplay = formatCmdLine(exe, args);
+    const maskedFullArgs = maskSensitiveArgs(fullArgs);
+    writeAppLog(
+      'INFO',
+      '1C:EXEC',
+      `exe=${exe}\nargs=${JSON.stringify(maskedFullArgs)}\ntimeoutMs=${timeoutMs}`
+    );
+
+    execFile(exe, fullArgs, { timeout: timeoutMs, windowsHide: true, maxBuffer: 10 * 1024 * 1024 }, async (err, stdout, stderr) => {
+      let outLog = '';
+      let outFileExists = false;
+      let outFileBytes = 0;
       try {
         const buf = await fsp.readFile(logFile);
-        // Handle UTF-8 BOM or UTF-8
-        logText = buf.toString('utf8').replace(/^\uFEFF/, '').trim();
+        outFileExists = true;
+        outFileBytes = buf.length;
+        outLog = decode1CLogBuffer(buf);
         await fsp.unlink(logFile).catch(() => {});
       } catch {
         // ignore missing log
       }
-      const code = err && typeof (err as NodeJS.ErrnoException).code === 'number'
-        ? Number((err as NodeJS.ErrnoException).code)
-        : err
+
+      const errObj = err as (NodeJS.ErrnoException & { killed?: boolean; signal?: string }) | null;
+      const rawCode = errObj && typeof errObj.code === 'number'
+        ? Number(errObj.code)
+        : errObj
           ? 1
           : 0;
-      resolve({ code, logText });
+      const killed = Boolean(errObj?.killed);
+      const signal = errObj?.signal || '';
+      const elapsedMs = Date.now() - t0;
+      const elapsedSec = (elapsedMs / 1000).toFixed(1);
+
+      const parts: string[] = [];
+      if (outLog) parts.push(outLog);
+      const cleanStderr = String(stderr || '').trim();
+      const cleanStdout = String(stdout || '').trim();
+      if (cleanStderr && cleanStderr !== outLog) parts.push(`stderr: ${cleanStderr}`);
+      if (cleanStdout && cleanStdout !== outLog) parts.push(`stdout: ${cleanStdout}`);
+
+      if (rawCode !== 0) {
+        if (killed) {
+          parts.push(
+            `Превышено время ожидания (${Math.round(timeoutMs / 60000)} мин) — процесс 1cv8.exe был принудительно остановлен.`
+          );
+        } else if (!outLog && !cleanStderr && !cleanStdout) {
+          parts.push(
+            '1С завершилась с ошибкой без вывода в лог (/Out пуст). Возможные причины: база занята открытым Конфигуратором 1С, неверный логин/пароль, нет прав записи в целевую папку или неверные параметры подключения.'
+          );
+        }
+        parts.push(`Код возврата: ${rawCode} (${elapsedSec} с)\nКоманда: ${cmdDisplay}`);
+      }
+
+      const logText = parts.join('\n').trim();
+      writeAppLog(
+        rawCode === 0 ? 'INFO' : 'ERROR',
+        '1C:RESULT',
+        [
+          `exitCode=${rawCode} durationMs=${elapsedMs} killed=${killed} signal=${signal || 'none'} outFileExists=${outFileExists} outFileBytes=${outFileBytes}`,
+          errObj ? `errCode=${String(errObj.code ?? '')} errMessage=${errObj.message}` : '',
+          outLog ? `--- /Out ---\n${outLog}` : '--- /Out --- (empty)',
+          cleanStderr ? `--- stderr ---\n${cleanStderr}` : '',
+          cleanStdout ? `--- stdout ---\n${cleanStdout}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n')
+      );
+      resolve({ code: rawCode, logText });
     });
   });
 }
@@ -373,7 +463,7 @@ export async function runMainConfigAction(
     if (action === 'dump-xml') {
       if (!dirPath) throw new Error('Не выбрана папка для выгрузки конфигурации в файлы.');
       await fsp.mkdir(dirPath, { recursive: true });
-      const res = await run1Cv8Batch(exe, ['DESIGNER', ...connArgs, '/DumpConfigToFiles', dirPath]);
+      const res = await run1Cv8Batch(exe, ['DESIGNER', ...connArgs, '/DumpConfigToFiles', dirPath], 1200000);
       return {
         ok: res.code === 0,
         message:
@@ -387,7 +477,7 @@ export async function runMainConfigAction(
 
     if (action === 'load-xml') {
       if (!dirPath || !fs.existsSync(dirPath)) throw new Error('Папка с XML-файлами конфигурации не найдена.');
-      const res = await run1Cv8Batch(exe, ['DESIGNER', ...connArgs, '/LoadConfigFromFiles', dirPath]);
+      const res = await run1Cv8Batch(exe, ['DESIGNER', ...connArgs, '/LoadConfigFromFiles', dirPath], 1200000);
       return {
         ok: res.code === 0,
         message:
@@ -400,13 +490,11 @@ export async function runMainConfigAction(
     }
 
     if (action === 'check-config') {
-      const res = await run1Cv8Batch(exe, [
-        'DESIGNER',
-        ...connArgs,
-        '/CheckConfig',
-        '-ThinClient',
-        '-Server',
-      ]);
+      const res = await run1Cv8Batch(
+        exe,
+        ['DESIGNER', ...connArgs, '/CheckConfig', '-ThinClient', '-Server'],
+        1200000
+      );
       return {
         ok: res.code === 0,
         message:
