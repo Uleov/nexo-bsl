@@ -3302,11 +3302,28 @@ export async function createExtension(params: CreateExtensionParams): Promise<Cr
   };
 }
 
+export type BorrowChildKind =
+  | 'Attribute'
+  | 'Dimension'
+  | 'Resource'
+  | 'TabularSection'
+  | 'TabularSectionAttribute'
+  | 'EnumValue'
+  | 'Command'
+  | 'Template';
+
+export interface BorrowChildSpec {
+  kind: BorrowChildKind;
+  name: string;
+  tabularSectionName?: string;
+}
+
 export interface BorrowObjectParams {
   sourceObj: IndexedObject;
   targetExtAbsPath: string;
   targetExtName: string;
   formName?: string;
+  child?: BorrowChildSpec;
 }
 
 export interface BorrowObjectResult {
@@ -3521,8 +3538,8 @@ export async function borrowObjectToExtension(params: BorrowObjectParams): Promi
     await fsp.writeFile(targetXmlPath, UTF8_BOM + adoptedXml, 'utf8');
     await updateConfigurationChildObjects(targetExtAbsPath, xmlTag, { type: 'add', name: sourceObj.name });
 
-    // Create starter BSL module for immediate editing if not borrowing a specific form
-    if (!formName) {
+    // Create starter BSL module for immediate editing if not borrowing a specific form or child element
+    if (!formName && !params.child) {
       const extDir = path.join(targetObjDir, 'Ext');
       if (sourceObj.category === 'CommonModules') {
         await fsp.mkdir(extDir, { recursive: true });
@@ -3648,13 +3665,283 @@ export async function borrowObjectToExtension(params: BorrowObjectParams): Promi
     openedModulePath = targetFormModPath;
   }
 
+  // Borrow a specific child metadata element (Attribute, Dimension, Resource, TabularSection, TabularSectionAttribute, EnumValue, Command, Template)
+  let childAlreadyExisted = false;
+  if (params.child) {
+    const child = params.child;
+    const parser = makeOrderedParser();
+    const builder = makeOrderedBuilder();
+
+    const getChildPropText = (node: OrdNode, tag: string, propTag: string): string => {
+      const props = findCh(chOf(node, tag), 'Properties');
+      if (!props) return '';
+      const p = findCh(chOf(props, 'Properties'), propTag);
+      if (!p) return '';
+      const t = chOf(p, propTag)[0]?.['#text'];
+      return t !== undefined ? String(t) : '';
+    };
+
+    const getNodeUuid = (node: OrdNode): string => {
+      const attrs = node[':@'] as Record<string, unknown> | undefined;
+      return attrs && typeof attrs['@_uuid'] === 'string' ? attrs['@_uuid'] : '';
+    };
+
+    const findObjChildObjects = (ast: OrdNode[]): OrdNode[] => {
+      const mdo = ast.find((n) => tagOf(n) === 'MetaDataObject');
+      if (!mdo) throw new Error('Некорректный XML: не найден узел MetaDataObject.');
+      const objNode = chOf(mdo, 'MetaDataObject').find((n) => {
+        const t = tagOf(n);
+        return t && t !== '#text';
+      });
+      if (!objNode) throw new Error('Некорректный XML: не найден корневой узел объекта.');
+      const objChildren = chOf(objNode);
+      let coNode = findCh(objChildren, 'ChildObjects');
+      if (!coNode) {
+        coNode = { ChildObjects: [] };
+        objChildren.push(coNode);
+      }
+      return chOf(coNode, 'ChildObjects');
+    };
+
+    const saveTargetAst = async (ast: OrdNode[]) => {
+      let out = builder.build(ast);
+      if (!out.startsWith('<?xml')) out = `${MD_XML_HEADER}\r\n` + out;
+      await fsp.writeFile(targetXmlPath, UTF8_BOM + out.replace(/^\uFEFF/, ''), 'utf8');
+    };
+
+    const buildAdoptedSimpleNode = (
+      tag: string,
+      name: string,
+      srcUuid: string,
+      extraPropsNodes: OrdNode[] = []
+    ): OrdNode => ({
+      [tag]: [
+        {
+          Properties: [
+            { ObjectBelonging: [{ '#text': 'Adopted' }] },
+            { Name: [{ '#text': name }] },
+            { Comment: [] },
+            { ExtendedConfigurationObject: [{ '#text': srcUuid }] },
+            ...extraPropsNodes,
+          ],
+        },
+      ],
+      ':@': { '@_uuid': crypto.randomUUID() },
+    });
+
+    const buildAdoptedTsNode = (srcTsNode: OrdNode, tsName: string, srcTsUuid: string): OrdNode => {
+      const srcInternal = findCh(chOf(srcTsNode, 'TabularSection'), 'InternalInfo');
+      const genTypeNodes: OrdNode[] = [];
+      if (srcInternal) {
+        for (const gt of chOf(srcInternal, 'InternalInfo')) {
+          if (tagOf(gt) !== 'xr:GeneratedType') continue;
+          const gtAttrs = gt[':@'] as Record<string, unknown> | undefined;
+          const gtName = String(gtAttrs?.['@_name'] || '');
+          const gtCat = String(gtAttrs?.['@_category'] || '');
+          if (gtName && gtCat) {
+            genTypeNodes.push({
+              'xr:GeneratedType': [
+                { 'xr:TypeId': [{ '#text': crypto.randomUUID() }] },
+                { 'xr:ValueId': [{ '#text': crypto.randomUUID() }] },
+              ],
+              ':@': { '@_name': gtName, '@_category': gtCat },
+            });
+          }
+        }
+      }
+      return {
+        TabularSection: [
+          { InternalInfo: genTypeNodes },
+          {
+            Properties: [
+              { ObjectBelonging: [{ '#text': 'Adopted' }] },
+              { Name: [{ '#text': tsName }] },
+              { Comment: [] },
+              { ExtendedConfigurationObject: [{ '#text': srcTsUuid }] },
+            ],
+          },
+          { ChildObjects: [] },
+        ],
+        ':@': { '@_uuid': crypto.randomUUID() },
+      };
+    };
+
+    const targetRaw = await fsp.readFile(targetXmlPath, 'utf8');
+    const targetAst = parser.parse(targetRaw) as OrdNode[];
+    const targetCo = findObjChildObjects(targetAst);
+
+    if (child.kind === 'Template') {
+      const srcTplDescPath = path.join(sourceObj.dirPath, 'Templates', `${child.name}.xml`);
+      if (!fs.existsSync(srcTplDescPath)) {
+        throw new Error(`Не найдено описание макета «${child.name}»: ${srcTplDescPath}`);
+      }
+      const srcTplRaw = await fsp.readFile(srcTplDescPath, 'utf8');
+      const tplUuidMatch = srcTplRaw.match(/<Template\s+uuid="([^"]+)"/);
+      if (!tplUuidMatch?.[1]) {
+        throw new Error(`Не удалось прочитать UUID макета «${child.name}».`);
+      }
+      const tplType = srcTplRaw.match(/<TemplateType>([^<]+)<\/TemplateType>/)?.[1]?.trim() || 'SpreadsheetDocument';
+      const targetTplsDir = path.join(targetObjDir, 'Templates');
+      const targetTplDescPath = path.join(targetTplsDir, `${child.name}.xml`);
+      if (fs.existsSync(targetTplDescPath)) {
+        childAlreadyExisted = true;
+      } else {
+        await fsp.mkdir(targetTplsDir, { recursive: true });
+        const adoptedTplDesc =
+          `${MD_XML_HEADER}\r\n` +
+          `<MetaDataObject ${rootAttrs}>\r\n` +
+          `\t<Template uuid="${crypto.randomUUID()}">\r\n` +
+          `\t\t<Properties>\r\n` +
+          `\t\t\t<ObjectBelonging>Adopted</ObjectBelonging>\r\n` +
+          `\t\t\t<Name>${escXml(child.name)}</Name>\r\n` +
+          `\t\t\t<Comment/>\r\n` +
+          `\t\t\t<ExtendedConfigurationObject>${tplUuidMatch[1]}</ExtendedConfigurationObject>\r\n` +
+          `\t\t\t<TemplateType>${escXml(tplType)}</TemplateType>\r\n` +
+          `\t\t</Properties>\r\n` +
+          `\t</Template>\r\n` +
+          `</MetaDataObject>\r\n`;
+        await fsp.writeFile(targetTplDescPath, UTF8_BOM + adoptedTplDesc, 'utf8');
+      }
+      const hasTplRef = targetCo.some((c) => tagOf(c) === 'Template' && chOf(c, 'Template')[0]?.['#text'] === child.name);
+      if (!hasTplRef) {
+        targetCo.push({ Template: [{ '#text': child.name }] });
+        await saveTargetAst(targetAst);
+      }
+    } else {
+      const sourceAst = parser.parse(sourceRaw) as OrdNode[];
+      const sourceCo = findObjChildObjects(sourceAst);
+
+      if (child.kind === 'TabularSection' || child.kind === 'TabularSectionAttribute') {
+        const tsName = child.kind === 'TabularSection' ? child.name : child.tabularSectionName || '';
+        const srcTsNode = sourceCo.find(
+          (c) => tagOf(c) === 'TabularSection' && getChildPropText(c, 'TabularSection', 'Name') === tsName
+        );
+        if (!srcTsNode) {
+          throw new Error(`Табличная часть «${tsName}» не найдена в исходном объекте «${sourceObj.name}».`);
+        }
+        const srcTsUuid = getNodeUuid(srcTsNode);
+        if (!srcTsUuid) {
+          throw new Error(`Не удалось определить UUID табличной части «${tsName}».`);
+        }
+
+        let targetTsNode = targetCo.find(
+          (c) => tagOf(c) === 'TabularSection' && getChildPropText(c, 'TabularSection', 'Name') === tsName
+        );
+        let modified = false;
+        if (!targetTsNode) {
+          targetTsNode = buildAdoptedTsNode(srcTsNode, tsName, srcTsUuid);
+          targetCo.push(targetTsNode);
+          modified = true;
+        } else if (child.kind === 'TabularSection') {
+          childAlreadyExisted = true;
+        }
+
+        if (child.kind === 'TabularSectionAttribute') {
+          const srcTsCoNode = findCh(chOf(srcTsNode, 'TabularSection'), 'ChildObjects');
+          const srcTsAttrs = srcTsCoNode ? chOf(srcTsCoNode, 'ChildObjects') : [];
+          const srcAttrNode = srcTsAttrs.find(
+            (c) => tagOf(c) === 'Attribute' && getChildPropText(c, 'Attribute', 'Name') === child.name
+          );
+          if (!srcAttrNode) {
+            throw new Error(`Реквизит «${child.name}» не найден в табличной части «${tsName}».`);
+          }
+          const srcAttrUuid = getNodeUuid(srcAttrNode);
+          if (!srcAttrUuid) {
+            throw new Error(`Не удалось определить UUID реквизита «${child.name}».`);
+          }
+          const tsChildren = chOf(targetTsNode, 'TabularSection');
+          let targetTsCoNode = findCh(tsChildren, 'ChildObjects');
+          if (!targetTsCoNode) {
+            targetTsCoNode = { ChildObjects: [] };
+            tsChildren.push(targetTsCoNode);
+          }
+          const targetTsAttrs = chOf(targetTsCoNode, 'ChildObjects');
+          const attrExists = targetTsAttrs.some(
+            (c) => tagOf(c) === 'Attribute' && getChildPropText(c, 'Attribute', 'Name') === child.name
+          );
+          if (attrExists) {
+            childAlreadyExisted = true;
+          } else {
+            targetTsAttrs.push(buildAdoptedSimpleNode('Attribute', child.name, srcAttrUuid));
+            modified = true;
+          }
+        }
+        if (modified) {
+          await saveTargetAst(targetAst);
+        }
+      } else {
+        const tag = child.kind;
+        const srcChildNode = sourceCo.find(
+          (c) => tagOf(c) === tag && getChildPropText(c, tag, 'Name') === child.name
+        );
+        if (!srcChildNode) {
+          throw new Error(`Элемент «${child.name}» не найден в исходном объекте «${sourceObj.name}».`);
+        }
+        const srcChildUuid = getNodeUuid(srcChildNode);
+        if (!srcChildUuid) {
+          throw new Error(`Не удалось определить UUID элемента «${child.name}».`);
+        }
+        const alreadyHasChild = targetCo.some(
+          (c) => tagOf(c) === tag && getChildPropText(c, tag, 'Name') === child.name
+        );
+        if (alreadyHasChild) {
+          childAlreadyExisted = true;
+        } else {
+          const extraPropsNodes: OrdNode[] = [];
+          if (tag === 'Command') {
+            const grp = getChildPropText(srcChildNode, 'Command', 'Group');
+            if (grp) extraPropsNodes.push({ Group: [{ '#text': grp }] });
+          }
+          targetCo.push(buildAdoptedSimpleNode(tag, child.name, srcChildUuid, extraPropsNodes));
+          await saveTargetAst(targetAst);
+        }
+        if (tag === 'Command') {
+          const cmdExtDir = path.join(targetObjDir, 'Commands', child.name, 'Ext');
+          const cmdModPath = path.join(cmdExtDir, 'CommandModule.bsl');
+          if (!fs.existsSync(cmdModPath)) {
+            await fsp.mkdir(cmdExtDir, { recursive: true });
+            await fsp.writeFile(
+              cmdModPath,
+              UTF8_BOM +
+                `// Заимствованная команда: ${sourceObj.name}.${child.name}\r\n\r\n` +
+                `#Область ОбработчикиСобытий\r\n\r\n#КонецОбласти\r\n`,
+              'utf8'
+            );
+          }
+          openedModulePath = cmdModPath;
+        }
+      }
+    }
+  }
+
+  const childKindLabels: Record<BorrowChildKind, string> = {
+    Attribute: 'Реквизит',
+    Dimension: 'Измерение',
+    Resource: 'Ресурс',
+    TabularSection: 'Табличная часть',
+    TabularSectionAttribute: 'Реквизит ТЧ',
+    EnumValue: 'Значение перечисления',
+    Command: 'Команда',
+    Template: 'Макет',
+  };
+
+  const childFullName = params.child
+    ? params.child.tabularSectionName
+      ? `${sourceObj.name}.${params.child.tabularSectionName}.${params.child.name}`
+      : `${sourceObj.name}.${params.child.name}`
+    : '';
+
   return {
     ok: true,
-    alreadyExisted: alreadyExisted && !formName,
+    alreadyExisted: params.child ? childAlreadyExisted : alreadyExisted && !formName,
     objectXmlPath: targetXmlPath,
     openedModulePath,
     openedFormXmlPath,
-    message: formName
+    message: params.child
+      ? childAlreadyExisted
+        ? `${childKindLabels[params.child.kind]} «${childFullName}» уже присутствует в расширении «${targetExtName}».`
+        : `${childKindLabels[params.child.kind]} «${childFullName}» добавлен(а) в расширение «${targetExtName}».`
+      : formName
       ? `Форма «${sourceObj.name}.${formName}» добавлена в расширение «${targetExtName}».`
       : alreadyExisted
       ? `Объект «${sourceObj.name}» уже присутствует в расширении «${targetExtName}».`

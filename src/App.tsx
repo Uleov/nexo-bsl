@@ -318,6 +318,7 @@ export const App: React.FC = () => {
 
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [configMenuOpen, setConfigMenuOpen] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [appVersion, setAppVersion] = useState<string>('');
@@ -2762,6 +2763,50 @@ export const App: React.FC = () => {
     [addLog]
   );
 
+  const handleImportCfeToProject = useCallback(async () => {
+    if (!oneCSettings.platformExePath) {
+      setSettingsOpen(true);
+      addLog('warn', 'Сначала укажите путь к 1cv8.exe и базе в «Настройках 1С».');
+      return;
+    }
+    const cfePath = await window.ideApi.pickOpenCfeFile();
+    if (!cfePath) return;
+
+    let parentDir = project?.rootPath || '';
+    if (!parentDir) {
+      const pickedDir = await window.ideApi.pickDirectory('Выберите папку проекта для распаковки расширения');
+      if (!pickedDir) return;
+      parentDir = pickedDir;
+    }
+
+    beginTask('import-cfe', 'Импорт расширения (.cfe) в проект...');
+    setBottomOpen(true);
+    setBottomTab('logs');
+    let ok = false;
+    let msg = 'Импорт .cfe завершён';
+    try {
+      const res = await window.ideApi.importCfeToProject(oneCSettings, cfePath, parentDir);
+      ok = res.ok;
+      msg = res.message;
+      addLog(
+        res.ok ? 'info' : 'error',
+        `${res.message}${res.durationMs ? ` (${res.durationMs} мс)` : ''}${res.log ? `\n${res.log}` : ''}`
+      );
+      if (res.ok && res.targetDir) {
+        const discovered = await window.ideApi.discoverLocalExtensions(parentDir);
+        setExtensionsList(discovered);
+        const imported = discovered.find(
+          (e) => e.xmlPath.toLowerCase() === res.targetDir!.toLowerCase()
+        );
+        if (imported) {
+          await handleOpenExtensionInTree(imported);
+        }
+      }
+    } finally {
+      endTask('import-cfe', ok, msg);
+    }
+  }, [oneCSettings, project?.rootPath, addLog, beginTask, endTask, handleOpenExtensionInTree]);
+
   const handleAddExtensionFolder = useCallback(async () => {
     const dir = await window.ideApi.pickDirectory('Выберите папку XML исходников расширения');
     if (!dir) return;
@@ -2855,7 +2900,20 @@ export const App: React.FC = () => {
     async (
       obj: IndexedObject,
       targetExt: { name: string; absPath: string },
-      formName?: string
+      formName?: string,
+      child?: {
+        kind:
+          | 'Attribute'
+          | 'Dimension'
+          | 'Resource'
+          | 'TabularSection'
+          | 'TabularSectionAttribute'
+          | 'EnumValue'
+          | 'Command'
+          | 'Template';
+        name: string;
+        tabularSectionName?: string;
+      }
     ) => {
       try {
         const res = await window.ideApi.borrowObjectToExtension({
@@ -2863,6 +2921,7 @@ export const App: React.FC = () => {
           targetExtAbsPath: targetExt.absPath,
           targetExtName: targetExt.name,
           formName,
+          child,
         });
         markExtensionDirtyByPath(targetExt.absPath);
         addLog('info', res.message);
@@ -2894,14 +2953,22 @@ export const App: React.FC = () => {
         const cats = await window.ideApi.indexSourceSet(targetSet);
         setCategoriesBySet((prev) => ({ ...prev, [targetSet!.name]: cats }));
 
-        // Invalidate details cache for borrowed object in target extension
+        // Refresh details cache for borrowed object in target extension
         const borrowedObjId = `${targetSet.name}:${obj.category}.${obj.name}`;
-        setDetailsCache((prev) => {
-          if (!prev[borrowedObjId]) return prev;
-          const next = { ...prev };
-          delete next[borrowedObjId];
-          return next;
-        });
+        const borrowedObj = cats
+          .find((c) => c.key === obj.category)
+          ?.objects.find((o) => o.name === obj.name);
+        if (borrowedObj) {
+          const freshDetails = await window.ideApi.loadObjectDetails(borrowedObj);
+          setDetailsCache((prev) => ({ ...prev, [borrowedObjId]: freshDetails }));
+        } else {
+          setDetailsCache((prev) => {
+            if (!prev[borrowedObjId]) return prev;
+            const next = { ...prev };
+            delete next[borrowedObjId];
+            return next;
+          });
+        }
 
         // Open borrowed form or module immediately
         if (res.openedFormXmlPath && res.openedModulePath) {
@@ -2913,9 +2980,12 @@ export const App: React.FC = () => {
             false
           );
         } else if (res.openedModulePath) {
+          const title = child?.kind === 'Command'
+            ? `${obj.name}.Команда ${child.name} (${targetExt.name})`
+            : `${obj.name} (${targetExt.name})`;
           await openBslFile(
             res.openedModulePath,
-            `${obj.name} (${targetExt.name})`,
+            title,
             `Расширение «${targetExt.name}»`,
             false
           );
@@ -3518,8 +3588,12 @@ export const App: React.FC = () => {
         ok = res.ok;
         msg = res.message;
         addLog(res.ok ? 'info' : 'error', res.message + (res.log ? `\n${res.log}` : ''));
-        if (res.ok && action === 'dump-xml' && project) {
-          await loadProjectPath(project.rootPath);
+        if (res.ok && action === 'dump-xml') {
+          if (dirPath) {
+            await loadProjectPath(dirPath);
+          } else if (project) {
+            await loadProjectPath(project.rootPath);
+          }
         }
       } finally {
         endTask(`cfg_${action}`, ok, msg);
@@ -3529,10 +3603,16 @@ export const App: React.FC = () => {
   );
 
   useEffect(() => {
-    if (!configMenuOpen) return;
-    const close = () => setConfigMenuOpen(false);
+    if (!configMenuOpen && !fileMenuOpen) return;
+    const close = () => {
+      setConfigMenuOpen(false);
+      setFileMenuOpen(false);
+    };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setConfigMenuOpen(false);
+      if (e.key === 'Escape') {
+        setConfigMenuOpen(false);
+        setFileMenuOpen(false);
+      }
     };
     window.addEventListener('click', close);
     window.addEventListener('keydown', onKey);
@@ -3540,7 +3620,7 @@ export const App: React.FC = () => {
       window.removeEventListener('click', close);
       window.removeEventListener('keydown', onKey);
     };
-  }, [configMenuOpen]);
+  }, [configMenuOpen, fileMenuOpen]);
 
   useEffect(() => {
     const onShortcut = (e: KeyboardEvent) => {
@@ -3588,12 +3668,74 @@ export const App: React.FC = () => {
       <div className="top-menubar">
         <img src="./icon.png" alt="Nexo BSL" className="app-logo-img" title="Nexo BSL" />
         <div className="menu-items">
-          <button onClick={handlePickProject}>Файл</button>
+          <div className="menu-dropdown-wrap" onClick={(e) => e.stopPropagation()}>
+            <button
+              className={fileMenuOpen ? 'active' : ''}
+              onClick={() => {
+                setConfigMenuOpen(false);
+                setFileMenuOpen((o) => !o);
+              }}
+            >
+              Файл
+            </button>
+            {fileMenuOpen && (
+              <div className="onec-ctx-menu onec-ctx-drop cfg-top-menu">
+                <div
+                  className="onec-ctx-item"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    void handlePickProject();
+                  }}
+                >
+                  <FolderOpen size={13} color="#2563eb" />
+                  <span>Открыть папку проекта...</span>
+                </div>
+                <div
+                  className={`onec-ctx-item ${!project || indexing ? 'disabled' : ''}`}
+                  onClick={() => {
+                    if (!project || indexing) return;
+                    setFileMenuOpen(false);
+                    void loadProjectPath(project.rootPath);
+                  }}
+                >
+                  <RefreshCw size={13} />
+                  <span>Обновить (переиндексировать) проект</span>
+                </div>
+                <div className="onec-ctx-sep" />
+                <div
+                  className={`onec-ctx-item ${!activeTab || !isTabDirty(activeTab) ? 'disabled' : ''}`}
+                  onClick={() => {
+                    if (!activeTab || !isTabDirty(activeTab)) return;
+                    setFileMenuOpen(false);
+                    void handleSaveTab(activeTab);
+                  }}
+                >
+                  <Save size={13} />
+                  <span>Сохранить</span>
+                  <span className="onec-ctx-key">Ctrl+S</span>
+                </div>
+                <div className="onec-ctx-sep" />
+                <div
+                  className="onec-ctx-item"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    window.ideApi.openLogsFolder().catch(() => {});
+                  }}
+                >
+                  <Terminal size={13} />
+                  <span>Открыть папку логов</span>
+                </div>
+              </div>
+            )}
+          </div>
           <button onClick={() => activeTab && handleSaveTab(activeTab)}>Сохранить</button>
           <div className="menu-dropdown-wrap" onClick={(e) => e.stopPropagation()}>
             <button
               className={configMenuOpen ? 'active' : ''}
-              onClick={() => setConfigMenuOpen((o) => !o)}
+              onClick={() => {
+                setFileMenuOpen(false);
+                setConfigMenuOpen((o) => !o);
+              }}
             >
               Конфигурация
             </button>
@@ -3642,50 +3784,17 @@ export const App: React.FC = () => {
                 <div className="onec-ctx-sep" />
                 <div
                   className={`onec-ctx-item ${busyTask ? 'disabled' : ''}`}
-                  onClick={() => {
-                    if (busyTask) return;
-                    setConfigMenuOpen(false);
-                    handleExportCfe();
-                  }}
-                >
-                  <FileDown size={13} />
-                  <span>Сохранить расширение в файл (.cfe)...</span>
-                </div>
-                <div
-                  className={`onec-ctx-item ${busyTask ? 'disabled' : ''}`}
-                  onClick={() => {
-                    if (busyTask) return;
-                    setConfigMenuOpen(false);
-                    const ext =
-                      extensionsList.find(
-                        (x) =>
-                          x.name.trim().toLowerCase() ===
-                          oneCSettings.extensionName.trim().toLowerCase()
-                      ) ?? extensionsList[0];
-                    if (ext) {
-                      handleRunExtensionAction(ext, 'load-cfe');
-                    } else {
-                      openExtensionsTab();
-                    }
-                  }}
-                >
-                  <FileUp size={13} />
-                  <span>Загрузить расширение из файла (.cfe)...</span>
-                </div>
-                <div className="onec-ctx-sep" />
-                <div
-                  className={`onec-ctx-item ${busyTask ? 'disabled' : ''}`}
                   onClick={() => !busyTask && handleMainConfigAction('dump-xml')}
                 >
                   <FolderDown size={13} />
-                  <span>Выгрузить конфигурацию в файлы (XML)...</span>
+                  <span>Выгрузить конфигурацию из базы 1С в XML</span>
                 </div>
                 <div
                   className={`onec-ctx-item ${busyTask ? 'disabled' : ''}`}
                   onClick={() => !busyTask && handleMainConfigAction('load-xml')}
                 >
                   <FolderUp size={13} />
-                  <span>Загрузить конфигурацию из файлов (XML)...</span>
+                  <span>Загрузить конфигурацию из XML в базу 1С</span>
                 </div>
                 <div className="onec-ctx-sep" />
                 <div
@@ -4109,22 +4218,31 @@ export const App: React.FC = () => {
           <div className="editor-stage">
             {!activeTab ? (
               <div className="welcome-screen">
-                <div className="welcome-card">
+                <div className="welcome-card" style={{ maxWidth: 540 }}>
                   <h2>Nexo BSL</h2>
                   <p className="muted">
-                    Лёгкая независимая IDE для работы с BSL-модулями, XML-конфигурациями и расширениями
+                    Быстрая IDE для разработки на BSL: XML-конфигурации, расширения (CFE), управляемые формы, Конструктор запросов и встроенный Git.
                   </p>
-                  <div className="welcome-shortcuts">
-                    <div><kbd>Ctrl+P</kbd> Быстрый поиск объекта по имени или синониму</div>
-                    <div><kbd>Ctrl+S</kbd> Сохранить модуль BSL (UTF-8 BOM) или Form.xml</div>
-                    <div>Кнопки сверху: <b>Запустить</b>, <b>Отладка</b>, <b>Расширения</b>, <b>Синтаксис</b></div>
+                  <div className="welcome-shortcuts" style={{ gap: 9, lineHeight: 1.45 }}>
+                    <div>
+                      <b>1. Подключите базу</b> — укажите путь к <code>1cv8.exe</code> и информационной базе в «Настройках 1С».
+                    </div>
+                    <div>
+                      <b>2. Откройте проект или выгрузите XML</b> — откройте папку проекта либо выберите <b>Конфигурация → Выгрузить конфигурацию в файлы</b>. Расширения удобно хранить в отдельных подпапках внутри проекта (<code>ext1</code>, <code>ext2</code>) — редактор найдёт их автоматически.
+                    </div>
+                    <div>
+                      <b>3. Редактируйте и запускайте 1С</b> — изменённые расширения автоматически загрузятся в базу при запуске Предприятия или Отладки.
+                    </div>
                   </div>
-                  <div className="welcome-btns">
-                    <button className="btn-primary-sm" onClick={() => setQuickSearchOpen(true)}>
-                      <Search size={14} /> Найти объект
+                  <div className="welcome-btns" style={{ flexWrap: 'wrap' }}>
+                    <button className="btn-primary-sm" onClick={handlePickProject}>
+                      <FolderOpen size={14} /> Открыть папку проекта
                     </button>
                     <button className="btn-secondary-sm" onClick={() => setSettingsOpen(true)}>
                       <Settings size={14} /> Настройки 1С
+                    </button>
+                    <button className="btn-secondary-sm" onClick={openExtensionsTab}>
+                      <Puzzle size={14} /> Расширения
                     </button>
                   </div>
                 </div>
@@ -4185,6 +4303,7 @@ export const App: React.FC = () => {
                   addLog('info', `Активное расширение для .cfe и запуска: «${ext.name}»`);
                 }}
                 onAddExtensionFolder={handleAddExtensionFolder}
+                onImportCfeToProject={handleImportCfeToProject}
                 onCreateExtension={handleCreateExtension}
                 onCheckModules={handleCheckExtensionModules}
                 onRunExtensionAction={handleRunExtensionAction}

@@ -75,6 +75,7 @@ export interface IndexedObject {
   xmlPath: string;
   dirPath: string;
   isLocked: boolean;
+  isAdopted?: boolean;
 }
 
 export interface CategorySummary {
@@ -382,10 +383,11 @@ export interface ObjectDetails {
   dimensions: MetadataAttributeProps[];
   resources: MetadataAttributeProps[];
   attributes: MetadataAttributeProps[];
-  enumValues?: { name: string; synonym: string }[];
+  enumValues?: { name: string; synonym: string; isAdopted?: boolean }[];
   tabularSections: {
     name: string;
     synonym: string;
+    isAdopted?: boolean;
     attributes: MetadataAttributeProps[];
   }[];
   forms: {
@@ -394,15 +396,18 @@ export interface ObjectDetails {
     formXmlPath: string;
     modulePath: string;
     hasModule: boolean;
+    isAdopted?: boolean;
   }[];
   commands: {
     name: string;
     synonym: string;
     modulePath?: string;
+    isAdopted?: boolean;
   }[];
   templates: {
     name: string;
     synonym: string;
+    isAdopted?: boolean;
   }[];
   modules: {
     label: string;

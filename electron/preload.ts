@@ -111,6 +111,19 @@ export const ideApi = {
     targetExtAbsPath: string;
     targetExtName: string;
     formName?: string;
+    child?: {
+      kind:
+        | 'Attribute'
+        | 'Dimension'
+        | 'Resource'
+        | 'TabularSection'
+        | 'TabularSectionAttribute'
+        | 'EnumValue'
+        | 'Command'
+        | 'Template';
+      name: string;
+      tabularSectionName?: string;
+    };
   }) => ipcRenderer.invoke('ide:borrowObjectToExtension', params),
   listInfobaseExtensions: (settings: OneCSettings) => ipcRenderer.invoke('ide:listInfobaseExtensions', settings),
   runMainConfigAction: (
@@ -123,6 +136,8 @@ export const ideApi = {
     action: ExtensionActionKind,
     payload: { extensionName: string; filePath?: string; dirPath?: string }
   ) => ipcRenderer.invoke('ide:runExtensionAction', settings, action, payload),
+  importCfeToProject: (settings: OneCSettings, cfeFilePath: string, targetParentDir: string) =>
+    ipcRenderer.invoke('ide:importCfeToProject', settings, cfeFilePath, targetParentDir),
   gitGetStatus: (rootPath: string) => ipcRenderer.invoke('ide:gitGetStatus', rootPath),
   gitInit: (rootPath: string) => ipcRenderer.invoke('ide:gitInit', rootPath),
   gitStageFile: (rootPath: string, relPath: string) => ipcRenderer.invoke('ide:gitStageFile', rootPath, relPath),

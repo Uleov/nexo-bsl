@@ -54,7 +54,7 @@ function runGitSpawn(cwd: string, args: string[]): Promise<{ code: number; stdou
   return new Promise((resolve) => {
     const child = spawn(
       'git',
-      ['-c', 'core.quotepath=false', '-c', 'core.safecrlf=false', '-c', 'gc.auto=0', ...args],
+      ['-c', 'core.longpaths=true', '-c', 'core.quotepath=false', '-c', 'core.safecrlf=false', '-c', 'gc.auto=0', ...args],
       { cwd, windowsHide: true }
     );
     let stdout = '';
@@ -91,7 +91,7 @@ async function runGit(
 ): Promise<string> {
   const { stdout } = await execFileAsync(
     'git',
-    ['-c', 'core.quotepath=false', '-c', 'core.safecrlf=false', ...args],
+    ['-c', 'core.longpaths=true', '-c', 'core.quotepath=false', '-c', 'core.safecrlf=false', ...args],
     {
       cwd,
       maxBuffer,
@@ -112,6 +112,9 @@ function translateGitError(raw: string): string {
   const text = cleaned || raw.trim();
   const low = text.toLowerCase();
 
+  if (low.includes('filename too long')) {
+    return 'Слишком длинный путь к файлу (>260 символов). Выполните в консоли: git config --global core.longpaths true или перенесите проект ближе к корню диска (например, C:\\Projects\\ERP).';
+  }
   if (low.includes('index.lock') && (low.includes('file exists') || low.includes('unable to create'))) {
     return 'Репозиторий занят другим процессом Git (обнаружен файл блокировки .git/index.lock). Подождите пару секунд и повторите.';
   }
@@ -242,6 +245,8 @@ export async function gitGetStatus(rootPath: string): Promise<GitStatusResult> {
 export async function gitInitRepo(rootPath: string): Promise<{ ok: boolean; message: string }> {
   try {
     await runGit(rootPath, ['init']);
+    await runGit(rootPath, ['config', 'core.longpaths', 'true']).catch(() => {});
+    await runGit(rootPath, ['config', 'core.quotepath', 'false']).catch(() => {});
     return { ok: true, message: 'Git-репозиторий инициализирован.' };
   } catch (err) {
     return { ok: false, message: formatGitErr(err) };

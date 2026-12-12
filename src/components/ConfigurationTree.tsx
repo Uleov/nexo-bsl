@@ -173,7 +173,20 @@ interface ConfigurationTreeProps {
   onBorrowObjectToExtension?: (
     obj: IndexedObject,
     targetExt: { name: string; absPath: string },
-    formName?: string
+    formName?: string,
+    child?: {
+      kind:
+        | 'Attribute'
+        | 'Dimension'
+        | 'Resource'
+        | 'TabularSection'
+        | 'TabularSectionAttribute'
+        | 'EnumValue'
+        | 'Command'
+        | 'Template';
+      name: string;
+      tabularSectionName?: string;
+    }
   ) => void;
   onRemoveSourceSetFromTree?: (ss: SourceSetInfo) => void;
 }
@@ -240,10 +253,11 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
     y: number;
     ss: SourceSetInfo;
     obj: IndexedObject;
-    kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue';
+    kind: 'Attribute' | 'Dimension' | 'Resource' | 'TabularSection' | 'EnumValue' | 'Command' | 'Template';
     name: string;
     uuid?: string;
     tabularSectionName?: string;
+    borrowSubOpen?: boolean;
   } | null>(null);
   const [focusedCat, setFocusedCat] = useState<{ ss: SourceSetInfo; category: MetadataCategoryKey } | null>(null);
   const [focusedSubFolder, setFocusedSubFolder] = useState<{
@@ -535,9 +549,11 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                 <IconConfigRoot isExtension={isExt} />
                 <span className="tree-label" title={ss.configSynonym}>
                   {ss.configName || ss.name}
-                  <span className="badge-mini">
-                    {isExt ? 'CFE' : ss.path}
-                  </span>
+                  {(isExt || (ss.path && ss.path !== '.')) && (
+                    <span className="badge-mini">
+                      {isExt ? 'CFE' : ss.path}
+                    </span>
+                  )}
                 </span>
                 {ss.isSupportLocked && (
                   <span title="На поддержке">
@@ -727,7 +743,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                 >
                                   {isObjOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                                 </span>
-                                <IconCategory category={cat.key} isExtension={isExt} />
+                                <IconCategory category={cat.key} isExtension={Boolean(obj.isAdopted)} />
                                 <span className="tree-label">{obj.name}</span>
                                 {obj.isLocked && <Lock size={11} className="lock-icon" />}
                               </div>
@@ -1195,7 +1211,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                                 onSelectMetadataAttr(d);
                                               }}
                                               onContextMenu={(e) => {
-                                                if (obj.isLocked || !onDeleteMetadataChildFromTree) return;
+                                                if (!(ss.type === 'CONFIGURATION' && onBorrowObjectToExtension) && (obj.isLocked || !onDeleteMetadataChildFromTree)) return;
                                                 e.preventDefault();
                                                 e.stopPropagation();
                                                 setFocusedCat(null);
@@ -1227,7 +1243,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                               }}
                                             title={`${d.synonym || d.name} — ${d.typeText}`}
                                           >
-                                            <IconDimension />
+                                            <IconDimension isExtension={d.objectBelonging === 'Adopted'} />
                                             <span className="tree-label">
                                               {d.name}
                                               <span className="type-hint">{d.typeText}</span>
@@ -1276,7 +1292,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                                 onSelectMetadataAttr(r);
                                               }}
                                               onContextMenu={(e) => {
-                                                if (obj.isLocked || !onDeleteMetadataChildFromTree) return;
+                                                if (!(ss.type === 'CONFIGURATION' && onBorrowObjectToExtension) && (obj.isLocked || !onDeleteMetadataChildFromTree)) return;
                                                 e.preventDefault();
                                                 e.stopPropagation();
                                                 setFocusedCat(null);
@@ -1308,7 +1324,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                               }}
                                             title={`${r.synonym || r.name} — ${r.typeText}`}
                                           >
-                                            <IconResource />
+                                            <IconResource isExtension={r.objectBelonging === 'Adopted'} />
                                             <span className="tree-label">
                                               {r.name}
                                               <span className="type-hint">{r.typeText}</span>
@@ -1357,7 +1373,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                                 onSelectMetadataAttr(a);
                                               }}
                                               onContextMenu={(e) => {
-                                                if (obj.isLocked || !onDeleteMetadataChildFromTree) return;
+                                                if (!(ss.type === 'CONFIGURATION' && onBorrowObjectToExtension) && (obj.isLocked || !onDeleteMetadataChildFromTree)) return;
                                                 e.preventDefault();
                                                 e.stopPropagation();
                                                 setFocusedCat(null);
@@ -1389,7 +1405,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                               }}
                                             title={`${a.synonym || a.name} — ${a.typeText}`}
                                           >
-                                            <IconAttributePill />
+                                            <IconAttributePill isExtension={a.objectBelonging === 'Adopted'} />
                                             <span className="tree-label">
                                               {a.name}
                                               <span className="type-hint">{a.typeText}</span>
@@ -1434,9 +1450,35 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                               });
                                             }}
                                             onDoubleClick={() => toggle(`ts_item:${obj.id}:${ts.name}`)}
-                                            onContextMenu={(e) =>
-                                              openSubCtx(e, obj, `ts_item:${obj.id}:${ts.name}`, 'Attribute', 'Добавить реквизит', ts.name)
-                                            }
+                                            onContextMenu={(e) => {
+                                              if (ss.type === 'CONFIGURATION' && onBorrowObjectToExtension) {
+                                                e.preventDefault();
+                                                e.stopPropagation();
+                                                setExtCtxMenu(null);
+                                                setCatCtxMenu(null);
+                                                setObjCtxMenu(null);
+                                                setFormCtxMenu(null);
+                                                setSubFolderCtxMenu(null);
+                                                setSelectedTreeChild({
+                                                  key: `ts_item:${obj.id}:${ts.name}`,
+                                                  ss,
+                                                  obj,
+                                                  kind: 'TabularSection',
+                                                  name: ts.name,
+                                                });
+                                                setChildCtxMenu({
+                                                  x: Math.min(e.clientX, window.innerWidth - 260),
+                                                  y: Math.min(e.clientY, window.innerHeight - 120),
+                                                  ss,
+                                                  obj,
+                                                  kind: 'TabularSection',
+                                                  name: ts.name,
+                                                  borrowSubOpen: false,
+                                                });
+                                                return;
+                                              }
+                                              openSubCtx(e, obj, `ts_item:${obj.id}:${ts.name}`, 'Attribute', 'Добавить реквизит', ts.name);
+                                            }}
                                           >
                                             {ts.attributes.length > 0 ? (
                                               <span
@@ -1455,7 +1497,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                             ) : (
                                               <span style={{ display: 'inline-block', width: 16, flexShrink: 0 }} />
                                             )}
-                                            <IconTabularSection />
+                                            <IconTabularSection isExtension={Boolean(ts.isAdopted)} />
                                             <span className="tree-label">{ts.name}</span>
                                           </div>
                                           {(expandedNodes[`ts_item:${obj.id}:${ts.name}`] ?? true) &&
@@ -1485,7 +1527,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                                       onSelectMetadataAttr(ta);
                                                     }}
                                                     onContextMenu={(e) => {
-                                                      if (obj.isLocked || !onDeleteMetadataChildFromTree) return;
+                                                      if (!(ss.type === 'CONFIGURATION' && onBorrowObjectToExtension) && (obj.isLocked || !onDeleteMetadataChildFromTree)) return;
                                                       e.preventDefault();
                                                       e.stopPropagation();
                                                       setFocusedCat(null);
@@ -1519,7 +1561,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                                     }}
                                                   title={ta.typeText}
                                                 >
-                                                  <IconAttributePill />
+                                                  <IconAttributePill isExtension={ta.objectBelonging === 'Adopted'} />
                                                   <span className="tree-label">
                                                     {ta.name}
                                                     <span className="type-hint">{ta.typeText}</span>
@@ -1569,7 +1611,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                                 });
                                               }}
                                               onContextMenu={(e) => {
-                                                if (obj.isLocked || !onDeleteMetadataChildFromTree) return;
+                                                if (!(ss.type === 'CONFIGURATION' && onBorrowObjectToExtension) && (obj.isLocked || !onDeleteMetadataChildFromTree)) return;
                                                 e.preventDefault();
                                                 e.stopPropagation();
                                                 setFocusedCat(null);
@@ -1598,7 +1640,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                                 });
                                               }}
                                           >
-                                            <IconAttributePill />
+                                            <IconAttributePill isExtension={Boolean(ev.isAdopted)} />
                                             <span className="tree-label">{ev.name}</span>
                                           </div>
                                         );
@@ -1683,7 +1725,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                               }}
                                             title={`Свойства формы «${f.name}» (двойной клик — открыть форму)`}
                                           >
-                                            <IconFormNode isExtension={isExt} />
+                                            <IconFormNode isExtension={Boolean(f.isAdopted)} />
                                             <span className="tree-label">{f.name}</span>
                                           </div>
                                         );
@@ -1719,8 +1761,21 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                               );
                                             }
                                           }}
+                                          onContextMenu={(e) => {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            setChildCtxMenu({
+                                              x: Math.min(e.clientX, window.innerWidth - 260),
+                                              y: Math.min(e.clientY, window.innerHeight - 120),
+                                              ss,
+                                              obj,
+                                              kind: 'Command',
+                                              name: cm.name,
+                                              borrowSubOpen: false,
+                                            });
+                                          }}
                                         >
-                                          <IconCommandNode isExtension={isExt} />
+                                          <IconCommandNode isExtension={Boolean(cm.isAdopted)} />
                                           <span className="tree-label">{cm.name}</span>
                                         </div>
                                       ))}
@@ -1741,8 +1796,25 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       icon={<IconTemplateNode />}
                                     >
                                       {details.templates.map((tp) => (
-                                        <div key={tp.name} className="tree-row tree-leaf" style={leafPad(leafDepth)}>
-                                          <IconTemplateNode />
+                                        <div
+                                          key={tp.name}
+                                          className="tree-row tree-leaf"
+                                          style={leafPad(leafDepth)}
+                                          onContextMenu={(e) => {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            setChildCtxMenu({
+                                              x: Math.min(e.clientX, window.innerWidth - 260),
+                                              y: Math.min(e.clientY, window.innerHeight - 120),
+                                              ss,
+                                              obj,
+                                              kind: 'Template',
+                                              name: tp.name,
+                                              borrowSubOpen: false,
+                                            });
+                                          }}
+                                        >
+                                          <IconTemplateNode isExtension={Boolean(tp.isAdopted)} />
                                           <span className="tree-label">{tp.name}</span>
                                         </div>
                                       ))}
@@ -2507,24 +2579,78 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
           )}
         </div>
       )}
-      {childCtxMenu && onDeleteMetadataChildFromTree && !childCtxMenu.obj.isLocked && (
+      {childCtxMenu &&
+        ((childCtxMenu.ss.type === 'CONFIGURATION' && onBorrowObjectToExtension) ||
+          (onDeleteMetadataChildFromTree &&
+            !childCtxMenu.obj.isLocked &&
+            childCtxMenu.kind !== 'Command' &&
+            childCtxMenu.kind !== 'Template')) && (
         <div
           className="onec-ctx-menu"
           style={{ left: childCtxMenu.x, top: childCtxMenu.y }}
           onClick={(e) => e.stopPropagation()}
         >
-          <div
-            className="onec-ctx-item"
-            style={{ color: 'var(--danger-text)' }}
-            onClick={() => {
-              const { obj, ss, kind, name, uuid, tabularSectionName } = childCtxMenu;
-              setChildCtxMenu(null);
-              onDeleteMetadataChildFromTree(obj, ss, kind, name, uuid, tabularSectionName);
-            }}
-          >
-            <Trash2 size={13} /> Удалить
-            <span className="onec-ctx-key">Del</span>
-          </div>
+          {childCtxMenu.ss.type === 'CONFIGURATION' && onBorrowObjectToExtension && (
+            <div
+              className="onec-ctx-item"
+              onMouseEnter={() => setChildCtxMenu((m) => (m ? { ...m, borrowSubOpen: true } : null))}
+            >
+              <Puzzle size={13} color="#ca8a04" /> Добавить в расширение
+              <ChevronRight size={13} style={{ marginLeft: 'auto' }} />
+              {childCtxMenu.borrowSubOpen && (
+                <div className="onec-ctx-menu onec-ctx-submenu">
+                  {borrowableExtensions.length === 0 ? (
+                    <div className="onec-ctx-item disabled">Нет локальных расширений</div>
+                  ) : (
+                    borrowableExtensions.map((ext) => (
+                      <div
+                        key={ext.absPath}
+                        className="onec-ctx-item"
+                        onClick={() => {
+                          const { obj, kind, name, tabularSectionName } = childCtxMenu;
+                          setChildCtxMenu(null);
+                          const borrowKind =
+                            kind === 'Attribute' && tabularSectionName
+                              ? 'TabularSectionAttribute'
+                              : kind;
+                          onBorrowObjectToExtension(obj, ext, undefined, {
+                            kind: borrowKind,
+                            name,
+                            tabularSectionName,
+                          });
+                        }}
+                      >
+                        <IconConfigRoot isExtension={true} /> {ext.name}
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+          {onDeleteMetadataChildFromTree &&
+            !childCtxMenu.obj.isLocked &&
+            childCtxMenu.kind !== 'Command' &&
+            childCtxMenu.kind !== 'Template' && (
+              <>
+                {childCtxMenu.ss.type === 'CONFIGURATION' && onBorrowObjectToExtension && (
+                  <div className="onec-ctx-sep" />
+                )}
+                <div
+                  className="onec-ctx-item"
+                  style={{ color: 'var(--danger-text)' }}
+                  onClick={() => {
+                    const { obj, ss, kind, name, uuid, tabularSectionName } = childCtxMenu;
+                    setChildCtxMenu(null);
+                    if (kind === 'Command' || kind === 'Template') return;
+                    onDeleteMetadataChildFromTree(obj, ss, kind, name, uuid, tabularSectionName);
+                  }}
+                >
+                  <Trash2 size={13} /> Удалить
+                  <span className="onec-ctx-key">Del</span>
+                </div>
+              </>
+            )}
         </div>
       )}
       {subFolderCtxMenu && onAddMetadataChildToObj && (

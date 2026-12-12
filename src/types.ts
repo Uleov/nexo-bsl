@@ -75,6 +75,7 @@ export interface IndexedObject {
   xmlPath: string;
   dirPath: string;
   isLocked: boolean;
+  isAdopted?: boolean;
 }
 
 export interface CategorySummary {
@@ -367,10 +368,11 @@ export interface ObjectDetails {
   dimensions: MetadataAttributeProps[];
   resources: MetadataAttributeProps[];
   attributes: MetadataAttributeProps[];
-  enumValues?: { name: string; synonym: string }[];
+  enumValues?: { name: string; synonym: string; isAdopted?: boolean }[];
   tabularSections: {
     name: string;
     synonym: string;
+    isAdopted?: boolean;
     attributes: MetadataAttributeProps[];
   }[];
   forms: {
@@ -379,15 +381,18 @@ export interface ObjectDetails {
     formXmlPath: string;
     modulePath: string;
     hasModule: boolean;
+    isAdopted?: boolean;
   }[];
   commands: {
     name: string;
     synonym: string;
     modulePath?: string;
+    isAdopted?: boolean;
   }[];
   templates: {
     name: string;
     synonym: string;
+    isAdopted?: boolean;
   }[];
   modules: {
     label: string;
@@ -829,6 +834,19 @@ declare global {
         targetExtAbsPath: string;
         targetExtName: string;
         formName?: string;
+        child?: {
+          kind:
+            | 'Attribute'
+            | 'Dimension'
+            | 'Resource'
+            | 'TabularSection'
+            | 'TabularSectionAttribute'
+            | 'EnumValue'
+            | 'Command'
+            | 'Template';
+          name: string;
+          tabularSectionName?: string;
+        };
       }) => Promise<{
         ok: boolean;
         alreadyExisted: boolean;
@@ -852,6 +870,11 @@ declare global {
         action: ExtensionActionKind,
         payload: { extensionName: string; filePath?: string; dirPath?: string }
       ) => Promise<RunnerResult>;
+      importCfeToProject: (
+        settings: OneCSettings,
+        cfeFilePath: string,
+        targetParentDir: string
+      ) => Promise<RunnerResult & { targetDir?: string; extensionName?: string }>;
       gitGetStatus: (rootPath: string) => Promise<GitStatusResult>;
       gitInit: (rootPath: string) => Promise<{ ok: boolean; message: string }>;
       gitStageFile: (rootPath: string, relPath: string) => Promise<{ ok: boolean; message?: string }>;

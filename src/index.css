@@ -523,52 +523,73 @@ input:focus, select:focus, textarea:focus {
 
 .right-switcher {
   display: flex;
-  align-items: center;
-  gap: 2px;
-  height: 36px;
-  padding: 0 6px;
-  background: var(--bg-panel);
-  border-bottom: none;
+  align-items: stretch;
+  gap: 0;
+  height: 34px;
+  padding: 0 4px 0 0;
+  background: var(--bg-bar);
+  box-shadow: inset 0 -1px 0 var(--border);
   flex-shrink: 0;
 }
 
 .right-switcher button {
   flex: 1;
-  height: 26px;
-  border-radius: 6px;
-  font-size: 11.5px;
-  font-weight: 600;
+  height: 100%;
+  border-radius: 0;
+  font-size: 12px;
+  font-weight: 500;
   color: var(--text-muted);
-  border: 1px solid transparent;
+  border: none;
+  border-left: 1px solid transparent;
+  border-right: 1px solid transparent;
+  background: transparent;
   transition: background 0.12s ease, color 0.12s ease;
 }
 
 .right-switcher button:hover {
-  background: var(--bg-hover);
+  background: rgba(0, 0, 0, 0.04);
   color: var(--text-main);
 }
 
+.theme-dark .right-switcher button:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
 .right-switcher button.active {
+  position: relative;
+  z-index: 1;
   color: var(--text-main);
-  background: rgba(53, 116, 240, 0.12);
-  border-color: rgba(53, 116, 240, 0.28);
+  background: var(--bg-panel);
+  border-left-color: var(--border);
+  border-right-color: var(--border);
+}
+
+.right-switcher button.active:first-child {
+  border-left-color: transparent;
 }
 
 .theme-dark .right-switcher button.active {
   color: var(--text-main);
-  background: rgba(53, 116, 240, 0.22);
-  border-color: rgba(53, 116, 240, 0.42);
+  background: var(--bg-panel);
+  border-left-color: var(--border);
+  border-right-color: var(--border);
+}
+
+.theme-dark .right-switcher button.active:first-child {
+  border-left-color: transparent;
 }
 
 .right-switcher button.right-collapse-btn {
   flex: 0 0 26px;
   height: 26px;
+  align-self: center;
+  margin: 0 2px 0 4px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--text-muted);
   border: none;
-  border-radius: 6px;
+  border-radius: 5px;
 }
 
 .right-switcher button.right-collapse-btn:hover {
@@ -798,48 +819,68 @@ input:focus, select:focus, textarea:focus {
 }
 
 .editor-tabs-bar {
-  height: 36px;
+  height: 34px;
   display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0 8px;
-  background: var(--bg-editor);
-  border-bottom: none;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+  background: var(--bg-bar);
+  box-shadow: inset 0 -1px 0 var(--border);
   overflow-x: auto;
   flex-shrink: 0;
 }
 
 .editor-tab {
-  height: 26px;
+  height: 100%;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 10px;
-  border-radius: 7px;
-  border: 1px solid transparent;
+  padding: 0 12px;
+  border-radius: 0;
+  border: none;
+  border-left: 1px solid transparent;
+  border-right: 1px solid transparent;
   font-size: 12px;
   font-weight: 500;
   color: var(--text-muted);
+  background: transparent;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  transition: background 0.12s ease, color 0.12s ease;
 }
 
 .editor-tab:hover {
-  background: var(--bg-hover);
+  background: rgba(0, 0, 0, 0.04);
   color: var(--text-main);
+}
+
+.theme-dark .editor-tab:hover {
+  background: rgba(255, 255, 255, 0.05);
 }
 
 .editor-tab.active {
-  background: rgba(53, 116, 240, 0.12);
-  border-color: rgba(53, 116, 240, 0.3);
+  position: relative;
+  z-index: 1;
+  background: var(--bg-editor);
+  border-left-color: var(--border);
+  border-right-color: var(--border);
   color: var(--text-main);
+  font-weight: 500;
+}
+
+.editor-tab.active:first-child {
+  border-left-color: transparent;
 }
 
 .theme-dark .editor-tab.active {
-  background: rgba(53, 116, 240, 0.22);
-  border-color: rgba(53, 116, 240, 0.45);
-  color: #eef2ff;
+  background: var(--bg-editor);
+  border-left-color: var(--border);
+  border-right-color: var(--border);
+  color: #f0f2f7;
+}
+
+.theme-dark .editor-tab.active:first-child {
+  border-left-color: transparent;
 }
 
 .dirty-dot {

@@ -30,6 +30,7 @@ import { loadFormModel, saveFormModel } from './formXml';
 import {
   exportExtensionToCfe,
   ExtensionActionKind,
+  importCfeToProject,
   launchOneCEnterprise,
   listInfobaseExtensions,
   MainConfigActionKind,
@@ -496,6 +497,13 @@ function registerIpc(): void {
       payload: { extensionName: string; filePath?: string; dirPath?: string }
     ) => {
       return runExtensionAction(settings, action, payload);
+    }
+  );
+
+  ipcMain.handle(
+    'ide:importCfeToProject',
+    async (_e, settings: OneCSettings, cfeFilePath: string, targetParentDir: string) => {
+      return importCfeToProject(settings, cfeFilePath, targetParentDir);
     }
   );
 

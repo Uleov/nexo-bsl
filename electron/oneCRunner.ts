@@ -678,3 +678,84 @@ export async function runExtensionAction(
     };
   }
 }
+
+export async function importCfeToProject(
+  settings: OneCSettings,
+  cfeFilePath: string,
+  targetParentDir: string
+): Promise<RunnerResult & { targetDir?: string; extensionName?: string }> {
+  const t0 = Date.now();
+  try {
+    const exe = validatePlatformExe(settings);
+    const connArgs = buildConnectionArgs(settings);
+    if (!cfeFilePath || !fs.existsSync(cfeFilePath)) {
+      throw new Error('Файл .cfe не найден.');
+    }
+    if (!targetParentDir) {
+      throw new Error('Не указана папка проекта для распаковки расширения.');
+    }
+
+    const rawBase = path.basename(cfeFilePath, path.extname(cfeFilePath));
+    let extName = rawBase.replace(/[^А-Яа-яЁёA-Za-z0-9_]/g, '_').replace(/^_+/, '');
+    if (!extName || /^[0-9]/.test(extName)) extName = `Расш_${extName || '1'}`;
+
+    let targetDir = path.join(targetParentDir, extName);
+    let suffix = 2;
+    while (fs.existsSync(targetDir)) {
+      targetDir = path.join(targetParentDir, `${extName}_${suffix++}`);
+    }
+    await fsp.mkdir(targetDir, { recursive: true });
+
+    // 1. Load .cfe into infobase
+    const loadRes = await run1Cv8Batch(exe, [
+      'DESIGNER',
+      ...connArgs,
+      '/LoadCfg',
+      cfeFilePath,
+      '-Extension',
+      extName,
+    ]);
+    if (loadRes.code !== 0) {
+      await fsp.rm(targetDir, { recursive: true, force: true }).catch(() => {});
+      return {
+        ok: false,
+        message: `Ошибка загрузки файла ${path.basename(cfeFilePath)} в базу для распаковки`,
+        log: loadRes.logText,
+        durationMs: Date.now() - t0,
+      };
+    }
+
+    // 2. Dump extension to XML folder inside the project
+    const dumpRes = await run1Cv8Batch(exe, [
+      'DESIGNER',
+      ...connArgs,
+      '/DumpConfigToFiles',
+      targetDir,
+      '-Extension',
+      extName,
+    ]);
+    if (dumpRes.code !== 0) {
+      return {
+        ok: false,
+        message: `Расширение «${extName}» загружено, но ошибка распаковки в XML (${targetDir})`,
+        log: [loadRes.logText, dumpRes.logText].filter(Boolean).join('\n'),
+        durationMs: Date.now() - t0,
+      };
+    }
+
+    return {
+      ok: true,
+      message: `Расширение «${extName}» импортировано в проект: ${targetDir}`,
+      log: [loadRes.logText, dumpRes.logText].filter(Boolean).join('\n'),
+      durationMs: Date.now() - t0,
+      targetDir,
+      extensionName: extName,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : String(err),
+      durationMs: Date.now() - t0,
+    };
+  }
+}

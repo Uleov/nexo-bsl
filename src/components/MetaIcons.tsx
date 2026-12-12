@@ -34,14 +34,15 @@ export const IconCommonFolder: React.FC = () => (
   </svg>
 );
 
-export const IconAttributePill: React.FC = () => (
+export const IconAttributePill: React.FC<{ isExtension?: boolean }> = ({ isExtension }) => (
   <svg width="16" height="16" viewBox="0 0 16 16" className="meta-svg">
     <rect x="2" y="6" width="12" height="4" rx="2" fill="#93c5fd" stroke="#3b5998" strokeWidth="0.9" />
     <line x1="4" y1="7.2" x2="12" y2="7.2" stroke="#e0f2fe" strokeWidth="0.8" />
+    {isExtension && <PuzzleOverlay />}
   </svg>
 );
 
-export const IconTabularSection: React.FC = () => (
+export const IconTabularSection: React.FC<{ isExtension?: boolean }> = ({ isExtension }) => (
   <svg width="16" height="16" viewBox="0 0 16 16" className="meta-svg">
     <rect x="2" y="2.5" width="12" height="11" fill="#ffffff" stroke="#475569" strokeWidth="0.9" />
     <rect x="2" y="2.5" width="12" height="3" fill="#6488b4" stroke="#475569" strokeWidth="0.8" />
@@ -49,19 +50,21 @@ export const IconTabularSection: React.FC = () => (
     <line x1="10" y1="5.5" x2="10" y2="13.5" stroke="#94a3b8" strokeWidth="0.8" />
     <line x1="2" y1="8.2" x2="14" y2="8.2" stroke="#cbd5e1" strokeWidth="0.8" />
     <line x1="2" y1="10.8" x2="14" y2="10.8" stroke="#cbd5e1" strokeWidth="0.8" />
+    {isExtension && <PuzzleOverlay />}
   </svg>
 );
 
-export const IconDimension: React.FC = () => (
+export const IconDimension: React.FC<{ isExtension?: boolean }> = ({ isExtension }) => (
   <svg width="16" height="16" viewBox="0 0 16 16" className="meta-svg">
     <path d="M5,2 V11 H14" fill="none" stroke="#475569" strokeWidth="1.2" />
     <path d="M5,2 L3.5,4.2 M5,2 L6.5,4.2" fill="none" stroke="#475569" strokeWidth="1" />
     <path d="M14,11 L11.8,9.5 M14,11 L11.8,12.5" fill="none" stroke="#475569" strokeWidth="1" />
     <circle cx="5" cy="11" r="1.8" fill="#dc2626" stroke="#7f1d1d" strokeWidth="0.6" />
+    {isExtension && <PuzzleOverlay />}
   </svg>
 );
 
-export const IconResource: React.FC = () => (
+export const IconResource: React.FC<{ isExtension?: boolean }> = ({ isExtension }) => (
   <svg width="16" height="16" viewBox="0 0 16 16" className="meta-svg">
     <polygon
       points="5,3 11,3 12.5,5.5 12.5,12.5 5,12.5 3.5,10 3.5,5"
@@ -71,6 +74,7 @@ export const IconResource: React.FC = () => (
     />
     <polyline points="4,5.5 10.5,5.5 12.5,3.5" fill="none" stroke="#bbf7d0" strokeWidth="0.8" />
     <line x1="10.5" y1="5.5" x2="10.5" y2="12.5" stroke="#16a34a" strokeWidth="0.8" />
+    {isExtension && <PuzzleOverlay />}
   </svg>
 );
 
@@ -95,12 +99,13 @@ export const IconCommandNode: React.FC<{ isExtension?: boolean }> = ({ isExtensi
   </svg>
 );
 
-export const IconTemplateNode: React.FC = () => (
+export const IconTemplateNode: React.FC<{ isExtension?: boolean }> = ({ isExtension }) => (
   <svg width="16" height="16" viewBox="0 0 16 16" className="meta-svg">
     <rect x="2" y="2.5" width="12" height="11" fill="#ffffff" stroke="#475569" strokeWidth="0.9" />
     <rect x="4.5" y="5" width="7" height="6" fill="none" stroke="#dc2626" strokeWidth="0.9" strokeDasharray="1.5,1" />
     <line x1="6" y1="7.2" x2="10" y2="7.2" stroke="#64748b" strokeWidth="0.9" />
     <line x1="6" y1="9.2" x2="10" y2="9.2" stroke="#64748b" strokeWidth="0.9" />
+    {isExtension && <PuzzleOverlay />}
   </svg>
 );
 

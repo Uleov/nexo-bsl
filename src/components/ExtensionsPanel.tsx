@@ -27,6 +27,7 @@ interface ExtensionsPanelProps {
   onOpenExtensionInTree: (ext: ExtensionListEntry) => void;
   onSetActiveExtension: (ext: ExtensionListEntry) => void;
   onAddExtensionFolder: () => void;
+  onImportCfeToProject: () => void;
   onCreateExtension: (params: {
     parentDir: string;
     folderName: string;
@@ -51,6 +52,7 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
   onOpenExtensionInTree,
   onSetActiveExtension,
   onAddExtensionFolder,
+  onImportCfeToProject,
   onCreateExtension,
   onCheckModules,
   onRunExtensionAction,
@@ -65,7 +67,6 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
     ext: ExtensionListEntry;
     subOpen: boolean;
   } | null>(null);
-  const [cfgToolbarOpen, setCfgToolbarOpen] = useState(false);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('Расширение1');
@@ -82,7 +83,6 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
   useEffect(() => {
     const close = () => {
       setCtxMenu(null);
-      setCfgToolbarOpen(false);
       setAddMenuOpen(false);
     };
     window.addEventListener('click', close);
@@ -148,76 +148,6 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
           <FolderOpen size={13} /> Открыть в дереве
         </button>
 
-        <div className="ext-tb-dropdown-wrap">
-          <button
-            className="ext-btn"
-            disabled={!selectedExt}
-            onClick={() => setCfgToolbarOpen((o) => !o)}
-          >
-            Конфигурация ▾
-          </button>
-          {cfgToolbarOpen && selectedExt && (
-            <div className="onec-ctx-menu onec-ctx-drop">
-              <div
-                className="onec-ctx-item"
-                onClick={() => {
-                  setCfgToolbarOpen(false);
-                  onRunExtensionAction(selectedExt, 'load-cfe');
-                }}
-              >
-                <FileUp size={13} color="#3b82f6" /> Загрузить расширение из файла (.cfe)...
-              </div>
-              <div
-                className="onec-ctx-item"
-                onClick={() => {
-                  setCfgToolbarOpen(false);
-                  onRunExtensionAction(selectedExt, selectedExt.xmlPath ? 'load-and-dump-cfe' : 'dump-cfe');
-                }}
-              >
-                <FileDown size={13} /> Выгрузить расширение в файл (.cfe)...
-              </div>
-              <div className="onec-ctx-sep" />
-              <div
-                className="onec-ctx-item"
-                onClick={() => {
-                  setCfgToolbarOpen(false);
-                  onRunExtensionAction(selectedExt, 'load-xml', true);
-                }}
-              >
-                <FolderUp size={13} color="#3b82f6" /> Загрузить расширение из файлов (XML)...
-              </div>
-              <div
-                className="onec-ctx-item"
-                onClick={() => {
-                  setCfgToolbarOpen(false);
-                  onRunExtensionAction(selectedExt, 'dump-xml');
-                }}
-              >
-                <FolderDown size={13} /> Выгрузить расширение в файлы (XML)...
-              </div>
-              <div className="onec-ctx-sep" />
-              <div
-                className="onec-ctx-item"
-                onClick={() => {
-                  setCfgToolbarOpen(false);
-                  onCheckModules(selectedExt);
-                }}
-              >
-                <CheckCircle2 size={13} color="#16a34a" /> Проверка модулей (BSL)
-              </div>
-              <div
-                className="onec-ctx-item"
-                onClick={() => {
-                  setCfgToolbarOpen(false);
-                  onRunExtensionAction(selectedExt, 'check-config');
-                }}
-              >
-                <ShieldAlert size={13} color="#ca8a04" /> Проверка конфигурации (1cv8)
-              </div>
-            </div>
-          )}
-        </div>
-
         <button
           className="ext-btn ext-btn-danger"
           disabled={!selectedExt}
@@ -239,10 +169,9 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
             <button
               className="ext-btn ext-btn-primary"
               onClick={() => {
-                setCfgToolbarOpen(false);
                 setAddMenuOpen((o) => !o);
               }}
-              title="Создать новое расширение или подключить существующую папку"
+              title="Создать новое расширение, подключить папку или загрузить из .cfe / XML"
             >
               <Plus size={14} /> Добавить ▾
             </button>
@@ -255,7 +184,16 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                     openCreateModal();
                   }}
                 >
-                  <Sparkles size={13} color="#3b82f6" /> Создать новое расширение (CFE)...
+                  <Sparkles size={13} color="#3b82f6" /> Создать новое расширение (CFE)
+                </div>
+                <div
+                  className="onec-ctx-item"
+                  onClick={() => {
+                    setAddMenuOpen(false);
+                    onImportCfeToProject();
+                  }}
+                >
+                  <FileUp size={13} color="#3b82f6" /> Импортировать файл (.cfe) в проект
                 </div>
                 <div
                   className="onec-ctx-item"
@@ -264,12 +202,25 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                     onAddExtensionFolder();
                   }}
                 >
-                  <FolderPlus size={13} color="#16a34a" /> Открыть существующую папку...
+                  <FolderPlus size={13} color="#16a34a" /> Подключить папку с файлами (XML)
                 </div>
               </div>
             )}
           </div>
         </div>
+      </div>
+
+      {/* Helpful project structure hint */}
+      <div
+        style={{
+          padding: '6px 14px',
+          fontSize: 12,
+          color: 'var(--text-muted)',
+          borderBottom: '1px solid var(--border)',
+          background: 'var(--bg-bar)',
+        }}
+      >
+        Совет: выгружайте расширения в отдельные подпапки внутри папки проекта (например, <code>ext1</code>, <code>ext2</code>) — Nexo BSL автоматически найдёт их и покажет все вместе в этом списке.
       </div>
 
       {/* Modern Clean Table */}
@@ -303,7 +254,6 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                     e.preventDefault();
                     e.stopPropagation();
                     setSelectedId(ext.id);
-                    setCfgToolbarOpen(false);
                     setCtxMenu({
                       x: Math.min(e.clientX, window.innerWidth - 480),
                       y: Math.min(e.clientY, window.innerHeight - 320),
@@ -316,7 +266,6 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                     <div className="ext-name-cell">
                       <IconConfigRoot isExtension={true} />
                       <span className="ext-name-text">{ext.name}</span>
-                      {isCurrentTarget && <span className="ext-active-badge">активно для .cfe</span>}
                       {ext.inDatabase && <span className="ext-db-badge">в базе</span>}
                     </div>
                   </td>
@@ -447,7 +396,7 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
               onRunExtensionAction(target, 'delete-ext');
             }}
           >
-            <Trash2 size={13} color="#dc2626" /> Удалить
+            <Trash2 size={13} color="var(--danger-text)" /> Удалить
             <span className="onec-ctx-key">Del</span>
           </div>
 
@@ -467,41 +416,29 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                   onClick={() => {
                     const target = ctxMenu.ext;
                     setCtxMenu(null);
-                    onRunExtensionAction(target, 'load-cfe');
-                  }}
-                >
-                  <FileUp size={13} color="#2563eb" /> Загрузить расширение из файла (.cfe)...
-                </div>
-                <div
-                  className="onec-ctx-item"
-                  onClick={() => {
-                    const target = ctxMenu.ext;
-                    setCtxMenu(null);
                     onRunExtensionAction(target, target.xmlPath ? 'load-and-dump-cfe' : 'dump-cfe');
                   }}
                 >
-                  <FileDown size={13} /> Выгрузить расширение в файл (.cfe)...
+                  <FileDown size={13} /> Собрать и сохранить в файл (.cfe)
                 </div>
                 <div className="onec-ctx-sep" />
                 <div
                   className="onec-ctx-item"
                   onClick={() => {
-                    const target = ctxMenu.ext;
                     setCtxMenu(null);
-                    onRunExtensionAction(target, 'load-xml', true);
+                    onImportCfeToProject();
                   }}
                 >
-                  <FolderUp size={13} color="#2563eb" /> Загрузить расширение из файлов (XML)...
+                  <FileUp size={13} color="#2563eb" /> Загрузить из файла (.cfe) в проект
                 </div>
                 <div
                   className="onec-ctx-item"
                   onClick={() => {
-                    const target = ctxMenu.ext;
                     setCtxMenu(null);
-                    onRunExtensionAction(target, 'dump-xml');
+                    onAddExtensionFolder();
                   }}
                 >
-                  <FolderDown size={13} /> Выгрузить расширение в файлы (XML)...
+                  <FolderPlus size={13} color="#16a34a" /> Загрузить из файлов (XML) в проект
                 </div>
                 <div className="onec-ctx-sep" />
                 <div
@@ -529,16 +466,6 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
           </div>
 
           <div className="onec-ctx-sep" />
-          <div
-            className="onec-ctx-item"
-            onClick={() => {
-              const target = ctxMenu.ext;
-              setCtxMenu(null);
-              onSetActiveExtension(target);
-            }}
-          >
-            <IconConfigRoot isExtension={true} /> Выбрать для авто-выгрузки (.cfe)
-          </div>
           <div
             className="onec-ctx-item"
             onClick={() => {

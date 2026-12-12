@@ -239,12 +239,29 @@ async function getGitBranch(rootPath: string): Promise<string | null> {
   }
 }
 
+async function checkXmlAdopted(xmlPath: string): Promise<boolean> {
+  try {
+    let chunk = await readHead(xmlPath, 32768);
+    let propsStart = chunk.indexOf('<Properties>');
+    if (propsStart === -1) {
+      chunk = await fsp.readFile(xmlPath, 'utf8');
+      propsStart = chunk.indexOf('<Properties>');
+    }
+    if (propsStart === -1) return false;
+    const propsSlice = chunk.slice(propsStart, propsStart + 1024);
+    return /<ObjectBelonging>\s*Adopted\s*<\/ObjectBelonging>/i.test(propsSlice);
+  } catch {
+    return false;
+  }
+}
+
 async function parseConfigHeader(absPath: string): Promise<{
   configName: string;
   configSynonym: string;
   vendor: string;
   version: string;
   isSupportLocked: boolean;
+  isExtension: boolean;
 }> {
   const cfgXml = path.join(absPath, 'Configuration.xml');
   if (!(await exists(cfgXml))) {
@@ -254,16 +271,20 @@ async function parseConfigHeader(absPath: string): Promise<{
       vendor: '',
       version: '',
       isSupportLocked: false,
+      isExtension: false,
     };
   }
-  const head = await readHead(cfgXml, 8192);
+  const head = await readHead(cfgXml, 16384);
   const configName = extractTagValue(head, 'Name') || path.basename(absPath);
   const configSynonym = extractSynonymFromHead(head) || configName;
   const vendor = extractTagValue(head, 'Vendor');
   const version = extractTagValue(head, 'Version');
+  const isExtension =
+    /<ConfigurationExtensionPurpose>/i.test(head) ||
+    /<ObjectBelonging>\s*Adopted\s*<\/ObjectBelonging>/i.test(head);
   const hasParentCfg = await exists(path.join(absPath, 'Ext', 'ParentConfigurations.bin'));
   const isSupportLocked = Boolean(hasParentCfg || (vendor && vendor.includes('1С')));
-  return { configName, configSynonym, vendor, version, isSupportLocked };
+  return { configName, configSynonym, vendor, version, isSupportLocked, isExtension };
 }
 
 export async function openProject(rootPath: string): Promise<ProjectInfo> {
@@ -281,10 +302,10 @@ export async function openProject(rootPath: string): Promise<ProjectInfo> {
         if (!entry.path) continue;
         const absPath = path.resolve(rootPath, entry.path);
         if (!(await exists(absPath))) continue;
-        const header = await parseConfigHeader(absPath);
+        const { isExtension, ...header } = await parseConfigHeader(absPath);
         sourceSets.push({
           name: entry.name || entry.path,
-          type: entry.type === 'EXTENSION' ? 'EXTENSION' : 'CONFIGURATION',
+          type: entry.type === 'EXTENSION' || isExtension ? 'EXTENSION' : 'CONFIGURATION',
           path: entry.path,
           absPath,
           ...header,
@@ -297,10 +318,10 @@ export async function openProject(rootPath: string): Promise<ProjectInfo> {
     const candidates = [rootPath, path.join(rootPath, 'src')];
     for (const c of candidates) {
       if (await exists(path.join(c, 'Configuration.xml'))) {
-        const header = await parseConfigHeader(c);
+        const { isExtension, ...header } = await parseConfigHeader(c);
         sourceSets.push({
           name: c === rootPath ? 'main' : 'src',
-          type: 'CONFIGURATION',
+          type: isExtension ? 'EXTENSION' : 'CONFIGURATION',
           path: path.relative(rootPath, c) || '.',
           absPath: c,
           ...header,
@@ -342,20 +363,26 @@ export async function indexSourceSet(sourceSet: SourceSetInfo): Promise<Category
       if (await exists(catDir)) {
         const entries = await fsp.readdir(catDir, { withFileTypes: true });
         const xmlFiles = entries.filter((e) => e.isFile() && e.name.endsWith('.xml'));
-        objects = xmlFiles.map((f) => {
-          const baseName = f.name.slice(0, -4);
-          return {
-            id: `${sourceSet.name}:${cat.key}.${baseName}`,
-            sourceSetName: sourceSet.name,
-            category: cat.key,
-            categoryLabel: cat.label,
-            name: baseName,
-            synonym: humanizeCamelCase(baseName),
-            xmlPath: path.join(catDir, f.name),
-            dirPath: path.join(catDir, baseName),
-            isLocked: sourceSet.isSupportLocked,
-          } satisfies IndexedObject;
-        });
+        objects = await Promise.all(
+          xmlFiles.map(async (f) => {
+            const baseName = f.name.slice(0, -4);
+            const xmlPath = path.join(catDir, f.name);
+            const isAdopted =
+              sourceSet.type === 'EXTENSION' ? await checkXmlAdopted(xmlPath) : false;
+            return {
+              id: `${sourceSet.name}:${cat.key}.${baseName}`,
+              sourceSetName: sourceSet.name,
+              category: cat.key,
+              categoryLabel: cat.label,
+              name: baseName,
+              synonym: humanizeCamelCase(baseName),
+              xmlPath,
+              dirPath: path.join(catDir, baseName),
+              isLocked: sourceSet.isSupportLocked,
+              isAdopted,
+            } satisfies IndexedObject;
+          })
+        );
         objects.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
       }
 
@@ -412,6 +439,7 @@ export async function loadObjectDetails(obj: IndexedObject): Promise<ObjectDetai
             details.enumValues!.push({
               name: evName,
               synonym: extractRuText(props?.Synonym) || evName,
+              isAdopted: props?.ObjectBelonging === 'Adopted',
             });
           }
         }
@@ -448,6 +476,7 @@ export async function loadObjectDetails(obj: IndexedObject): Promise<ObjectDetai
           details.tabularSections.push({
             name: tName,
             synonym: extractRuText(props?.Synonym) || tName,
+            isAdopted: props?.ObjectBelonging === 'Adopted',
             attributes: tAttrs,
           });
         }
@@ -461,13 +490,21 @@ export async function loadObjectDetails(obj: IndexedObject): Promise<ObjectDetai
             name: cName,
             synonym: extractRuText(props?.Synonym) || cName,
             modulePath: (await exists(cmdModPath)) ? cmdModPath : undefined,
+            isAdopted: props?.ObjectBelonging === 'Adopted',
           });
         }
 
         const tpls = Array.isArray(childObjects.Template) ? childObjects.Template : [];
         for (const tpl of tpls) {
           const tName = typeof tpl === 'string' ? tpl : String((tpl as Record<string, unknown>)?.Properties ? ((tpl as Record<string, unknown>).Properties as Record<string, unknown>).Name : '');
-          if (tName) details.templates.push({ name: tName, synonym: tName });
+          if (tName) {
+            let isAdopted = false;
+            const tplMetaXml = path.join(obj.dirPath, 'Templates', `${tName}.xml`);
+            if (await exists(tplMetaXml)) {
+              isAdopted = await checkXmlAdopted(tplMetaXml);
+            }
+            details.templates.push({ name: tName, synonym: tName, isAdopted });
+          }
         }
 
         // HTTPService: URLTemplate -> Method
@@ -639,13 +676,15 @@ export async function loadObjectDetails(obj: IndexedObject): Promise<ObjectDetai
       const modulePath = path.join(formsDir, e.name, 'Ext', 'Form', 'Module.bsl');
       const formMetaXml = path.join(formsDir, `${e.name}.xml`);
       let synonym = e.name;
+      let isAdopted = false;
       if (await exists(formMetaXml)) {
         try {
-          const head = await readHead(formMetaXml, 1500);
+          const head = await readHead(formMetaXml, 4096);
           synonym = extractSynonymFromHead(head) || e.name;
         } catch {
           // ignore
         }
+        isAdopted = await checkXmlAdopted(formMetaXml);
       }
       if (await exists(formXmlPath)) {
         details.forms.push({
@@ -654,6 +693,7 @@ export async function loadObjectDetails(obj: IndexedObject): Promise<ObjectDetai
           formXmlPath,
           modulePath,
           hasModule: await exists(modulePath),
+          isAdopted,
         });
       }
     }
@@ -671,6 +711,7 @@ export async function loadObjectDetails(obj: IndexedObject): Promise<ObjectDetai
         formXmlPath,
         modulePath,
         hasModule: await exists(modulePath),
+        isAdopted: obj.isAdopted,
       });
     }
   }
