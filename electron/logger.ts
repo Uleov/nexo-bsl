@@ -34,13 +34,22 @@ export function maskSensitiveArgs(args: string[]): string[] {
   return out;
 }
 
+function formatLocalTimestamp(d = new Date()): string {
+  const pad = (n: number, len = 2) => String(n).padStart(len, '0');
+  const offsetMin = -d.getTimezoneOffset();
+  const sign = offsetMin >= 0 ? '+' : '-';
+  const absMin = Math.abs(offsetMin);
+  const tz = `${sign}${pad(Math.floor(absMin / 60))}:${pad(absMin % 60)}`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)} ${tz}`;
+}
+
 export function buildDiagnosticHeader(appVersion: string, extraContext?: Record<string, unknown>): string {
   const totalGb = (os.totalmem() / 1024 ** 3).toFixed(1);
   const freeGb = (os.freemem() / 1024 ** 3).toFixed(1);
   const lines = [
     '============================================================',
     `Nexo BSL Diagnostic Log`,
-    `Exported at: ${new Date().toISOString()}`,
+    `Exported at: ${formatLocalTimestamp()}`,
     `App version: ${appVersion}`,
     `Electron: ${process.versions.electron} | Node: ${process.versions.node} | Chrome: ${process.versions.chrome}`,
     `OS: ${os.type()} ${os.release()} (${process.platform} ${process.arch})`,
@@ -69,7 +78,7 @@ export function writeAppLog(level: 'INFO' | 'WARN' | 'ERROR', source: string, me
         }
       }
     }
-    const ts = new Date().toISOString();
+    const ts = formatLocalTimestamp();
     const cleanMsg = String(message ?? '').replace(/\r\n/g, '\n').trimEnd();
     const line = `[${ts}] [${level}] [${source}] ${cleanMsg}\n`;
     fs.appendFileSync(logPath, line, 'utf8');

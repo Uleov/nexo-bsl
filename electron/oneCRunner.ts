@@ -91,10 +91,18 @@ function run1Cv8Batch(exe: string, args: string[], timeoutMs = 300000): Promise<
     writeAppLog(
       'INFO',
       '1C:EXEC',
-      `exe=${exe}\nargs=${JSON.stringify(maskedFullArgs)}\ntimeoutMs=${timeoutMs}`
+      `exe=${exe}\nargs=${JSON.stringify(maskedFullArgs)}\ntimeoutMs=${timeoutMs > 0 ? timeoutMs : 'unlimited'}`
     );
 
-    execFile(exe, fullArgs, { timeout: timeoutMs, windowsHide: true, maxBuffer: 10 * 1024 * 1024 }, async (err, stdout, stderr) => {
+    execFile(
+      exe,
+      fullArgs,
+      {
+        ...(timeoutMs > 0 ? { timeout: timeoutMs } : {}),
+        windowsHide: true,
+        maxBuffer: 10 * 1024 * 1024,
+      },
+      async (err, stdout, stderr) => {
       let outLog = '';
       let outFileExists = false;
       let outFileBytes = 0;
@@ -463,7 +471,7 @@ export async function runMainConfigAction(
     if (action === 'dump-xml') {
       if (!dirPath) throw new Error('Не выбрана папка для выгрузки конфигурации в файлы.');
       await fsp.mkdir(dirPath, { recursive: true });
-      const res = await run1Cv8Batch(exe, ['DESIGNER', ...connArgs, '/DumpConfigToFiles', dirPath], 1200000);
+      const res = await run1Cv8Batch(exe, ['DESIGNER', ...connArgs, '/DumpConfigToFiles', dirPath], 0);
       return {
         ok: res.code === 0,
         message:
@@ -477,7 +485,7 @@ export async function runMainConfigAction(
 
     if (action === 'load-xml') {
       if (!dirPath || !fs.existsSync(dirPath)) throw new Error('Папка с XML-файлами конфигурации не найдена.');
-      const res = await run1Cv8Batch(exe, ['DESIGNER', ...connArgs, '/LoadConfigFromFiles', dirPath], 1200000);
+      const res = await run1Cv8Batch(exe, ['DESIGNER', ...connArgs, '/LoadConfigFromFiles', dirPath], 0);
       return {
         ok: res.code === 0,
         message:
@@ -493,7 +501,7 @@ export async function runMainConfigAction(
       const res = await run1Cv8Batch(
         exe,
         ['DESIGNER', ...connArgs, '/CheckConfig', '-ThinClient', '-Server'],
-        1200000
+        0
       );
       return {
         ok: res.code === 0,
