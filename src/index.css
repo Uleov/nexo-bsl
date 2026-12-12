@@ -809,7 +809,7 @@ input:focus, select:focus, textarea:focus {
 /* Center Area */
 .center-area {
   flex: 1;
-  min-width: 0;
+  min-width: 340px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -2056,16 +2056,67 @@ input:focus, select:focus, textarea:focus {
 }
 
 .bottom-panel-tabs {
-  height: 26px;
+  height: 28px;
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   padding: 0 8px;
   gap: 8px;
   border-bottom: 1px solid var(--border);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.bottom-panel-tab-list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.bottom-panel-tab-list::-webkit-scrollbar {
+  display: none;
+}
+
+.bottom-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.bottom-overflow-btn {
+  height: 22px !important;
+  padding: 0 6px !important;
+  border-radius: 5px;
+  border-bottom: none !important;
+  color: var(--text-muted);
+}
+
+.bottom-overflow-btn:hover,
+.bottom-overflow-btn.open {
+  background: var(--bg-hover);
+  color: var(--text-main);
+}
+
+.bottom-overflow-menu {
+  position: fixed;
+  z-index: 2500;
+  min-width: 210px;
 }
 
 .bottom-panel-tabs button {
   height: 100%;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  flex-shrink: 0;
   font-size: 11.5px;
   color: var(--text-muted);
   padding: 0 6px;
@@ -3686,15 +3737,29 @@ input:focus, select:focus, textarea:focus {
   padding: 0 14px;
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 8px;
   font-size: 11px;
   color: var(--text-muted);
   background: var(--bg-bar);
   border-top: 1px solid var(--border);
   flex-shrink: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.ext-modern-footer > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ext-modern-footer > span:first-child {
+  flex-shrink: 0;
 }
 
 .ext-footer-path {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

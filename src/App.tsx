@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Bug,
+  Check,
   CheckCircle2,
   Code2,
   Database,
@@ -14,6 +15,7 @@ import {
   LayoutTemplate,
   Lock,
   Moon,
+  MoreHorizontal,
   PanelRight,
   PanelRightClose,
   PanelRightOpen,
@@ -290,6 +292,31 @@ export const App: React.FC = () => {
   const [insertRequest, setInsertRequest] = useState<EditorInsertRequest | null>(null);
   const [bottomTab, setBottomTab] = useState<'problems' | 'logs' | 'search'>('logs');
   const [bottomOpen, setBottomOpen] = useState(false);
+  const bottomTabsBarRef = useRef<HTMLDivElement | null>(null);
+  const [bottomTabsWidth, setBottomTabsWidth] = useState(900);
+  const [bottomOverflowMenu, setBottomOverflowMenu] = useState<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!bottomOpen) return;
+    const el = bottomTabsBarRef.current;
+    if (!el) return;
+    const update = () => setBottomTabsWidth(el.clientWidth);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [bottomOpen]);
+
+  useEffect(() => {
+    if (!bottomOverflowMenu) return;
+    const close = () => setBottomOverflowMenu(null);
+    window.addEventListener('click', close);
+    window.addEventListener('resize', close);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('resize', close);
+    };
+  }, [bottomOverflowMenu]);
 
   const [tabs, setTabs] = useState<EditorTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
@@ -4474,26 +4501,99 @@ export const App: React.FC = () => {
                 title="Потяните, чтобы изменить высоту нижней панели"
               />
               <div className="bottom-panel" style={{ height: bottomHeight }}>
-              <div className="bottom-panel-tabs">
-                <button
-                  className={bottomTab === 'problems' ? 'active' : ''}
-                  onClick={() => setBottomTab('problems')}
-                >
-                  Проблемы <span className="pill-count">{totalProblemsCount}</span>
-                </button>
-                <button
-                  className={bottomTab === 'logs' ? 'active' : ''}
-                  onClick={() => setBottomTab('logs')}
-                >
-                  Служебные сообщения <span className="pill-count">{logs.length}</span>
-                </button>
-                <button
-                  className={bottomTab === 'search' ? 'active' : ''}
-                  onClick={() => setBottomTab('search')}
-                >
-                  Результаты поиска <span className="pill-count">{codeResults.length}</span>
-                </button>
-                <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 4 }}>
+              <div className="bottom-panel-tabs" ref={bottomTabsBarRef}>
+                {(() => {
+                  const allBottomTabs = [
+                    { id: 'problems' as const, label: 'Проблемы', count: totalProblemsCount, estWidth: 108 },
+                    { id: 'logs' as const, label: 'Служебные сообщения', count: logs.length, estWidth: 192 },
+                    { id: 'search' as const, label: 'Результаты поиска', count: codeResults.length, estWidth: 170 },
+                  ];
+                  const actionsReserve = 215;
+                  const avail = Math.max(0, bottomTabsWidth - actionsReserve);
+                  const totalNeeded = allBottomTabs.reduce((acc, t) => acc + t.estWidth, 0);
+                  let visibleIds: Set<'problems' | 'logs' | 'search'>;
+                  if (totalNeeded <= avail) {
+                    visibleIds = new Set(allBottomTabs.map((t) => t.id));
+                  } else {
+                    const budget = Math.max(0, avail - 36);
+                    visibleIds = new Set();
+                    let used = 0;
+                    const activeItem = allBottomTabs.find((t) => t.id === bottomTab);
+                    if (activeItem && activeItem.estWidth <= budget) {
+                      visibleIds.add(activeItem.id);
+                      used += activeItem.estWidth;
+                    }
+                    for (const t of allBottomTabs) {
+                      if (visibleIds.has(t.id)) continue;
+                      if (used + t.estWidth <= budget) {
+                        visibleIds.add(t.id);
+                        used += t.estWidth;
+                      }
+                    }
+                  }
+                  const hasOverflow = visibleIds.size < allBottomTabs.length;
+                  return (
+                    <div className="bottom-panel-tab-list">
+                      {allBottomTabs
+                        .filter((t) => visibleIds.has(t.id))
+                        .map((t) => (
+                          <button
+                            key={t.id}
+                            className={bottomTab === t.id ? 'active' : ''}
+                            onClick={() => setBottomTab(t.id)}
+                          >
+                            {t.label} <span className="pill-count">{t.count}</span>
+                          </button>
+                        ))}
+                      {hasOverflow && (
+                        <button
+                          type="button"
+                          className={`bottom-overflow-btn ${bottomOverflowMenu ? 'open' : ''}`}
+                          title="Другие вкладки панели"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (bottomOverflowMenu) {
+                              setBottomOverflowMenu(null);
+                            } else {
+                              const r = e.currentTarget.getBoundingClientRect();
+                              setBottomOverflowMenu({
+                                x: Math.min(r.left, window.innerWidth - 220),
+                                y: r.bottom + 4,
+                              });
+                            }
+                          }}
+                        >
+                          <MoreHorizontal size={14} />
+                        </button>
+                      )}
+                      {bottomOverflowMenu && (
+                        <div
+                          className="onec-ctx-menu bottom-overflow-menu"
+                          style={{ left: bottomOverflowMenu.x, top: bottomOverflowMenu.y }}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {allBottomTabs.map((t) => (
+                            <div
+                              key={t.id}
+                              className="onec-ctx-item"
+                              onClick={() => {
+                                setBottomTab(t.id);
+                                setBottomOverflowMenu(null);
+                              }}
+                            >
+                              <span style={{ width: 14, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+                                {bottomTab === t.id ? <Check size={13} /> : null}
+                              </span>
+                              <span>{t.label}</span>
+                              <span className="pill-count" style={{ marginLeft: 'auto' }}>{t.count}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+                <div className="bottom-panel-actions">
                   <button
                     type="button"
                     className="status-btn"

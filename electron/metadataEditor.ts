@@ -3386,9 +3386,16 @@ const CATEGORY_TO_XML_TAG: Partial<Record<MetadataCategoryKey, string>> = {
 
 function extractGeneratedTypesFromSource(sourceRaw: string): string[] {
   const out: string[] = [];
+  const firstInternal = sourceRaw.match(/<InternalInfo>([\s\S]*?)<\/InternalInfo>/);
+  if (!firstInternal) return out;
+  const block = firstInternal[1];
+  const seen = new Set<string>();
   const re = /<xr:GeneratedType\s+name="([^"]+)"\s+category="([^"]+)"/g;
   let m: RegExpExecArray | null;
-  while ((m = re.exec(sourceRaw)) !== null) {
+  while ((m = re.exec(block)) !== null) {
+    const key = `${m[1]}|${m[2]}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
     out.push(
       `\t\t\t<xr:GeneratedType name="${escXml(m[1])}" category="${escXml(m[2])}">\r\n` +
         `\t\t\t\t<xr:TypeId>${crypto.randomUUID()}</xr:TypeId>\r\n` +
@@ -3397,6 +3404,100 @@ function extractGeneratedTypesFromSource(sourceRaw: string): string[] {
     );
   }
   return out;
+}
+
+function sanitizeFormChildrenForExtension(nodes: OrdNode[]): OrdNode[] {
+  const STRIP_ROOT_TAGS = new Set([
+    'Attributes',
+    'Commands',
+    'Parameters',
+    'CommandInterface',
+    'Events',
+    'BaseForm',
+    'FunctionalOptions',
+  ]);
+  const STRIP_ITEM_TAGS = new Set([
+    'DataPath',
+    'Events',
+    'ChoiceParameterLinks',
+    'LinkByType',
+    'TypeLink',
+    'FunctionalOptions',
+    'ChoiceForm',
+  ]);
+
+  const sanitizeRecursive = (list: OrdNode[], isRoot: boolean): OrdNode[] => {
+    const out: OrdNode[] = [];
+    for (const node of list) {
+      const t = tagOf(node);
+      if (!t || t === '#text') continue;
+      if (isRoot && STRIP_ROOT_TAGS.has(t)) continue;
+      if (!isRoot && STRIP_ITEM_TAGS.has(t)) continue;
+
+      if (!isRoot && t === 'CommandName') {
+        out.push({ CommandName: [{ '#text': '0' }] });
+        continue;
+      }
+
+      const children = chOf(node, t);
+      const hasOnlyText = children.length === 1 && '#text' in children[0];
+      const cloned: OrdNode = {
+        [t]: hasOnlyText ? children.map((c) => ({ ...c })) : sanitizeRecursive(children, false),
+      };
+      if (node[':@']) cloned[':@'] = { ...(node[':@'] as Record<string, string>) };
+      out.push(cloned);
+    }
+    return out;
+  };
+
+  const sanitized = sanitizeRecursive(nodes, true);
+  sanitized.push({ Attributes: [] });
+  return sanitized;
+}
+
+function buildAdoptedFormXml(srcFormRaw: string, xmlVersion: string): string {
+  const parser = makeOrderedParser();
+  const builder = makeOrderedBuilder();
+  const ast = parser.parse(srcFormRaw) as OrdNode[];
+  const formNode = ast.find((n) => tagOf(n) === 'Form');
+  if (!formNode) {
+    return (
+      `${MD_XML_HEADER}\r\n` +
+      `<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="${escXml(xmlVersion)}">\r\n` +
+      `\t<AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>\r\n` +
+      `\t<Attributes/>\r\n` +
+      `\t<BaseForm version="${escXml(xmlVersion)}">\r\n` +
+      `\t\t<AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>\r\n` +
+      `\t\t<Attributes/>\r\n` +
+      `\t</BaseForm>\r\n` +
+      `</Form>\r\n`
+    );
+  }
+
+  const formAttrs: Record<string, string> = { ...((formNode[':@'] as Record<string, string>) || {}) };
+  const effectiveVersion = String(formAttrs['@_version'] || xmlVersion || '2.18');
+  formAttrs['@_version'] = effectiveVersion;
+
+  const srcChildren = chOf(formNode, 'Form');
+  const mainChildren = sanitizeFormChildrenForExtension(srcChildren);
+  const baseChildren = sanitizeFormChildrenForExtension(srcChildren);
+
+  const adoptedAst: OrdNode[] = [
+    {
+      Form: [
+        ...mainChildren,
+        {
+          BaseForm: baseChildren,
+          ':@': { '@_version': effectiveVersion },
+        },
+      ],
+      ':@': formAttrs,
+    },
+  ];
+
+  let out = builder.build(adoptedAst);
+  if (!out.startsWith('<?xml')) out = `${MD_XML_HEADER}\r\n` + out;
+  return out.replace(/^\uFEFF/, '');
 }
 
 async function addFormRefToObjectXml(objectXmlPath: string, formName: string): Promise<void> {
@@ -3639,15 +3740,25 @@ export async function borrowObjectToExtension(params: BorrowObjectParams): Promi
       await fsp.writeFile(targetFormDescPath, UTF8_BOM + adoptedFormDesc, 'utf8');
       await addFormRefToObjectXml(targetXmlPath, formName);
 
-      // Copy Form.xml from main configuration so the visual Form Editor works immediately
+      // Build proper 1C adopted Form.xml (with <BaseForm> and without base DataPaths/Events/Attributes)
       const srcFormXmlPath = path.join(sourceObj.dirPath, 'Forms', formName, 'Ext', 'Form.xml');
       if (fs.existsSync(srcFormXmlPath)) {
-        await fsp.copyFile(srcFormXmlPath, targetFormXmlPath);
+        const srcFormRaw = await fsp.readFile(srcFormXmlPath, 'utf8');
+        const adoptedFormXml = buildAdoptedFormXml(srcFormRaw, xmlVersion);
+        await fsp.writeFile(targetFormXmlPath, UTF8_BOM + adoptedFormXml, 'utf8');
       } else {
         await fsp.writeFile(
           targetFormXmlPath,
           UTF8_BOM +
-            `${MD_XML_HEADER}\r\n<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="${escXml(xmlVersion)}">\r\n\t<AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>\r\n\t<ChildItems/>\r\n\t<Attributes/>\r\n</Form>\r\n`,
+            `${MD_XML_HEADER}\r\n` +
+            `<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="${escXml(xmlVersion)}">\r\n` +
+            `\t<AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>\r\n` +
+            `\t<Attributes/>\r\n` +
+            `\t<BaseForm version="${escXml(xmlVersion)}">\r\n` +
+            `\t\t<AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>\r\n` +
+            `\t\t<Attributes/>\r\n` +
+            `\t</BaseForm>\r\n` +
+            `</Form>\r\n`,
           'utf8'
         );
       }
