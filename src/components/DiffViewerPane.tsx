@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { DiffEditor } from '@monaco-editor/react';
-import { Columns, FileDiff, RotateCcw, Rows } from 'lucide-react';
+import { Check, Columns, FileDiff, RotateCcw, Rows } from 'lucide-react';
 import { ensureBslLanguageRegistered } from '../bsl/bslLanguage';
 import { GitDiffResult } from '../types';
 
@@ -10,6 +10,8 @@ interface DiffViewerPaneProps {
   diff: GitDiffResult;
   themeMode: 'dark' | 'light';
   onRestoreVersion?: (hash: string, relPath: string) => void;
+  onAcceptAgentChange?: (filePath: string) => void;
+  onRevertAgentChange?: (filePath: string) => void;
 }
 
 function detectDiffLang(relPath: string): string {
@@ -26,6 +28,8 @@ export const DiffViewerPane: React.FC<DiffViewerPaneProps> = ({
   diff,
   themeMode,
   onRestoreVersion,
+  onAcceptAgentChange,
+  onRevertAgentChange,
 }) => {
   const [sideBySide, setSideBySide] = useState(true);
   const lang = detectDiffLang(diff.relPath);
@@ -37,6 +41,25 @@ export const DiffViewerPane: React.FC<DiffViewerPaneProps> = ({
         <span className="diff-label">{diff.originalLabel}</span>
         <span className="muted-inline">→</span>
         <span className="diff-label">{diff.modifiedLabel}</span>
+        {diff.agentFilePath && onAcceptAgentChange && (
+          <button
+            className="agent-diff-btn accept"
+            style={{ marginLeft: 'auto' }}
+            onClick={() => onAcceptAgentChange(diff.agentFilePath!)}
+            title="Принять изменения агента"
+          >
+            <Check size={12} /> Принять
+          </button>
+        )}
+        {diff.agentFilePath && onRevertAgentChange && (
+          <button
+            className="agent-diff-btn revert"
+            onClick={() => onRevertAgentChange(diff.agentFilePath!)}
+            title="Откатить файл к версии до правок агента"
+          >
+            <RotateCcw size={12} /> Откатить
+          </button>
+        )}
         {diff.commitHash && onRestoreVersion && (
           <button
             className="btn-primary-xs"
@@ -49,7 +72,11 @@ export const DiffViewerPane: React.FC<DiffViewerPaneProps> = ({
         )}
         <button
           className="tb-btn"
-          style={diff.commitHash && onRestoreVersion ? undefined : { marginLeft: 'auto' }}
+          style={
+            (diff.commitHash && onRestoreVersion) || (diff.agentFilePath && onAcceptAgentChange)
+              ? undefined
+              : { marginLeft: 'auto' }
+          }
           onClick={() => setSideBySide((s) => !s)}
           title="Переключить режим отображения Diff"
         >

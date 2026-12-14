@@ -1,6 +1,7 @@
 import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
+import crypto from 'crypto';
 import yaml from 'js-yaml';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
@@ -14,6 +15,7 @@ import {
   MetadataCategoryKey,
   ObjectDetails,
   ProjectInfo,
+  ProjectSymbolEntry,
   SourceSetInfo,
 } from './types';
 import { format1CType } from './typeFormat';
@@ -331,6 +333,60 @@ export async function openProject(rootPath: string): Promise<ProjectInfo> {
     }
   }
 
+  // Detect unpacked ExternalDataProcessor (.epf) or ExternalReport (.erf) in rootPath and immediate subfolders
+  const scanDirForExternalXml = async (dirPath: string, relLabel: string) => {
+    try {
+      const entries = await fsp.readdir(dirPath, { withFileTypes: true });
+      for (const e of entries) {
+        if (!e.isFile() || !e.name.toLowerCase().endsWith('.xml')) continue;
+        if (e.name.toLowerCase() === 'configuration.xml') continue;
+        const xmlPath = path.join(dirPath, e.name);
+        try {
+          const head = await readHead(xmlPath, 4096);
+          const isEpf = /<ExternalDataProcessor\b/i.test(head);
+          const isErf = /<ExternalReport\b/i.test(head);
+          if (isEpf || isErf) {
+            const baseName = e.name.slice(0, -4);
+            const syn = extractSynonymFromHead(head) || baseName;
+            if (!sourceSets.some((s) => s.absPath.toLowerCase() === dirPath.toLowerCase() && s.externalXmlPath === xmlPath)) {
+              sourceSets.push({
+                name: relLabel === '.' ? baseName : `${relLabel}:${baseName}`,
+                type: 'EXTERNAL',
+                path: relLabel,
+                absPath: dirPath,
+                configName: baseName,
+                configSynonym: syn,
+                vendor: '',
+                version: '',
+                isSupportLocked: false,
+                externalXmlPath: xmlPath,
+                externalKind: isErf ? 'erf' : 'epf',
+              });
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  await scanDirForExternalXml(rootPath, '.');
+  try {
+    const topDirs = await fsp.readdir(rootPath, { withFileTypes: true });
+    for (const d of topDirs) {
+      if (!d.isDirectory() || d.name.startsWith('.') || d.name === 'node_modules') continue;
+      const subDir = path.join(rootPath, d.name);
+      // Skip standard 1C metadata folders (Catalogs, Documents, etc.)
+      if (METADATA_CATEGORIES.some((c) => c.key.toLowerCase() === d.name.toLowerCase())) continue;
+      await scanDirForExternalXml(subDir, d.name);
+    }
+  } catch {
+    // ignore
+  }
+
   const rootEntries = await fsp.readdir(rootPath, { withFileTypes: true });
   const rootFiles = rootEntries
     .filter((e) => !e.name.startsWith('.git'))
@@ -354,6 +410,32 @@ function humanizeCamelCase(name: string): string {
 }
 
 export async function indexSourceSet(sourceSet: SourceSetInfo): Promise<CategorySummary[]> {
+  if (sourceSet.type === 'EXTERNAL' && sourceSet.externalXmlPath) {
+    const isErf = sourceSet.externalKind === 'erf';
+    const catKey: MetadataCategoryKey = isErf ? 'Reports' : 'DataProcessors';
+    const catLabel = isErf ? 'Внешний отчёт (ERF)' : 'Внешняя обработка (EPF)';
+    const baseName = path.basename(sourceSet.externalXmlPath, '.xml');
+    const obj: IndexedObject = {
+      id: `${sourceSet.name}:${catKey}.${baseName}`,
+      sourceSetName: sourceSet.name,
+      category: catKey,
+      categoryLabel: catLabel,
+      name: baseName,
+      synonym: sourceSet.configSynonym || humanizeCamelCase(baseName),
+      xmlPath: sourceSet.externalXmlPath,
+      dirPath: path.join(sourceSet.absPath, baseName),
+      isLocked: false,
+      isAdopted: false,
+    };
+    return [
+      {
+        key: catKey,
+        label: catLabel,
+        objects: [obj],
+      },
+    ];
+  }
+
   const results: CategorySummary[] = [];
 
   await Promise.all(
@@ -503,7 +585,20 @@ export async function loadObjectDetails(obj: IndexedObject): Promise<ObjectDetai
             if (await exists(tplMetaXml)) {
               isAdopted = await checkXmlAdopted(tplMetaXml);
             }
-            details.templates.push({ name: tName, synonym: tName, isAdopted });
+            const tplCandidates = [
+              path.join(obj.dirPath, 'Templates', tName, 'Ext', 'Template.xml'),
+              path.join(obj.dirPath, 'Templates', tName, 'Ext', 'Template.txt'),
+              path.join(obj.dirPath, 'Templates', tName, 'Ext', 'Template.html'),
+              tplMetaXml,
+            ];
+            let filePath: string | undefined;
+            for (const cand of tplCandidates) {
+              if (await exists(cand)) {
+                filePath = cand;
+                break;
+              }
+            }
+            details.templates.push({ name: tName, synonym: tName, filePath, isAdopted });
           }
         }
 
@@ -837,6 +932,315 @@ export async function searchCodeInFolder(
   }
 
   return matches;
+}
+
+const symbolIndexCache = new Map<string, ProjectSymbolEntry[]>();
+const symbolIndexInFlight = new Map<string, Promise<ProjectSymbolEntry[]>>();
+const symbolCachePersistTimers = new Map<string, NodeJS.Timeout>();
+let symbolCacheDir: string | null = null;
+
+export function setSymbolCacheDir(dir: string): void {
+  symbolCacheDir = dir;
+}
+
+function getSymbolCacheFilePath(rootKey: string): string | null {
+  if (!symbolCacheDir) return null;
+  const hash = crypto.createHash('sha1').update(rootKey).digest('hex').slice(0, 16);
+  return path.join(symbolCacheDir, `symbols_${hash}.json`);
+}
+
+function schedulePersistSymbolCache(rootKey: string): void {
+  const file = getSymbolCacheFilePath(rootKey);
+  if (!file) return;
+  const prev = symbolCachePersistTimers.get(rootKey);
+  if (prev) clearTimeout(prev);
+  const timer = setTimeout(async () => {
+    symbolCachePersistTimers.delete(rootKey);
+    const items = symbolIndexCache.get(rootKey);
+    if (!items || !symbolCacheDir) return;
+    try {
+      await fsp.mkdir(symbolCacheDir, { recursive: true });
+      await fsp.writeFile(
+        file,
+        JSON.stringify({ version: 1, rootKey, updatedAt: Date.now(), items }),
+        'utf8'
+      );
+    } catch {
+      // ignore cache write error
+    }
+  }, 1500);
+  symbolCachePersistTimers.set(rootKey, timer);
+}
+
+export function invalidateSymbolCache(rootPath?: string): void {
+  if (!rootPath) {
+    symbolIndexCache.clear();
+    symbolIndexInFlight.clear();
+  } else {
+    const k = rootPath.toLowerCase();
+    symbolIndexCache.delete(k);
+    symbolIndexInFlight.delete(k);
+  }
+}
+
+export async function updateSymbolCacheForFile(filePath: string): Promise<void> {
+  if (!filePath.toLowerCase().endsWith('.bsl')) return;
+  const normFile = filePath.toLowerCase();
+  const methodRe =
+    /^[ \t]*(?:Асинх\s+|Async\s+)?(Процедура|Procedure|Функция|Function)\s+([А-Яа-яЁёA-Za-z_][А-Яа-яЁёA-Za-z0-9_]*)\s*\(([^)\r\n]*)\)([^\r\n]*)/gim;
+
+  for (const [rootKey, list] of symbolIndexCache.entries()) {
+    const rootPrefix = rootKey.endsWith('\\') || rootKey.endsWith('/') ? rootKey : `${rootKey}\\`;
+    if (!normFile.startsWith(rootPrefix) && !normFile.startsWith(rootKey.replace(/\\/g, '/') + '/')) {
+      continue;
+    }
+    const filtered = list.filter((s) => s.filePath.toLowerCase() !== normFile);
+    try {
+      const text = await fsp.readFile(filePath, 'utf8');
+      const rel = path.relative(rootKey, filePath);
+      const ownerTitle = formatOwnerTitle(rel);
+      methodRe.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      let lastPos = 0;
+      let lineNo = 1;
+      while ((m = methodRe.exec(text)) !== null) {
+        for (let p = lastPos; p < m.index; p++) {
+          if (text.charCodeAt(p) === 10) lineNo++;
+        }
+        lastPos = m.index;
+        const kind: 'procedure' | 'function' = /функц|function/i.test(m[1]) ? 'function' : 'procedure';
+        const tail = m[4] || '';
+        filtered.push({
+          name: m[2],
+          kind,
+          isExport: /(?:Экспорт|Export)(?![А-Яа-яЁёA-Za-z0-9_])/i.test(tail),
+          params: m[3].trim(),
+          line: lineNo,
+          filePath,
+          relativePath: rel,
+          ownerTitle,
+        });
+      }
+    } catch {
+      // file deleted — already removed via filter
+    }
+    symbolIndexCache.set(rootKey, filtered);
+    schedulePersistSymbolCache(rootKey);
+  }
+}
+
+const CATEGORY_RU_SHORT: Record<string, string> = {
+  CommonModules: 'ОбщийМодуль',
+  Catalogs: 'Справочник',
+  Documents: 'Документ',
+  DataProcessors: 'Обработка',
+  Reports: 'Отчет',
+  InformationRegisters: 'РегистрСведений',
+  AccumulationRegisters: 'РегистрНакопления',
+  AccountingRegisters: 'РегистрБухгалтерии',
+  CalculationRegisters: 'РегистрРасчета',
+  ChartsOfCharacteristicTypes: 'ПланВидовХарактеристик',
+  ChartsOfAccounts: 'ПланСчетов',
+  ChartsOfCalculationTypes: 'ПланВидовРасчета',
+  ExchangePlans: 'ПланОбмена',
+  BusinessProcesses: 'БизнесПроцесс',
+  Tasks: 'Задача',
+  CommonForms: 'ОбщаяФорма',
+  CommonCommands: 'ОбщаяКоманда',
+  HTTPServices: 'HTTPСервис',
+  WebServices: 'WebСервис',
+};
+
+function formatOwnerTitle(relPath: string): string {
+  const parts = relPath.replace(/\\/g, '/').split('/');
+  for (let i = 0; i < parts.length - 1; i++) {
+    const ruCat = CATEGORY_RU_SHORT[parts[i]];
+    if (ruCat && parts[i + 1]) {
+      const objName = parts[i + 1];
+      const formIdx = parts.indexOf('Forms', i + 2);
+      if (formIdx !== -1 && parts[formIdx + 1]) {
+        return `${ruCat}.${objName}.${parts[formIdx + 1]}`;
+      }
+      const fileName = parts[parts.length - 1];
+      if (fileName === 'ManagerModule.bsl') return `${ruCat}.${objName} (Менеджер)`;
+      if (fileName === 'ObjectModule.bsl') return `${ruCat}.${objName} (Объект)`;
+      if (fileName === 'RecordSetModule.bsl') return `${ruCat}.${objName} (НаборЗаписей)`;
+      if (fileName === 'CommandModule.bsl') return `${ruCat}.${objName} (Команда)`;
+      return `${ruCat}.${objName}`;
+    }
+  }
+  const fileName = parts[parts.length - 1];
+  if (fileName === 'ManagedApplicationModule.bsl') return 'МодульУправляемогоПриложения';
+  if (fileName === 'SessionModule.bsl') return 'МодульСеанса';
+  if (fileName === 'ExternalConnectionModule.bsl') return 'МодульВнешнегоСоединения';
+  return parts.slice(-3).join('/');
+}
+
+async function collectBslFilesFast(rootPath: string): Promise<string[]> {
+  const skipDirs = new Set(['.git', 'node_modules', 'build', '.build', 'dist', 'release']);
+  const bslFiles: string[] = [];
+  let currentLevel: string[] = [rootPath];
+
+  while (currentLevel.length > 0) {
+    const nextLevel: string[] = [];
+    for (let i = 0; i < currentLevel.length; i += 48) {
+      const batch = currentLevel.slice(i, i + 48);
+      const results = await Promise.all(
+        batch.map(async (dir) => {
+          try {
+            return { dir, entries: await fsp.readdir(dir, { withFileTypes: true }) };
+          } catch {
+            return { dir, entries: [] as fs.Dirent[] };
+          }
+        })
+      );
+      for (const { dir, entries } of results) {
+        for (const entry of entries) {
+          if (entry.isDirectory()) {
+            if (!skipDirs.has(entry.name)) {
+              nextLevel.push(path.join(dir, entry.name));
+            }
+          } else if (entry.isFile() && entry.name.endsWith('.bsl')) {
+            bslFiles.push(path.join(dir, entry.name));
+          }
+        }
+      }
+    }
+    currentLevel = nextLevel;
+  }
+  return bslFiles;
+}
+
+async function buildSymbolIndex(rootPath: string): Promise<ProjectSymbolEntry[]> {
+  const key = rootPath.toLowerCase();
+  const cached = symbolIndexCache.get(key);
+  if (cached) return cached;
+  const inflight = symbolIndexInFlight.get(key);
+  if (inflight) return inflight;
+
+  const task = (async () => {
+    // 1. Try instant load from persistent disk cache
+    const cacheFile = getSymbolCacheFilePath(key);
+    if (cacheFile) {
+      try {
+        const raw = await fsp.readFile(cacheFile, 'utf8');
+        const parsed = JSON.parse(raw) as { version?: number; items?: ProjectSymbolEntry[] };
+        if (parsed?.version === 1 && Array.isArray(parsed.items) && parsed.items.length > 0) {
+          symbolIndexCache.set(key, parsed.items);
+          symbolIndexInFlight.delete(key);
+          return parsed.items;
+        }
+      } catch {
+        // cache miss or unreadable -> build fresh
+      }
+    }
+
+    const bslFiles = await collectBslFilesFast(rootPath);
+    const symbols: ProjectSymbolEntry[] = [];
+    const methodRe =
+      /^[ \t]*(?:Асинх\s+|Async\s+)?(Процедура|Procedure|Функция|Function)\s+([А-Яа-яЁёA-Za-z_][А-Яа-яЁёA-Za-z0-9_]*)\s*\(([^)\r\n]*)\)([^\r\n]*)/gim;
+
+    const BATCH = 64;
+    for (let i = 0; i < bslFiles.length; i += BATCH) {
+      const batch = bslFiles.slice(i, i + BATCH);
+      const batchResults = await Promise.all(
+        batch.map(async (file) => {
+          const out: ProjectSymbolEntry[] = [];
+          try {
+            const text = await fsp.readFile(file, 'utf8');
+            if (!text) return out;
+            const rel = path.relative(rootPath, file);
+            const ownerTitle = formatOwnerTitle(rel);
+            methodRe.lastIndex = 0;
+            let m: RegExpExecArray | null;
+            let lastPos = 0;
+            let lineNo = 1;
+            while ((m = methodRe.exec(text)) !== null) {
+              for (let p = lastPos; p < m.index; p++) {
+                if (text.charCodeAt(p) === 10) lineNo++;
+              }
+              lastPos = m.index;
+              const kind: 'procedure' | 'function' = /функц|function/i.test(m[1]) ? 'function' : 'procedure';
+              const name = m[2];
+              const params = m[3].trim();
+              const tail = m[4] || '';
+              const isExport = /(?:Экспорт|Export)(?![А-Яа-яЁёA-Za-z0-9_])/i.test(tail);
+              out.push({
+                name,
+                kind,
+                isExport,
+                params,
+                line: lineNo,
+                filePath: file,
+                relativePath: rel,
+                ownerTitle,
+              });
+            }
+          } catch {
+            // ignore unreadable files
+          }
+          return out;
+        })
+      );
+      for (const arr of batchResults) {
+        for (const s of arr) symbols.push(s);
+      }
+    }
+
+    symbolIndexCache.set(key, symbols);
+    symbolIndexInFlight.delete(key);
+    schedulePersistSymbolCache(key);
+    return symbols;
+  })();
+
+  symbolIndexInFlight.set(key, task);
+  return task;
+}
+
+export async function searchProjectSymbols(
+  rootPath: string,
+  query: string,
+  maxResults = 80
+): Promise<{ totalIndexed: number; items: ProjectSymbolEntry[] }> {
+  const all = await buildSymbolIndex(rootPath);
+  const q = query.trim().toLowerCase();
+  if (!q) {
+    return {
+      totalIndexed: all.length,
+      items: all.slice(0, maxResults),
+    };
+  }
+
+  const tokens = q.split(/\s+/).filter(Boolean);
+  const scored: { item: ProjectSymbolEntry; score: number }[] = [];
+
+  for (const item of all) {
+    const nameLow = item.name.toLowerCase();
+    const ownerLow = item.ownerTitle.toLowerCase();
+    const combined = `${ownerLow}.${nameLow}`;
+    let matched = true;
+    for (const tok of tokens) {
+      if (!combined.includes(tok)) {
+        matched = false;
+        break;
+      }
+    }
+    if (!matched) continue;
+
+    let score = 0;
+    if (nameLow === q) score += 100;
+    else if (nameLow.startsWith(q)) score += 60;
+    else if (nameLow.includes(q)) score += 35;
+    else if (ownerLow.includes(q)) score += 15;
+    if (item.isExport) score += 5;
+    scored.push({ item, score });
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name, 'ru'));
+  return {
+    totalIndexed: all.length,
+    items: scored.slice(0, maxResults).map((s) => s.item),
+  };
 }
 
 export async function saveMetadataAttributeProps(attr: MetadataAttributeProps): Promise<void> {

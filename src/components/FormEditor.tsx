@@ -41,6 +41,8 @@ import {
 import {
   BslEditorPane,
   EditorInsertRequest,
+  EnclosingBslMethod,
+  InterceptMode,
   QueryBuilderOpenRequest,
 } from './BslEditorPane';
 
@@ -63,7 +65,15 @@ interface FormEditorProps {
   onSaveAll: () => void;
   onOpenSyntaxHelp?: (wordAtCursor: string) => void;
   onCtrlClickSymbol?: (symbolName: string, ownerName?: string) => void;
+  onGoToDefinition?: (symbolName: string, ownerName?: string) => void;
+  onFindReferences?: (symbolName: string) => void;
   onOpenQueryBuilder?: (req: QueryBuilderOpenRequest) => void;
+  interceptExtensions?: { name: string; absPath: string; namePrefix?: string }[];
+  onInterceptMethod?: (
+    method: EnclosingBslMethod,
+    mode: InterceptMode,
+    targetExt: { name: string; absPath: string; namePrefix?: string }
+  ) => void;
   onJumpEventHandler?: (
     handler: string,
     isServer: boolean,
@@ -445,7 +455,11 @@ export const FormEditor: React.FC<FormEditorProps> = ({
   onSaveAll,
   onOpenSyntaxHelp,
   onCtrlClickSymbol,
+  onGoToDefinition,
+  onFindReferences,
   onOpenQueryBuilder,
+  interceptExtensions,
+  onInterceptMethod,
   onJumpEventHandler,
   onOpenPropertiesPanel,
 }) => {
@@ -1351,7 +1365,11 @@ export const FormEditor: React.FC<FormEditorProps> = ({
             onSave={onSaveAll}
             onOpenSyntaxHelp={onOpenSyntaxHelp}
             onCtrlClickSymbol={onCtrlClickSymbol}
+            onGoToDefinition={onGoToDefinition}
+            onFindReferences={onFindReferences}
             onOpenQueryBuilder={onOpenQueryBuilder}
+            interceptExtensions={interceptExtensions}
+            onInterceptMethod={onInterceptMethod}
           />
         </div>
       )}

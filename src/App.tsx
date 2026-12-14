@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   Code2,
+  Columns2,
   Database,
   FileDown,
   FileUp,
@@ -16,7 +17,6 @@ import {
   Lock,
   Moon,
   MoreHorizontal,
-  PanelRight,
   PanelRightClose,
   PanelRightOpen,
   Play,
@@ -34,6 +34,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AgentFileChange,
   AppUpdateInfo,
   CategorySummary,
   CodeSearchMatch,
@@ -59,17 +60,29 @@ import {
   ObjectDetails,
   OneCSettings,
   ProjectInfo,
+  ProjectSymbolEntry,
   SourceSetInfo,
   SymbolDocPayload,
   SyntaxDiagnostic,
 } from './types';
 import { parseBslStructure } from './bsl/bslStructure';
+import { computeLineDiff } from './bsl/lineDiff';
 import {
   analyzeLocalScope,
   buildLocalMethodSignature,
   parseLocalMethods,
   TYPE_MEMBERS,
 } from './bsl/bslIntelliSense';
+import {
+  clearBslProjectIndexCaches,
+  getCommonModuleBslPath,
+  getCommonModuleByName,
+  getExportedMethodsForModulePath,
+  getIndexedObject,
+  getObjectManagerModuleBslPath,
+  resolveMetadataManager,
+  updateBslProjectIndex,
+} from './bsl/bslProjectContext';
 import { findExactSyntaxEntryByWord } from './bsl/syntaxHelperData';
 import { ConfigurationTree, TreeChildAddKind } from './components/ConfigurationTree';
 import { FormWizardModal, FormWizardSubmitPayload } from './components/FormWizardModal';
@@ -77,6 +90,8 @@ import { MetadataObjectEditor } from './components/MetadataObjectEditor';
 import {
   BslEditorPane,
   EditorInsertRequest,
+  EnclosingBslMethod,
+  InterceptMode,
   QueryBuilderOpenRequest,
 } from './components/BslEditorPane';
 import { QueryBuilderModal, QueryBuilderMode } from './components/QueryBuilderModal';
@@ -87,6 +102,7 @@ import {
 import { StructurePanel } from './components/StructurePanel';
 import { FormEditor } from './components/FormEditor';
 import { QuickSearchModal } from './components/QuickSearchModal';
+import { SymbolSearchModal } from './components/SymbolSearchModal';
 import { PropertyPalette, PropertyTarget } from './components/PropertyPalette';
 import { SettingsModal } from './components/SettingsModal';
 import { UpdateModal } from './components/UpdateModal';
@@ -96,6 +112,8 @@ import { SyntaxHelperPanel } from './components/SyntaxHelperPanel';
 import { SymbolDocTab } from './components/SymbolDocTab';
 import { GitPanel } from './components/GitPanel';
 import { DiffViewerPane } from './components/DiffViewerPane';
+import { SpreadsheetViewer } from './components/SpreadsheetViewer';
+import { isSpreadsheetXml } from './bsl/mxlParser';
 import {
   EventCallType,
   EventExecMode,
@@ -344,6 +362,15 @@ export const App: React.FC = () => {
   } | null>(null);
 
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  const [symbolSearchOpen, setSymbolSearchOpen] = useState(false);
+  const [splitTabIds, setSplitTabIds] = useState<string[]>([]);
+  const [movedToSplitIds, setMovedToSplitIds] = useState<string[]>([]);
+  const [splitTabId, setSplitTabId] = useState<string | null>(null);
+  const [splitRatio, setSplitRatio] = useState<number>(0.5);
+  const [dragTabInfo, setDragTabInfo] = useState<{ tabId: string; fromPane: 'left' | 'right' } | null>(null);
+  const [dragDropZone, setDragDropZone] = useState<'none' | 'right-edge' | 'left-bar' | 'right-bar'>('none');
+  const [dragOverTab, setDragOverTab] = useState<{ key: string; side: 'left' | 'right' } | null>(null);
+  const editorStageRef = useRef<HTMLDivElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [configMenuOpen, setConfigMenuOpen] = useState(false);
@@ -684,6 +711,10 @@ export const App: React.FC = () => {
   tabsRef.current = tabs;
   const projectRef = useRef<ProjectInfo | null>(project);
   projectRef.current = project;
+  const [agentChanges, setAgentChanges] = useState<AgentFileChange[]>([]);
+  const agentChangesRef = useRef<AgentFileChange[]>(agentChanges);
+  agentChangesRef.current = agentChanges;
+  const gitRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const markExtensionDirtyByPath = useCallback((filePath?: string) => {
     if (!filePath) return;
@@ -889,6 +920,9 @@ export const App: React.FC = () => {
       if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'p' || e.key.toLowerCase() === 'k')) {
         e.preventDefault();
         setQuickSearchOpen(true);
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 't') {
+        e.preventDefault();
+        setSymbolSearchOpen(true);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -919,6 +953,164 @@ export const App: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [addLog]);
 
+  const toProjectRelPath = useCallback((filePath: string): string => {
+    const root = projectRef.current?.rootPath;
+    if (!root) return filePath.replace(/\\/g, '/');
+    const normRoot = root.replace(/\\/g, '/').replace(/\/+$/, '');
+    const normFile = filePath.replace(/\\/g, '/');
+    if (normFile.toLowerCase().startsWith(`${normRoot.toLowerCase()}/`)) {
+      return normFile.slice(normRoot.length + 1);
+    }
+    return normFile;
+  }, []);
+
+  const upsertAgentChange = useCallback(
+    (
+      filePath: string,
+      originalContent: string,
+      currentContent: string,
+      hasBom: boolean,
+      title?: string,
+      isNewFile?: boolean
+    ) => {
+      const norm = filePath.toLowerCase();
+      setAgentChanges((prev) => {
+        const existing = prev.find((c) => c.filePath.toLowerCase() === norm);
+        const baseOriginal = existing ? existing.originalContent : originalContent;
+        if (baseOriginal === currentContent) {
+          return prev.filter((c) => c.filePath.toLowerCase() !== norm);
+        }
+        const diff = computeLineDiff(baseOriginal, currentContent);
+        const relPath = toProjectRelPath(filePath);
+        const displayTitle =
+          title ||
+          existing?.title ||
+          relPath.split('/').slice(-2).join('/') ||
+          filePath.split(/[\\/]/).pop() ||
+          filePath;
+        const item: AgentFileChange = {
+          filePath,
+          relPath,
+          title: displayTitle,
+          originalContent: baseOriginal,
+          currentContent,
+          hasBom,
+          addedCount: diff.addedCount,
+          deletedCount: diff.deletedCount,
+          updatedAt: Date.now(),
+          isNewFile: existing?.isNewFile ?? isNewFile,
+        };
+        const rest = prev.filter((c) => c.filePath.toLowerCase() !== norm);
+        return [item, ...rest];
+      });
+    },
+    [toProjectRelPath]
+  );
+
+  const handleAcceptAgentChange = useCallback((filePath: string) => {
+    const norm = filePath.toLowerCase();
+    setAgentChanges((prev) => prev.filter((c) => c.filePath.toLowerCase() !== norm));
+    setTabs((prev) =>
+      prev
+        .filter((t) => !(t.kind === 'diff' && t.diffPayload?.agentFilePath?.toLowerCase() === norm))
+        .map((t) =>
+          t.filePath.toLowerCase() === norm || t.modulePath?.toLowerCase() === norm
+            ? { ...t, diffBaseContent: null, externalChanged: false, externalConflictContent: null }
+            : t
+        )
+    );
+  }, []);
+
+  const handleRevertAgentChange = useCallback(
+    async (filePath: string) => {
+      const norm = filePath.toLowerCase();
+      const ch = agentChangesRef.current.find((c) => c.filePath.toLowerCase() === norm);
+      const matchingTab = tabsRef.current.find(
+        (t) => t.filePath.toLowerCase() === norm || t.modulePath?.toLowerCase() === norm
+      );
+      const restoreContent = ch?.originalContent ?? matchingTab?.diffBaseContent;
+      if (restoreContent === undefined || restoreContent === null) return;
+      const hasBom = ch?.hasBom ?? matchingTab?.hasBom ?? true;
+      try {
+        markSelfWrite(filePath);
+        await window.ideApi.writeFile(filePath, restoreContent, hasBom);
+        setAgentChanges((prev) => prev.filter((c) => c.filePath.toLowerCase() !== norm));
+        setTabs((prev) =>
+          prev
+            .filter((t) => !(t.kind === 'diff' && t.diffPayload?.agentFilePath?.toLowerCase() === norm))
+            .map((t) =>
+              t.filePath.toLowerCase() === norm || t.modulePath?.toLowerCase() === norm
+                ? {
+                    ...t,
+                    content: restoreContent,
+                    savedContent: restoreContent,
+                    diffBaseContent: null,
+                    externalChanged: false,
+                    externalConflictContent: null,
+                  }
+                : t
+            )
+        );
+        addLog('info', `Откачены правки файла: ${ch?.title || filePath}`);
+      } catch (err) {
+        addLog('error', `Не удалось откатить файл: ${String(err)}`);
+      }
+    },
+    [addLog, markSelfWrite]
+  );
+
+  const handleOpenAgentDiff = useCallback((change: AgentFileChange) => {
+    const tabId = `diff:agent:${change.filePath}`;
+    const payload = {
+      relPath: change.relPath,
+      original: change.originalContent,
+      modified: change.currentContent,
+      originalLabel: 'До правок',
+      modifiedLabel: 'На диске (агент)',
+      agentFilePath: change.filePath,
+    };
+    setTabs((prev) => {
+      const idx = prev.findIndex((t) => t.id === tabId);
+      const diffTab: EditorTab = {
+        id: tabId,
+        kind: 'diff',
+        title: `Diff: ${change.title}`,
+        subtitle: change.relPath,
+        filePath: change.filePath,
+        content: '',
+        savedContent: '',
+        diffPayload: payload,
+        isLocked: true,
+        editUnlocked: false,
+        hasBom: false,
+      };
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = diffTab;
+        return next;
+      }
+      return [...prev, diffTab];
+    });
+    setActiveTabId(tabId);
+  }, []);
+
+  const handleAcceptAllAgentChanges = useCallback(() => {
+    const allPaths = new Set(agentChangesRef.current.map((c) => c.filePath.toLowerCase()));
+    setAgentChanges([]);
+    setTabs((prev) =>
+      prev
+        .filter((t) => !(t.kind === 'diff' && t.diffPayload?.agentFilePath && allPaths.has(t.diffPayload.agentFilePath.toLowerCase())))
+        .map((t) => ({ ...t, diffBaseContent: null, externalChanged: false, externalConflictContent: null }))
+    );
+  }, []);
+
+  const handleRevertAllAgentChanges = useCallback(async () => {
+    const snapshot = [...agentChangesRef.current];
+    for (const ch of snapshot) {
+      await handleRevertAgentChange(ch.filePath);
+    }
+  }, [handleRevertAgentChange]);
+
   useEffect(() => {
     let reindexTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -934,12 +1126,26 @@ export const App: React.FC = () => {
         markExtensionDirtyByPath(filePath);
       }
 
+      // Debounced Git status refresh when files change on disk
+      const rootForGit = projectRef.current?.rootPath;
+      if (rootForGit) {
+        if (gitRefreshTimerRef.current) clearTimeout(gitRefreshTimerRef.current);
+        gitRefreshTimerRef.current = setTimeout(() => {
+          window.ideApi
+            .gitGetStatus(rootForGit)
+            .then((st) => setGitStatus(st))
+            .catch(() => undefined);
+        }, 700);
+      }
+
       // 1. Update any matching open editor tabs
       const currentTabs = tabsRef.current;
+      let matchedOpenTab = false;
       for (const tab of currentTabs) {
         const matchesMain = tab.filePath.toLowerCase() === norm;
         const matchesModule = tab.modulePath?.toLowerCase() === norm;
         if (!matchesMain && !matchesModule) continue;
+        matchedOpenTab = true;
 
         const dirty =
           tab.content !== tab.savedContent ||
@@ -947,6 +1153,15 @@ export const App: React.FC = () => {
             Boolean(tab.formModel && tab.savedFormJson && JSON.stringify(tab.formModel) !== tab.savedFormJson));
 
         if (dirty) {
+          try {
+            const targetPath = matchesModule && tab.modulePath ? tab.modulePath : tab.filePath;
+            const { content } = await window.ideApi.readFile(targetPath);
+            setTabs((prev) =>
+              prev.map((t) => (t.id === tab.id ? { ...t, externalConflictContent: content } : t))
+            );
+          } catch {
+            // ignore
+          }
           addLog('warn', `Файл изменён извне, но вкладка «${tab.title}» содержит несохранённые правки.`);
           continue;
         }
@@ -954,12 +1169,25 @@ export const App: React.FC = () => {
         try {
           if (tab.kind === 'bsl' || tab.kind === 'text') {
             const { content, hasBom } = await window.ideApi.readFile(tab.filePath);
+            if (content === tab.content) continue;
+            const baseContent = tab.diffBaseContent ?? tab.savedContent;
             setTabs((prev) =>
               prev.map((t) =>
-                t.id === tab.id ? { ...t, content, savedContent: content, hasBom } : t
+                t.id === tab.id
+                  ? {
+                      ...t,
+                      content,
+                      savedContent: content,
+                      hasBom,
+                      diffBaseContent: baseContent,
+                      externalChanged: content !== baseContent,
+                      externalConflictContent: null,
+                    }
+                  : t
               )
             );
-            addLog('info', `Автообновлён файл: ${tab.title}`);
+            upsertAgentChange(tab.filePath, baseContent, content, hasBom, tab.title);
+            addLog('info', `Автообновлён файл (внешняя правка): ${tab.title}`);
           } else if (tab.kind === 'form') {
             if (matchesMain) {
               const baseSourcePath = projectRef.current?.sourceSets.find((s) => s.type === 'CONFIGURATION')?.absPath;
@@ -974,16 +1202,60 @@ export const App: React.FC = () => {
               addLog('info', `Автообновлена форма: ${tab.title}`);
             } else if (matchesModule && tab.modulePath) {
               const { content, hasBom } = await window.ideApi.readFile(tab.modulePath);
+              if (content === tab.content) continue;
+              const baseContent = tab.diffBaseContent ?? tab.savedContent;
               setTabs((prev) =>
                 prev.map((t) =>
-                  t.id === tab.id ? { ...t, content, savedContent: content, hasBom } : t
+                  t.id === tab.id
+                    ? {
+                        ...t,
+                        content,
+                        savedContent: content,
+                        hasBom,
+                        diffBaseContent: baseContent,
+                        externalChanged: content !== baseContent,
+                        externalConflictContent: null,
+                      }
+                    : t
                 )
               );
+              upsertAgentChange(tab.modulePath, baseContent, content, hasBom, `${tab.title} (Модуль)`);
               addLog('info', `Автообновлён модуль формы: ${tab.title}`);
             }
           }
         } catch {
           // file might have been deleted or temporarily locked during atomic write
+        }
+      }
+
+      // 1b. Track externally modified files that are not currently open in a tab
+      if (!matchedOpenTab && /\.(bsl|xml)$/i.test(filePath)) {
+        try {
+          const { content, hasBom } = await window.ideApi.readFile(filePath);
+          const existing = agentChangesRef.current.find((c) => c.filePath.toLowerCase() === norm);
+          let baseOriginal = existing?.originalContent;
+          let isNewFile = existing?.isNewFile ?? false;
+          if (baseOriginal === undefined && rootForGit) {
+            try {
+              const rel = toProjectRelPath(filePath);
+              const gitDiff = await window.ideApi.gitGetWorkingDiff(rootForGit, rel);
+              if (gitDiff) {
+                baseOriginal = gitDiff.original;
+                isNewFile = gitDiff.original.length === 0;
+              }
+            } catch {
+              // not a git repo or untracked
+            }
+          }
+          if (baseOriginal === undefined) {
+            baseOriginal = '';
+            isNewFile = eventType === 'rename';
+          }
+          if (baseOriginal !== content) {
+            upsertAgentChange(filePath, baseOriginal, content, hasBom, undefined, isNewFile);
+          }
+        } catch {
+          // file may have been deleted
         }
       }
 
@@ -1033,9 +1305,10 @@ export const App: React.FC = () => {
 
   return () => {
       if (reindexTimer) clearTimeout(reindexTimer);
+      if (gitRefreshTimerRef.current) clearTimeout(gitRefreshTimerRef.current);
       unsubscribe();
     };
-  }, [addLog]);
+  }, [addLog, markExtensionDirtyByPath, toProjectRelPath, upsertAgentChange]);
 
   const allObjects = useMemo(() => {
     const out: IndexedObject[] = [];
@@ -1089,6 +1362,9 @@ export const App: React.FC = () => {
       }
       try {
         const { content, hasBom } = await window.ideApi.readFile(filePath);
+        const existingAgentChange = agentChangesRef.current.find(
+          (c) => c.filePath.toLowerCase() === filePath.toLowerCase()
+        );
         const newTab: EditorTab = {
           id: `bsl:${filePath}`,
           kind: 'bsl',
@@ -1101,6 +1377,8 @@ export const App: React.FC = () => {
           editUnlocked: !isLocked,
           hasBom,
           scrollToLine: line,
+          diffBaseContent: existingAgentChange ? existingAgentChange.originalContent : null,
+          externalChanged: Boolean(existingAgentChange),
         };
         setTabs((prev) => [...prev, newTab]);
         setActiveTabId(newTab.id);
@@ -1109,6 +1387,174 @@ export const App: React.FC = () => {
       }
     },
     [tabs, addLog]
+  );
+
+  const splitTabs = useMemo(
+    () => splitTabIds.map((id) => tabs.find((t) => t.id === id)).filter((t): t is EditorTab => Boolean(t)),
+    [tabs, splitTabIds]
+  );
+  const leftTabs = useMemo(
+    () => tabs.filter((t) => !movedToSplitIds.includes(t.id)),
+    [tabs, movedToSplitIds]
+  );
+  const splitTab = useMemo(
+    () => splitTabs.find((t) => t.id === splitTabId) ?? splitTabs[0] ?? null,
+    [splitTabs, splitTabId]
+  );
+
+  useEffect(() => {
+    if (leftTabs.length === 0 && splitTabIds.length > 0) {
+      setMovedToSplitIds([]);
+      setSplitTabIds([]);
+      setSplitTabId(null);
+      setActiveTabId(splitTabIds[0] ?? null);
+    }
+  }, [leftTabs.length, splitTabIds]);
+
+  const openTabInSplit = useCallback((id: string, moveFromLeft = false) => {
+    setSplitTabIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    setSplitTabId(id);
+    if (moveFromLeft) {
+      setMovedToSplitIds((prev) => {
+        const remainingLeft = tabsRef.current.filter((t) => t.id !== id && !prev.includes(t.id));
+        if (remainingLeft.length === 0) return prev; // keep at least 1 tab in left pane
+        const nextMoved = prev.includes(id) ? prev : [...prev, id];
+        setActiveTabId((cur) => (cur === id ? remainingLeft[0]?.id ?? null : cur));
+        return nextMoved;
+      });
+    }
+  }, []);
+
+  const moveTabToLeft = useCallback((id: string) => {
+    setMovedToSplitIds((prev) => prev.filter((x) => x !== id));
+    setSplitTabIds((prev) => {
+      const next = prev.filter((x) => x !== id);
+      setSplitTabId((cur) => (cur === id ? next[0] ?? null : cur));
+      return next;
+    });
+    setActiveTabId(id);
+  }, []);
+
+  const closeTabInSplit = useCallback(
+    (id: string, e: React.MouseEvent) => {
+      e.stopPropagation();
+      const isMovedOnly = movedToSplitIds.includes(id);
+      if (isMovedOnly) {
+        closeTab(id, e);
+        return;
+      }
+      setSplitTabIds((prev) => {
+        const idx = prev.indexOf(id);
+        const next = prev.filter((x) => x !== id);
+        setSplitTabId((cur) => (cur === id ? next[Math.min(idx, next.length - 1)] ?? null : cur));
+        return next;
+      });
+    },
+    [movedToSplitIds]
+  );
+
+  const reorderTabs = useCallback((dragId: string, targetId: string, pane: 'left' | 'right') => {
+    if (dragId === targetId) return;
+    if (pane === 'right') {
+      setSplitTabIds((prev) => {
+        const from = prev.indexOf(dragId);
+        const to = prev.indexOf(targetId);
+        if (from < 0 || to < 0) return prev;
+        const copy = [...prev];
+        const [item] = copy.splice(from, 1);
+        copy.splice(to, 0, item);
+        return copy;
+      });
+    } else {
+      setTabs((prev) => {
+        const from = prev.findIndex((t) => t.id === dragId);
+        const to = prev.findIndex((t) => t.id === targetId);
+        if (from < 0 || to < 0) return prev;
+        const copy = [...prev];
+        const [item] = copy.splice(from, 1);
+        copy.splice(to, 0, item);
+        return copy;
+      });
+    }
+  }, []);
+
+  const startResizeSplit = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    const stage = editorStageRef.current;
+    if (!stage) return;
+    const rect = stage.getBoundingClientRect();
+    const onMove = (ev: MouseEvent) => {
+      const ratio = (ev.clientX - rect.left) / Math.max(1, rect.width);
+      setSplitRatio(Math.max(0.22, Math.min(0.78, ratio)));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  }, []);
+
+  const handleToggleSplitEditor = useCallback(() => {
+    // If split is already open, merge all tabs back to left and close split
+    if (splitTabIds.length > 0) {
+      setMovedToSplitIds([]);
+      setSplitTabIds([]);
+      setSplitTabId(null);
+      return;
+    }
+    if (activeTabId) {
+      // Move active tab to right if there is another tab in left; otherwise duplicate
+      openTabInSplit(activeTabId, leftTabs.length > 1);
+    } else if (tabs[0]) {
+      openTabInSplit(tabs[0].id, false);
+    }
+  }, [splitTabIds.length, activeTabId, leftTabs.length, tabs, openTabInSplit]);
+
+  const handleSelectProjectSymbol = useCallback(
+    async (entry: ProjectSymbolEntry, inSplit?: boolean) => {
+      if (!inSplit) {
+        await openBslFile(entry.filePath, entry.ownerTitle, entry.relativePath, false, entry.line);
+        return;
+      }
+      const tabId = `bsl:${entry.filePath}`;
+      const existing = tabsRef.current.find((t) => t.id === tabId);
+      if (existing) {
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId ? { ...t, scrollToLine: entry.line + Math.random() * 0.0001 } : t
+          )
+        );
+        openTabInSplit(tabId, false);
+        return;
+      }
+      try {
+        const { content, hasBom } = await window.ideApi.readFile(entry.filePath);
+        const existingAgentChange = agentChangesRef.current.find(
+          (c) => c.filePath.toLowerCase() === entry.filePath.toLowerCase()
+        );
+        const newTab: EditorTab = {
+          id: tabId,
+          kind: 'bsl',
+          title: entry.ownerTitle,
+          subtitle: entry.relativePath,
+          filePath: entry.filePath,
+          content,
+          savedContent: content,
+          isLocked: false,
+          editUnlocked: true,
+          hasBom,
+          scrollToLine: entry.line,
+          diffBaseContent: existingAgentChange ? existingAgentChange.originalContent : null,
+          externalChanged: Boolean(existingAgentChange),
+        };
+        setTabs((prev) => [...prev, newTab]);
+        openTabInSplit(tabId, false);
+      } catch (err) {
+        addLog('error', `Не удалось открыть модуль ${entry.filePath}: ${String(err)}`);
+      }
+    },
+    [openBslFile, openTabInSplit, addLog]
   );
 
   const openFormTab = useCallback(
@@ -1176,6 +1622,9 @@ export const App: React.FC = () => {
       }
       try {
         const { content, hasBom } = await window.ideApi.readFile(filePath);
+        const existingAgentChange = agentChangesRef.current.find(
+          (c) => c.filePath.toLowerCase() === filePath.toLowerCase()
+        );
         const newTab: EditorTab = {
           id: tabId,
           kind: 'text',
@@ -1186,6 +1635,8 @@ export const App: React.FC = () => {
           isLocked: false,
           editUnlocked: true,
           hasBom,
+          diffBaseContent: existingAgentChange ? existingAgentChange.originalContent : null,
+          externalChanged: Boolean(existingAgentChange),
         };
         setTabs((prev) => [...prev, newTab]);
         setActiveTabId(tabId);
@@ -2473,6 +2924,12 @@ export const App: React.FC = () => {
         const fallback = next[Math.min(idx, next.length - 1)] ?? null;
         setActiveTabId(fallback?.id ?? null);
       }
+      setMovedToSplitIds((prev) => prev.filter((x) => x !== id));
+      setSplitTabIds((prev) => {
+        const nextSplit = prev.filter((x) => x !== id);
+        setSplitTabId((curSplit) => (curSplit === id ? nextSplit[0] ?? null : curSplit));
+        return nextSplit;
+      });
       return next;
     });
     setFormHistory((prev) => {
@@ -3155,6 +3612,379 @@ export const App: React.FC = () => {
     setActiveTabId(id);
   }, []);
 
+  useEffect(() => {
+    updateBslProjectIndex(categoriesBySet);
+  }, [categoriesBySet]);
+
+  useEffect(() => {
+    clearBslProjectIndexCaches();
+  }, [project?.rootPath]);
+
+  const interceptExtensions = useMemo(() => {
+    const map = new Map<string, { name: string; absPath: string; namePrefix?: string }>();
+    for (const ss of project?.sourceSets ?? []) {
+      if (ss.type === 'EXTENSION') {
+        const extMeta = extensionsList.find(
+          (e) => e.xmlPath.toLowerCase() === ss.absPath.toLowerCase()
+        );
+        map.set(ss.absPath.toLowerCase(), {
+          name: ss.configName || ss.name,
+          absPath: ss.absPath,
+          namePrefix: extMeta?.namePrefix,
+        });
+      }
+    }
+    for (const ext of extensionsList) {
+      if (!ext.xmlPath) continue;
+      const key = ext.xmlPath.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, {
+          name: ext.name,
+          absPath: ext.xmlPath,
+          namePrefix: ext.namePrefix,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [project?.sourceSets, extensionsList]);
+
+  const activeTabIsInExtension = useMemo(() => {
+    if (!activeTab) return false;
+    const fp = (activeTab.modulePath || activeTab.filePath || '').replace(/\//g, '\\').toLowerCase();
+    if (!fp) return false;
+    return interceptExtensions.some((ext) =>
+      fp.startsWith(ext.absPath.replace(/\//g, '\\').toLowerCase() + '\\')
+    );
+  }, [activeTab, interceptExtensions]);
+
+  const handleFindReferences = useCallback(
+    async (symbolName: string) => {
+      const cleanName = symbolName.trim();
+      if (!cleanName || !project) return;
+      setCodeQuery(cleanName);
+      setBottomOpen(true);
+      setBottomTab('search');
+      setSearchingCode(true);
+      try {
+        const res = await window.ideApi.searchCode(project.rootPath, cleanName);
+        setCodeResults(res);
+        addLog('info', `Поиск вызовов «${cleanName}»: найдено ${res.length} вхождений.`);
+      } catch (err) {
+        addLog('error', `Ошибка поиска вызовов «${cleanName}»: ${String(err)}`);
+      } finally {
+        setSearchingCode(false);
+      }
+    },
+    [project, addLog]
+  );
+
+  const handleInterceptMethod = useCallback(
+    async (
+      method: EnclosingBslMethod,
+      mode: InterceptMode,
+      targetExt: { name: string; absPath: string; namePrefix?: string }
+    ) => {
+      if (!activeTab || !project) return;
+      const curPath = activeTab.kind === 'form' ? activeTab.modulePath || activeTab.filePath : activeTab.filePath;
+      if (!curPath) return;
+      const normCur = curPath.replace(/\//g, '\\').toLowerCase();
+
+      // Locate source IndexedObject from main configuration sourceSets
+      let sourceObj: IndexedObject | null = null;
+      for (const ss of project.sourceSets) {
+        if (ss.type !== 'CONFIGURATION') continue;
+        const cats = categoriesBySet[ss.name] ?? [];
+        for (const cat of cats) {
+          for (const o of cat.objects) {
+            const normDir = o.dirPath.replace(/\//g, '\\').toLowerCase() + '\\';
+            if (normCur.startsWith(normDir)) {
+              sourceObj = o;
+              break;
+            }
+          }
+          if (sourceObj) break;
+        }
+        if (sourceObj) break;
+      }
+
+      if (!sourceObj) {
+        addLog('error', 'Не удалось определить объект основной конфигурации для текущего модуля.');
+        setBottomOpen(true);
+        return;
+      }
+
+      // Detect if current module is a Form module
+      const normDir = sourceObj.dirPath.replace(/\//g, '\\');
+      const relFromObj = curPath.replace(/\//g, '\\').slice(normDir.length + 1);
+      const formMatch = relFromObj.match(/^Forms\\([^\\]+)\\Ext\\Form\\Module\.bsl$/i);
+      const formName = formMatch ? formMatch[1] : undefined;
+
+      try {
+        // 1. Borrow object (and form if form module) into target extension
+        await window.ideApi.borrowObjectToExtension({
+          sourceObj,
+          targetExtAbsPath: targetExt.absPath,
+          targetExtName: targetExt.name,
+          formName,
+        });
+
+        // 2. Compute target BSL module path inside extension
+        const sep = targetExt.absPath.includes('\\') ? '\\' : '/';
+        const targetModPath = `${targetExt.absPath}${sep}${sourceObj.category}${sep}${sourceObj.name}${sep}${relFromObj.replace(/\\/g, sep)}`;
+
+        let existingText = '';
+        try {
+          existingText = (await window.ideApi.readFile(targetModPath)).content;
+        } catch {
+          existingText = formName
+            ? `#Область ОбработчикиСобытийФормы\r\n\r\n#КонецОбласти\r\n`
+            : `#Область ОбработчикиСобытий\r\n\r\n#КонецОбласти\r\n`;
+        }
+
+        const rawPrefix =
+          targetExt.namePrefix ||
+          `${targetExt.name.replace(/[^А-Яа-яЁёA-Za-z0-9_]/g, '')}_`;
+        const prefix = rawPrefix.endsWith('_') ? rawPrefix : `${rawPrefix}_`;
+        const newMethodName = `${prefix}${method.name}`;
+        const kwStart = method.kind === 'function' ? 'Функция' : 'Процедура';
+        const kwEnd = method.kind === 'function' ? 'КонецФункции' : 'КонецПроцедуры';
+
+        const stubLines: string[] = [];
+        if (method.directive) {
+          stubLines.push(method.directive);
+        }
+        stubLines.push(`&${mode}("${method.name}")`);
+        stubLines.push(`${kwStart} ${newMethodName}(${method.paramsRaw})`);
+        if (mode === 'ИзменениеИКонтроль' && method.bodyLines.length > 0) {
+          stubLines.push(...method.bodyLines);
+        } else if (mode === 'Вместо') {
+          const paramNames = method.paramsRaw
+            .split(',')
+            .map((p) => p.replace(/^\s*(?:Знач|Val)\s+/i, '').split('=')[0].trim())
+            .filter(Boolean)
+            .join(', ');
+          if (method.kind === 'function') {
+            stubLines.push(`\tВозврат ПродолжитьВызов(${paramNames});`);
+          } else {
+            stubLines.push(`\tПродолжитьВызов(${paramNames});`);
+          }
+        } else {
+          stubLines.push(`\t`);
+        }
+        stubLines.push(kwEnd);
+        const stubBlock = stubLines.join('\r\n');
+
+        // Insert cleanly inside the first matching region (or wrap in a new region)
+        const eol = existingText.includes('\r\n') ? '\r\n' : '\n';
+        const endRegionIdx = existingText.lastIndexOf('#КонецОбласти');
+        let nextText: string;
+        let jumpLine = 1;
+        if (endRegionIdx !== -1) {
+          const before = existingText.slice(0, endRegionIdx).replace(/\s*$/, '');
+          const after = existingText.slice(endRegionIdx);
+          nextText = `${before}${eol}${eol}${stubBlock}${eol}${eol}${after}`;
+          jumpLine = before.split(/\r?\n/).length + 2;
+        } else {
+          const regionName = formName ? 'ОбработчикиСобытийФормы' : 'ОбработчикиСобытий';
+          const trimmed = existingText.trimEnd();
+          nextText = `${trimmed ? trimmed + eol + eol : ''}#Область ${regionName}${eol}${eol}${stubBlock}${eol}${eol}#КонецОбласти${eol}`;
+          jumpLine = (trimmed ? trimmed.split(/\r?\n/).length + 4 : 3);
+        }
+
+        await window.ideApi.writeFile(targetModPath, nextText);
+        markExtensionDirtyByPath(targetExt.absPath);
+        addLog('info', `Создан перехватчик &${mode}("${method.name}") в расширении «${targetExt.name}».`);
+
+        // Refresh extension in tree
+        const targetSet = project.sourceSets.find(
+          (s) => s.absPath.toLowerCase() === targetExt.absPath.toLowerCase()
+        );
+        if (targetSet) {
+          const cats = await window.ideApi.indexSourceSet(targetSet);
+          setCategoriesBySet((prev) => ({ ...prev, [targetSet.name]: cats }));
+        }
+
+        // Open extension module (or form module) at the newly created interceptor
+        await openBslFile(
+          targetModPath,
+          formName
+            ? `${sourceObj.name}.Форма ${formName} (${targetExt.name})`
+            : `${sourceObj.name} (${targetExt.name})`,
+          `Расширение «${targetExt.name}»`,
+          false,
+          jumpLine
+        );
+      } catch (err) {
+        addLog('error', `Ошибка создания перехватчика: ${err instanceof Error ? err.message : String(err)}`);
+        setBottomOpen(true);
+      }
+    },
+    [activeTab, project, categoriesBySet, addLog, markExtensionDirtyByPath, openBslFile]
+  );
+
+  const handleOpenExternalEpfErf = useCallback(async (explicitFilePath?: string) => {
+    const filePath = explicitFilePath || (await window.ideApi.pickExternalFile());
+    if (!filePath) return;
+    setBusyTask(`Распаковка ${filePath.split(/[\\/]/).pop()}...`);
+    setBottomOpen(true);
+    setBottomTab('logs');
+    addLog('info', `Распаковка ${filePath.split(/[\\/]/).pop()} в XML через 1cv8...`);
+    try {
+      const res = await window.ideApi.unpackExternalEpfErf(
+        oneCSettings,
+        filePath,
+        project?.rootPath
+      );
+      addLog(res.ok ? 'info' : 'error', res.log ? `${res.message}\n${res.log}` : res.message);
+      if (res.ok && res.targetDir && res.rootXmlPath) {
+        const objName = res.objectName || 'ВнешняяОбработка';
+        const kind = res.kind === 'erf' ? 'erf' : 'epf';
+        const extSet: SourceSetInfo = {
+          name: `ext_bin:${objName}`,
+          type: 'EXTERNAL',
+          path: res.targetDir,
+          absPath: res.targetDir,
+          configName: objName,
+          configSynonym: objName,
+          vendor: '',
+          version: '',
+          isSupportLocked: false,
+          externalXmlPath: res.rootXmlPath,
+          externalKind: kind,
+          externalBinaryPath: res.binaryPath || filePath,
+        };
+        const cats = await window.ideApi.indexSourceSet(extSet);
+        if (project) {
+          setProject((prev) => {
+            if (!prev) return prev;
+            const filtered = prev.sourceSets.filter(
+              (s) => s.absPath.toLowerCase() !== extSet.absPath.toLowerCase()
+            );
+            return { ...prev, sourceSets: [...filtered, extSet] };
+          });
+          setCategoriesBySet((prev) => ({ ...prev, [extSet.name]: cats }));
+        } else {
+          setProject({
+            rootPath: res.targetDir,
+            gitBranch: null,
+            sourceSets: [extSet],
+            rootFiles: [],
+          });
+          setCategoriesBySet({ [extSet.name]: cats });
+        }
+        setLeftActivity('tree');
+      }
+    } catch (err) {
+      addLog('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyTask(null);
+    }
+  }, [oneCSettings, project, addLog]);
+
+  const handlePackExternalEpfErf = useCallback(
+    async (ss: SourceSetInfo) => {
+      if (!ss.externalXmlPath) {
+        addLog('error', 'Не найден корневой XML-файл внешней обработки/отчёта.');
+        setBottomOpen(true);
+        return;
+      }
+      const kind = ss.externalKind === 'erf' ? 'erf' : 'epf';
+      const defaultPath = ss.externalBinaryPath || `${ss.configName || ss.name}.${kind}`;
+      const outPath = await window.ideApi.pickExternalSavePath(defaultPath, kind);
+      if (!outPath) return;
+
+      setBusyTask(`Сборка ${outPath.split(/[\\/]/).pop()}...`);
+      setBottomOpen(true);
+      setBottomTab('logs');
+      addLog('info', `Сборка ${outPath.split(/[\\/]/).pop()} из XML через 1cv8...`);
+      try {
+        const res = await window.ideApi.packExternalEpfErf(
+          oneCSettings,
+          ss.externalXmlPath,
+          outPath
+        );
+        addLog(res.ok ? 'info' : 'error', res.log ? `${res.message}\n${res.log}` : res.message);
+        if (res.ok) {
+          // Remember last saved binary path for next quick save
+          setProject((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  sourceSets: prev.sourceSets.map((s) =>
+                    s.name === ss.name ? { ...s, externalBinaryPath: outPath } : s
+                  ),
+                }
+              : prev
+          );
+        }
+      } catch (err) {
+        addLog('error', err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusyTask(null);
+      }
+    },
+    [oneCSettings, addLog]
+  );
+
+  const [fileDropActive, setFileDropActive] = useState(false);
+
+  useEffect(() => {
+    let dragDepth = 0;
+    const hasFilePayload = (e: DragEvent) =>
+      Array.from(e.dataTransfer?.types ?? []).includes('Files');
+
+    const onDragEnter = (e: DragEvent) => {
+      if (!hasFilePayload(e)) return;
+      e.preventDefault();
+      dragDepth++;
+      setFileDropActive(true);
+    };
+    const onDragOver = (e: DragEvent) => {
+      if (!hasFilePayload(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    };
+    const onDragLeave = (e: DragEvent) => {
+      if (!hasFilePayload(e)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) setFileDropActive(false);
+    };
+    const onDrop = (e: DragEvent) => {
+      if (!hasFilePayload(e)) return;
+      e.preventDefault();
+      dragDepth = 0;
+      setFileDropActive(false);
+      const files = Array.from(e.dataTransfer?.files ?? []);
+      for (const f of files) {
+        let fp = '';
+        try {
+          fp = window.ideApi.getPathForFile(f);
+        } catch {
+          fp = (f as unknown as { path?: string }).path || '';
+        }
+        if (fp && /\.(epf|erf)$/i.test(fp)) {
+          void handleOpenExternalEpfErf(fp);
+          return;
+        }
+      }
+      if (files.length > 0) {
+        addLog('warn', 'Перетаскивание поддерживает внешние обработки и отчёты (.epf / .erf).');
+        setBottomOpen(true);
+      }
+    };
+
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, [handleOpenExternalEpfErf, addLog]);
+
   const handleOpenSymbolDocTab = useCallback(
     async (symbolName: string, ownerName?: string) => {
       const cleanName = symbolName.trim();
@@ -3350,6 +4180,109 @@ export const App: React.FC = () => {
       });
     },
     [activeTab, cursorPos.line, project, openDocTab]
+  );
+
+  const handleGoToDefinition = useCallback(
+    async (symbolName: string, ownerName?: string) => {
+      const cleanName = symbolName.trim();
+      if (!cleanName) return;
+
+      // 1. CommonModule.Method -> jump directly to CommonModule/Ext/Module.bsl at method line
+      if (ownerName) {
+        const cm = getCommonModuleByName(ownerName);
+        if (cm) {
+          const bslPath = getCommonModuleBslPath(cm);
+          const methods = await getExportedMethodsForModulePath(bslPath);
+          const target = methods.find((m) => m.name.toLowerCase() === cleanName.toLowerCase());
+          await openBslFile(
+            bslPath,
+            `${cm.name}: Модуль`,
+            `Общий модуль • ${cm.synonym || cm.name}`,
+            cm.isLocked,
+            target?.startLine ?? 1
+          );
+          return;
+        }
+
+        // 2. MetadataManager.Object -> open ManagerModule.bsl or ObjectModule.bsl
+        const mgr = resolveMetadataManager(ownerName);
+        if (mgr) {
+          const obj = getIndexedObject(mgr.category, cleanName);
+          if (obj) {
+            const mgrPath = getObjectManagerModuleBslPath(obj);
+            const sep = obj.dirPath.includes('\\') ? '\\' : '/';
+            const objModPath = `${obj.dirPath}${sep}Ext${sep}ObjectModule.bsl`;
+            try {
+              await window.ideApi.readFile(mgrPath);
+              await openBslFile(mgrPath, `${obj.name}: Модуль менеджера`, obj.categoryLabel, obj.isLocked, 1);
+              return;
+            } catch {
+              try {
+                await window.ideApi.readFile(objModPath);
+                await openBslFile(objModPath, `${obj.name}: Модуль объекта`, obj.categoryLabel, obj.isLocked, 1);
+                return;
+              } catch {
+                // fall through
+              }
+            }
+          }
+        }
+      }
+
+      // 3. Click on CommonModule name itself -> open its Module.bsl
+      const directCm = getCommonModuleByName(cleanName);
+      if (directCm) {
+        const bslPath = getCommonModuleBslPath(directCm);
+        await openBslFile(
+          bslPath,
+          `${directCm.name}: Модуль`,
+          `Общий модуль • ${directCm.synonym || directCm.name}`,
+          directCm.isLocked,
+          1
+        );
+        return;
+      }
+
+      // 4. Local procedure/function in the active module
+      if (activeTab && (activeTab.kind === 'bsl' || activeTab.kind === 'form')) {
+        const localMethods = parseLocalMethods(activeTab.content);
+        const local = localMethods.find((m) => m.name.toLowerCase() === cleanName.toLowerCase());
+        if (local) {
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.id === activeTab.id ? { ...t, scrollToLine: local.startLine + Math.random() * 0.0001 } : t
+            )
+          );
+          return;
+        }
+      }
+
+      // 5. Cross-project search for procedure/function definition
+      if (project?.rootPath) {
+        try {
+          const matches = await window.ideApi.searchCode(project.rootPath, cleanName);
+          const escaped = cleanName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const defRe = new RegExp(`(?:Процедура|Procedure|Функция|Function)\\s+${escaped}\\s*\\(`, 'i');
+          const best =
+            matches.find(
+              (m) =>
+                defRe.test(m.preview) &&
+                (!ownerName || m.relativePath.toLowerCase().includes(ownerName.toLowerCase()))
+            ) ?? matches.find((m) => defRe.test(m.preview));
+          if (best) {
+            const baseName = best.filePath.split(/[\\/]/).pop() || best.relativePath;
+            await openBslFile(best.filePath, baseName, best.relativePath, false, best.line);
+            return;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      // 6. Fallback to symbol doc / syntax help
+      await handleOpenSymbolDocTab(cleanName, ownerName);
+    },
+    [activeTab, project, openBslFile, handleOpenSymbolDocTab]
   );
 
   const refreshGitStatus = useCallback(async () => {
@@ -3718,6 +4651,33 @@ export const App: React.FC = () => {
                   <span>Открыть папку проекта...</span>
                 </div>
                 <div
+                  className={`onec-ctx-item ${busyTask ? 'disabled' : ''}`}
+                  onClick={() => {
+                    if (busyTask) return;
+                    setFileMenuOpen(false);
+                    void handleOpenExternalEpfErf();
+                  }}
+                >
+                  <FileUp size={13} color="#2563eb" />
+                  <span>Открыть обработку / отчёт (.epf / .erf)...</span>
+                </div>
+                {(project?.sourceSets.filter((s) => s.type === 'EXTERNAL') ?? []).map((extSs) => (
+                  <div
+                    key={extSs.name}
+                    className={`onec-ctx-item ${busyTask ? 'disabled' : ''}`}
+                    onClick={() => {
+                      if (busyTask) return;
+                      setFileMenuOpen(false);
+                      void handlePackExternalEpfErf(extSs);
+                    }}
+                  >
+                    <FileDown size={13} color="#16a34a" />
+                    <span>
+                      Собрать «{extSs.configName}» ({extSs.externalKind === 'erf' ? '.erf' : '.epf'})...
+                    </span>
+                  </div>
+                ))}
+                <div
                   className={`onec-ctx-item ${!project || indexing ? 'disabled' : ''}`}
                   onClick={() => {
                     if (!project || indexing) return;
@@ -3858,6 +4818,17 @@ export const App: React.FC = () => {
                   className="onec-ctx-item"
                   onClick={() => {
                     setConfigMenuOpen(false);
+                    setSymbolSearchOpen(true);
+                  }}
+                >
+                  <Code2 size={13} />
+                  <span>Найти метод (процедуру/функцию)...</span>
+                  <span className="onec-ctx-key">Ctrl+T</span>
+                </div>
+                <div
+                  className="onec-ctx-item"
+                  onClick={() => {
+                    setConfigMenuOpen(false);
                     setLeftActivity('tree');
                   }}
                 >
@@ -3979,17 +4950,18 @@ export const App: React.FC = () => {
           <span>Найти объект по имени или синониму</span>
           <kbd>Ctrl+P</kbd>
         </button>
+        <button
+          className="global-search-trigger compact"
+          onClick={() => setSymbolSearchOpen(true)}
+          title="Поиск процедур и функций по всему проекту (Ctrl+T)"
+        >
+          <Code2 size={13} strokeWidth={1.8} />
+          <span>Методы</span>
+          <kbd>Ctrl+T</kbd>
+        </button>
 
         <div className="toolbar-right">
           {busyTask && <span className="busy-pill">{busyTask}</span>}
-          <button
-            className={`tb-btn tip-right ${!rightPanelCollapsed ? 'active-subtle' : ''}`}
-            onClick={() => toggleRightPanel()}
-            data-tip={rightPanelCollapsed ? 'Развернуть правую панель' : 'Свернуть правую панель'}
-            aria-label="Правая панель"
-          >
-            <PanelRight size={15} strokeWidth={1.75} />
-          </button>
           <button
             className="tb-btn tip-right"
             onClick={() => setSettingsOpen(true)}
@@ -4037,8 +5009,10 @@ export const App: React.FC = () => {
             aria-label="Git"
           >
             <GitBranch size={17} strokeWidth={1.8} />
-            {(gitStatus?.changes.length ?? 0) > 0 && (
-              <span className="act-badge">{gitStatus!.changes.length}</span>
+            {((gitStatus?.changes.length ?? 0) > 0 || agentChanges.length > 0) && (
+              <span className="act-badge">
+                {agentChanges.length > 0 ? agentChanges.length : gitStatus!.changes.length}
+              </span>
             )}
           </button>
           <button
@@ -4085,6 +5059,7 @@ export const App: React.FC = () => {
               extensions={extensionsList}
               onBorrowObjectToExtension={handleBorrowObjectToExtension}
               onRemoveSourceSetFromTree={handleRemoveExtensionFromTree}
+              onPackExternalEpfErf={handlePackExternalEpfErf}
               onRunSourceSetExtAction={(ss, action, forcePickDir) => {
                 handleRunExtensionAction(
                   {
@@ -4113,6 +5088,7 @@ export const App: React.FC = () => {
               status={gitStatus}
               loading={gitLoading}
               notice={gitNotice}
+              agentChanges={agentChanges}
               onRefresh={refreshGitStatus}
               onInitRepo={handleGitInit}
               onStageFile={handleGitStage}
@@ -4122,6 +5098,18 @@ export const App: React.FC = () => {
               onOpenWorkingDiff={handleOpenWorkingDiff}
               onOpenCommitFileDiff={handleOpenCommitFileDiff}
               onRestoreCommitFile={handleRestoreCommitFile}
+              onOpenAgentDiff={handleOpenAgentDiff}
+              onOpenAgentFile={(ch) => {
+                if (ch.filePath.toLowerCase().endsWith('.bsl')) {
+                  void openBslFile(ch.filePath, ch.title, ch.relPath, false);
+                } else {
+                  void openTextFile(ch.filePath, ch.title);
+                }
+              }}
+              onAcceptAgentChange={handleAcceptAgentChange}
+              onRevertAgentChange={(fp) => void handleRevertAgentChange(fp)}
+              onAcceptAllAgentChanges={handleAcceptAllAgentChanges}
+              onRevertAllAgentChanges={() => void handleRevertAllAgentChanges()}
             />
           ) : (
             <div className="sidebar-column">
@@ -4171,78 +5159,186 @@ export const App: React.FC = () => {
         />
 
         <div className="center-area">
-          <div className="editor-tabs-bar">
-            {tabs.map((tab) => {
-              const dirty = isTabDirty(tab);
-              const isAct = tab.id === activeTabId;
-  return (
-                <div
-                  key={tab.id}
-                  className={`editor-tab ${isAct ? 'active' : ''}`}
-                  onMouseDown={(e) => {
-                    if (e.button === 1) {
-                      e.preventDefault();
-                      closeTab(tab.id, e);
+          <div className={`editor-stage ${splitTab ? 'is-split' : ''}`} ref={editorStageRef}>
+            <div
+              className="editor-pane-primary"
+              style={splitTab ? { width: `${splitRatio * 100}%`, flex: 'none' } : { flex: 1 }}
+              onDragOver={(e) => {
+                if (!dragTabInfo) return;
+                e.preventDefault();
+                if (!splitTab && dragTabInfo.fromPane === 'left') {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  if (e.clientX > rect.left + rect.width * 0.62) {
+                    setDragDropZone('right-edge');
+                  } else {
+                    setDragDropZone('none');
+                  }
+                } else if (dragTabInfo.fromPane === 'right') {
+                  setDragDropZone('left-bar');
+                }
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  setDragDropZone('none');
+                }
+              }}
+              onDrop={(e) => {
+                if (!dragTabInfo) return;
+                e.preventDefault();
+                if (dragDropZone === 'right-edge' && dragTabInfo.fromPane === 'left') {
+                  openTabInSplit(dragTabInfo.tabId, true);
+                } else if (dragTabInfo.fromPane === 'right') {
+                  moveTabToLeft(dragTabInfo.tabId);
+                }
+                setDragTabInfo(null);
+                setDragDropZone('none');
+                setDragOverTab(null);
+              }}
+            >
+              <div
+                className="editor-tabs-bar"
+                onDragOver={(e) => {
+                  if (!dragTabInfo) return;
+                  e.preventDefault();
+                  if (dragTabInfo.fromPane === 'right') setDragDropZone('left-bar');
+                  const last = leftTabs[leftTabs.length - 1];
+                  if (last) setDragOverTab({ key: last.id, side: 'right' });
+                }}
+                onDrop={(e) => {
+                  if (!dragTabInfo) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (dragTabInfo.fromPane === 'right') {
+                    moveTabToLeft(dragTabInfo.tabId);
+                  }
+                  setDragTabInfo(null);
+                  setDragDropZone('none');
+                  setDragOverTab(null);
+                }}
+              >
+                {leftTabs.map((tab) => {
+                  const dirty = isTabDirty(tab);
+                  const isAct = tab.id === activeTabId;
+                  const dragClass =
+                    dragOverTab?.key === tab.id
+                      ? dragOverTab.side === 'left'
+                        ? 'drag-over-left'
+                        : 'drag-over-right'
+                      : '';
+                  return (
+                    <div
+                      key={tab.id}
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', tab.id);
+                        setDragTabInfo({ tabId: tab.id, fromPane: 'left' });
+                      }}
+                      onDragEnd={() => {
+                        setDragTabInfo(null);
+                        setDragDropZone('none');
+                        setDragOverTab(null);
+                      }}
+                      onDragOver={(e) => {
+                        if (!dragTabInfo) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const side = e.clientX < rect.left + rect.width / 2 ? 'left' : 'right';
+                        setDragOverTab({ key: tab.id, side });
+                      }}
+                      onDrop={(e) => {
+                        if (!dragTabInfo) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (dragTabInfo.fromPane === 'left') {
+                          reorderTabs(dragTabInfo.tabId, tab.id, 'left');
+                        } else {
+                          moveTabToLeft(dragTabInfo.tabId);
+                          reorderTabs(dragTabInfo.tabId, tab.id, 'left');
+                        }
+                        setDragTabInfo(null);
+                        setDragDropZone('none');
+                        setDragOverTab(null);
+                      }}
+                      className={`editor-tab ${isAct ? 'active' : ''} ${dragClass}`}
+                      onMouseDown={(e) => {
+                        if (e.button === 1) {
+                          e.preventDefault();
+                          closeTab(tab.id, e);
+                        }
+                      }}
+                      onAuxClick={(e) => {
+                        if (e.button === 1) e.preventDefault();
+                      }}
+                      onClick={(e) => {
+                        if (e.altKey) {
+                          openTabInSplit(tab.id, false);
+                          return;
+                        }
+                        setActiveTabId(tab.id);
+                        if (tab.kind === 'form' && (formSubViews[tab.id] ?? 'design') === 'design') {
+                          setRightTab('properties');
+                        } else if (tab.kind === 'bsl') {
+                          setRightTab('structure');
+                        }
+                      }}
+                      title={`${tab.filePath}\nПеретащите вкладку вправо для разделения экрана`}
+                    >
+                      {tab.kind === 'form' ? (
+                        <LayoutTemplate size={13} className="accent-blue" />
+                      ) : tab.kind === 'extensions' ? (
+                        <Puzzle size={13} className="accent-yellow" />
+                      ) : tab.kind === 'query-builder' ? (
+                        <Database size={13} className="accent-blue" />
+                      ) : (
+                        <Code2 size={13} className="accent-purple" />
+                      )}
+                      <span className="tab-title">
+                        {tab.title}
+                        {dirty && <span className="dirty-dot">●</span>}
+                      </span>
+                      <button className="tab-close" onClick={(e) => closeTab(tab.id, e)}>
+                        <X size={12} />
+                      </button>
+                    </div>
+                  );
+                })}
+                {leftTabs.length > 0 && (
+                  <button
+                    type="button"
+                    className={`tabs-split-toggle ${splitTab ? 'active' : ''}`}
+                    onClick={handleToggleSplitEditor}
+                    title={splitTab ? 'Закрыть разделённый экран (объединить вкладки)' : 'Разделить редактор вправо'}
+                  >
+                    <Columns2 size={14} />
+                  </button>
+                )}
+              </div>
+
+              {activeTab && activeTab.isLocked && !activeTab.editUnlocked && (
+                <div className="support-banner">
+                  <div className="support-banner-text">
+                    <Lock size={14} />
+                    <span>
+                      Модуль на поддержке «{project?.sourceSets[0]?.vendor || 'Фирма "1С"'}»: только чтение.
+                    </span>
+                  </div>
+                  <button
+                    className="btn-unlock"
+                    onClick={() =>
+                      setTabs((prev) =>
+                        prev.map((t) => (t.id === activeTab.id ? { ...t, editUnlocked: true } : t))
+                      )
                     }
-                  }}
-                  onAuxClick={(e) => {
-                    if (e.button === 1) {
-                      e.preventDefault();
-                    }
-                  }}
-                  onClick={() => {
-                    setActiveTabId(tab.id);
-                    if (tab.kind === 'form' && (formSubViews[tab.id] ?? 'design') === 'design') {
-                      setRightTab('properties');
-                    } else if (tab.kind === 'bsl') {
-                      setRightTab('structure');
-                    }
-                  }}
-                  title={tab.filePath}
-                >
-                  {tab.kind === 'form' ? (
-                    <LayoutTemplate size={13} className="accent-blue" />
-                  ) : tab.kind === 'extensions' ? (
-                    <Puzzle size={13} className="accent-yellow" />
-                  ) : tab.kind === 'query-builder' ? (
-                    <Database size={13} className="accent-blue" />
-                  ) : (
-                    <Code2 size={13} className="accent-purple" />
-                  )}
-                  <span className="tab-title">
-                    {tab.title}
-                    {dirty && <span className="dirty-dot">●</span>}
-                  </span>
-                  <button className="tab-close" onClick={(e) => closeTab(tab.id, e)}>
-                    <X size={12} />
+                  >
+                    <Unlock size={12} /> Разрешить изменение...
                   </button>
                 </div>
-              );
-            })}
-          </div>
+              )}
 
-          {activeTab && activeTab.isLocked && !activeTab.editUnlocked && (
-            <div className="support-banner">
-              <div className="support-banner-text">
-                <Lock size={14} />
-                <span>
-                  Модуль на поддержке «{project?.sourceSets[0]?.vendor || 'Фирма "1С"'}»: только чтение.
-                </span>
-              </div>
-              <button
-                className="btn-unlock"
-                onClick={() =>
-                  setTabs((prev) =>
-                    prev.map((t) => (t.id === activeTab.id ? { ...t, editUnlocked: true } : t))
-                  )
-                }
-              >
-                <Unlock size={12} /> Разрешить изменение...
-              </button>
-            </div>
-          )}
-
-          <div className="editor-stage">
+              <div className="editor-pane-body">
+                {dragDropZone === 'right-edge' && <div className="split-drop-overlay" />}
             {!activeTab ? (
               <div className="welcome-screen">
                 <div className="welcome-card" style={{ maxWidth: 540 }}>
@@ -4363,6 +5459,8 @@ export const App: React.FC = () => {
                 diff={activeTab.diffPayload}
                 themeMode={themeMode}
                 onRestoreVersion={handleRestoreCommitFile}
+                onAcceptAgentChange={handleAcceptAgentChange}
+                onRevertAgentChange={(fp) => void handleRevertAgentChange(fp)}
               />
             ) : activeTab.kind === 'metadata' && activeTab.metadataModel ? (
               <MetadataObjectEditor
@@ -4453,6 +5551,10 @@ export const App: React.FC = () => {
                 onCtrlClickSymbol={(sym, owner) => {
                   handleOpenSymbolDocTab(sym, owner);
                 }}
+                onGoToDefinition={handleGoToDefinition}
+                onFindReferences={handleFindReferences}
+                interceptExtensions={activeTabIsInExtension ? [] : interceptExtensions}
+                onInterceptMethod={handleInterceptMethod}
                 onOpenQueryBuilder={openQueryBuilderTab}
                 onJumpEventHandler={(handlerName, isServer, paramSig, regionName, bindEvent) => {
                   if (propertyTarget?.source === 'form') {
@@ -4463,6 +5565,18 @@ export const App: React.FC = () => {
                   setRightTab('properties');
                   toggleRightPanel(false);
                 }}
+              />
+            ) : activeTab.kind === 'text' && isSpreadsheetXml(activeTab.content) ? (
+              <SpreadsheetViewer
+                xmlContent={activeTab.content}
+                themeMode={themeMode}
+                readOnly={activeTab.isLocked && !activeTab.editUnlocked}
+                onChangeXml={(val) =>
+                  setTabs((prev) =>
+                    prev.map((t) => (t.id === activeTab.id ? { ...t, content: val } : t))
+                  )
+                }
+                onSave={() => void handleSaveTab(activeTab)}
               />
             ) : (
               <BslEditorPane
@@ -4488,8 +5602,242 @@ export const App: React.FC = () => {
                 onCtrlClickSymbol={(sym, owner) => {
                   handleOpenSymbolDocTab(sym, owner);
                 }}
+                onGoToDefinition={handleGoToDefinition}
+                onFindReferences={handleFindReferences}
+                interceptExtensions={activeTabIsInExtension ? [] : interceptExtensions}
+                onInterceptMethod={handleInterceptMethod}
                 onOpenQueryBuilder={openQueryBuilderTab}
+                diffBaseContent={activeTab.diffBaseContent ?? null}
+                externalChanged={Boolean(activeTab.externalChanged)}
+                externalConflict={Boolean(activeTab.externalConflictContent !== null && activeTab.externalConflictContent !== undefined)}
+                onAcceptExternalDiff={() => handleAcceptAgentChange(activeTab.filePath)}
+                onRevertExternalDiff={() => void handleRevertAgentChange(activeTab.filePath)}
+                onOpenExternalDiff={() => {
+                  const ch = agentChanges.find((c) => c.filePath.toLowerCase() === activeTab.filePath.toLowerCase());
+                  if (ch) {
+                    handleOpenAgentDiff(ch);
+                  } else if (activeTab.externalConflictContent !== null && activeTab.externalConflictContent !== undefined) {
+                    handleOpenAgentDiff({
+                      filePath: activeTab.filePath,
+                      relPath: toProjectRelPath(activeTab.filePath),
+                      title: activeTab.title,
+                      originalContent: activeTab.content,
+                      currentContent: activeTab.externalConflictContent,
+                      hasBom: activeTab.hasBom,
+                      addedCount: 0,
+                      deletedCount: 0,
+                      updatedAt: Date.now(),
+                    });
+                  } else if (activeTab.diffBaseContent !== null && activeTab.diffBaseContent !== undefined) {
+                    handleOpenAgentDiff({
+                      filePath: activeTab.filePath,
+                      relPath: toProjectRelPath(activeTab.filePath),
+                      title: activeTab.title,
+                      originalContent: activeTab.diffBaseContent,
+                      currentContent: activeTab.content,
+                      hasBom: activeTab.hasBom,
+                      addedCount: 0,
+                      deletedCount: 0,
+                      updatedAt: Date.now(),
+                    });
+                  }
+                }}
+                onReloadExternalConflict={() => {
+                  const disk = activeTab.externalConflictContent;
+                  if (disk === null || disk === undefined) return;
+                  const base = activeTab.diffBaseContent ?? activeTab.savedContent;
+                  setTabs((prev) =>
+                    prev.map((t) =>
+                      t.id === activeTab.id
+                        ? {
+                            ...t,
+                            content: disk,
+                            savedContent: disk,
+                            diffBaseContent: base,
+                            externalChanged: disk !== base,
+                            externalConflictContent: null,
+                          }
+                        : t
+                    )
+                  );
+                  upsertAgentChange(activeTab.filePath, base, disk, activeTab.hasBom, activeTab.title);
+                }}
+                onDismissExternalConflict={() => {
+                  setTabs((prev) =>
+                    prev.map((t) => (t.id === activeTab.id ? { ...t, externalConflictContent: null } : t))
+                  );
+                }}
               />
+            )}
+              </div>
+            </div>
+            {splitTab && (
+              <>
+                <div
+                  className="split-resizer-v"
+                  onMouseDown={startResizeSplit}
+                  title="Потяните, чтобы изменить ширину панелей"
+                />
+                <div
+                  className="editor-pane-split"
+                  onDragOver={(e) => {
+                    if (!dragTabInfo) return;
+                    e.preventDefault();
+                    if (dragTabInfo.fromPane === 'left') setDragDropZone('right-bar');
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      setDragDropZone('none');
+                    }
+                  }}
+                  onDrop={(e) => {
+                    if (!dragTabInfo) return;
+                    e.preventDefault();
+                    if (dragTabInfo.fromPane === 'left') {
+                      openTabInSplit(dragTabInfo.tabId, true);
+                    }
+                    setDragTabInfo(null);
+                    setDragDropZone('none');
+                    setDragOverTab(null);
+                  }}
+                >
+                  <div
+                    className="editor-tabs-bar"
+                    onDragOver={(e) => {
+                      if (!dragTabInfo) return;
+                      e.preventDefault();
+                      const last = splitTabs[splitTabs.length - 1];
+                      if (last) setDragOverTab({ key: `split:${last.id}`, side: 'right' });
+                    }}
+                  >
+                    {splitTabs.map((tab) => {
+                      const dirty = isTabDirty(tab);
+                      const isAct = tab.id === splitTab.id;
+                      const splitKey = `split:${tab.id}`;
+                      const dragClass =
+                        dragOverTab?.key === splitKey
+                          ? dragOverTab.side === 'left'
+                            ? 'drag-over-left'
+                            : 'drag-over-right'
+                          : '';
+                      return (
+                        <div
+                          key={tab.id}
+                          draggable
+                          onDragStart={(e) => {
+                            e.dataTransfer.effectAllowed = 'move';
+                            e.dataTransfer.setData('text/plain', tab.id);
+                            setDragTabInfo({ tabId: tab.id, fromPane: 'right' });
+                          }}
+                          onDragEnd={() => {
+                            setDragTabInfo(null);
+                            setDragDropZone('none');
+                            setDragOverTab(null);
+                          }}
+                          onDragOver={(e) => {
+                            if (!dragTabInfo) return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const side = e.clientX < rect.left + rect.width / 2 ? 'left' : 'right';
+                            setDragOverTab({ key: splitKey, side });
+                          }}
+                          onDrop={(e) => {
+                            if (!dragTabInfo) return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (dragTabInfo.fromPane === 'right') {
+                              reorderTabs(dragTabInfo.tabId, tab.id, 'right');
+                            } else {
+                              openTabInSplit(dragTabInfo.tabId, true);
+                              reorderTabs(dragTabInfo.tabId, tab.id, 'right');
+                            }
+                            setDragTabInfo(null);
+                            setDragDropZone('none');
+                            setDragOverTab(null);
+                          }}
+                          className={`editor-tab ${isAct ? 'active' : ''} ${dragClass}`}
+                          onMouseDown={(e) => {
+                            if (e.button === 1) {
+                              e.preventDefault();
+                              closeTabInSplit(tab.id, e);
+                            }
+                          }}
+                          onAuxClick={(e) => {
+                            if (e.button === 1) e.preventDefault();
+                          }}
+                          onClick={() => setSplitTabId(tab.id)}
+                          title={`${tab.filePath}\nПеретащите влево, чтобы вернуть в основную панель`}
+                        >
+                          {tab.kind === 'form' ? (
+                            <LayoutTemplate size={13} className="accent-blue" />
+                          ) : tab.kind === 'extensions' ? (
+                            <Puzzle size={13} className="accent-yellow" />
+                          ) : tab.kind === 'query-builder' ? (
+                            <Database size={13} className="accent-blue" />
+                          ) : (
+                            <Code2 size={13} className="accent-purple" />
+                          )}
+                          <span className="tab-title">
+                            {tab.title}
+                            {dirty && <span className="dirty-dot">●</span>}
+                          </span>
+                          <button className="tab-close" onClick={(e) => closeTabInSplit(tab.id, e)}>
+                            <X size={12} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="split-pane-body">
+                    {splitTab.kind === 'diff' && splitTab.diffPayload ? (
+                      <DiffViewerPane
+                        diff={splitTab.diffPayload}
+                        themeMode={themeMode}
+                        onRestoreVersion={handleRestoreCommitFile}
+                        onAcceptAgentChange={handleAcceptAgentChange}
+                        onRevertAgentChange={(fp) => void handleRevertAgentChange(fp)}
+                      />
+                    ) : splitTab.kind === 'text' && isSpreadsheetXml(splitTab.content) ? (
+                      <SpreadsheetViewer
+                        xmlContent={splitTab.content}
+                        themeMode={themeMode}
+                        readOnly={splitTab.isLocked && !splitTab.editUnlocked}
+                        onChangeXml={(val) =>
+                          setTabs((prev) =>
+                            prev.map((t) => (t.id === splitTab.id ? { ...t, content: val } : t))
+                          )
+                        }
+                        onSave={() => void handleSaveTab(splitTab)}
+                      />
+                    ) : splitTab.kind === 'bsl' || splitTab.kind === 'text' ? (
+                      <BslEditorPane
+                        value={splitTab.content}
+                        language={splitTab.kind === 'bsl' ? 'bsl' : textLanguage(splitTab.filePath)}
+                        themeMode={themeMode}
+                        readOnly={splitTab.isLocked && !splitTab.editUnlocked}
+                        scrollToLine={splitTab.scrollToLine}
+                        onChange={(val) =>
+                          setTabs((prev) =>
+                            prev.map((t) => (t.id === splitTab.id ? { ...t, content: val } : t))
+                          )
+                        }
+                        onSave={() => void handleSaveTab(splitTab)}
+                        onGoToDefinition={handleGoToDefinition}
+                        onFindReferences={handleFindReferences}
+                        diffBaseContent={splitTab.diffBaseContent ?? null}
+                        externalChanged={Boolean(splitTab.externalChanged)}
+                        onAcceptExternalDiff={() => handleAcceptAgentChange(splitTab.filePath)}
+                        onRevertExternalDiff={() => void handleRevertAgentChange(splitTab.filePath)}
+                      />
+                    ) : (
+                      <div className="panel-empty muted">
+                        Вкладка «{splitTab.title}» открывается только в основной панели. Выберите BSL-модуль, XML, макет или Diff в списке сверху.
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </>
             )}
           </div>
 
@@ -4973,6 +6321,13 @@ export const App: React.FC = () => {
         onOpenForm={(fxml, mod, t, s, l) => openFormTab(fxml, mod, t, s, l)}
       />
 
+      <SymbolSearchModal
+        open={symbolSearchOpen}
+        rootPath={project?.rootPath ?? null}
+        onClose={() => setSymbolSearchOpen(false)}
+        onSelectSymbol={(entry, inSplit) => void handleSelectProjectSymbol(entry, inSplit)}
+      />
+
       <SettingsModal
         open={settingsOpen}
         settings={oneCSettings}
@@ -5134,6 +6489,36 @@ export const App: React.FC = () => {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+      {fileDropActive && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9999,
+            background: 'rgba(15, 23, 42, 0.55)',
+            backdropFilter: 'blur(2px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            pointerEvents: 'none',
+          }}
+        >
+          <div
+            style={{
+              padding: '24px 36px',
+              borderRadius: 12,
+              border: '2px dashed #3b82f6',
+              background: 'var(--bg-panel)',
+              color: 'var(--text-main)',
+              fontSize: 15,
+              fontWeight: 600,
+              boxShadow: '0 12px 32px rgba(0,0,0,0.28)',
+            }}
+          >
+            Отпустите файл .epf / .erf, чтобы открыть в Nexo BSL
           </div>
         </div>
       )}

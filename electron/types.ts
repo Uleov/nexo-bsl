@@ -48,7 +48,7 @@ export type MetadataCategoryKey =
 
 export interface SourceSetInfo {
   name: string;
-  type: 'CONFIGURATION' | 'EXTENSION';
+  type: 'CONFIGURATION' | 'EXTENSION' | 'EXTERNAL';
   path: string;
   absPath: string;
   configName: string;
@@ -56,6 +56,9 @@ export interface SourceSetInfo {
   vendor: string;
   version: string;
   isSupportLocked: boolean;
+  externalXmlPath?: string;
+  externalKind?: 'epf' | 'erf';
+  externalBinaryPath?: string;
 }
 
 export interface ProjectInfo {
@@ -407,6 +410,7 @@ export interface ObjectDetails {
   templates: {
     name: string;
     synonym: string;
+    filePath?: string;
     isAdopted?: boolean;
   }[];
   modules: {
@@ -430,6 +434,17 @@ export interface CodeSearchMatch {
   line: number;
   column: number;
   preview: string;
+}
+
+export interface ProjectSymbolEntry {
+  name: string;
+  kind: 'procedure' | 'function';
+  isExport: boolean;
+  params: string;
+  line: number;
+  filePath: string;
+  relativePath: string;
+  ownerTitle: string;
 }
 
 export interface FormItemNode {

@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import {
   FormModel,
   IndexedObject,
@@ -22,6 +22,8 @@ export const ideApi = {
   writeFile: (filePath: string, content: string, addBom?: boolean) =>
     ipcRenderer.invoke('ide:writeFile', filePath, content, addBom),
   searchCode: (rootPath: string, query: string) => ipcRenderer.invoke('ide:searchCode', rootPath, query),
+  searchProjectSymbols: (rootPath: string, query: string) =>
+    ipcRenderer.invoke('ide:searchProjectSymbols', rootPath, query),
   loadForm: (formXmlPath: string, modulePath: string, baseSourcePath?: string) =>
     ipcRenderer.invoke('ide:loadForm', formXmlPath, modulePath, baseSourcePath),
   saveForm: (model: FormModel) => ipcRenderer.invoke('ide:saveForm', model),
@@ -138,6 +140,14 @@ export const ideApi = {
   ) => ipcRenderer.invoke('ide:runExtensionAction', settings, action, payload),
   importCfeToProject: (settings: OneCSettings, cfeFilePath: string, targetParentDir: string) =>
     ipcRenderer.invoke('ide:importCfeToProject', settings, cfeFilePath, targetParentDir),
+  pickExternalFile: () => ipcRenderer.invoke('ide:pickExternalFile'),
+  pickExternalSavePath: (defaultPath?: string, kind?: 'epf' | 'erf') =>
+    ipcRenderer.invoke('ide:pickExternalSavePath', defaultPath, kind),
+  unpackExternalEpfErf: (settings: OneCSettings, binaryFilePath: string, targetParentDir?: string) =>
+    ipcRenderer.invoke('ide:unpackExternalEpfErf', settings, binaryFilePath, targetParentDir),
+  packExternalEpfErf: (settings: OneCSettings, sourceXmlPath: string, targetBinaryPath: string) =>
+    ipcRenderer.invoke('ide:packExternalEpfErf', settings, sourceXmlPath, targetBinaryPath),
+  getPathForFile: (file: File) => webUtils.getPathForFile(file),
   gitGetStatus: (rootPath: string) => ipcRenderer.invoke('ide:gitGetStatus', rootPath),
   gitInit: (rootPath: string) => ipcRenderer.invoke('ide:gitInit', rootPath),
   gitStageFile: (rootPath: string, relPath: string) => ipcRenderer.invoke('ide:gitStageFile', rootPath, relPath),

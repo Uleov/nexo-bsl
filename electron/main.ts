@@ -8,6 +8,9 @@ import {
   openProject,
   readTextFile,
   searchCodeInFolder,
+  searchProjectSymbols,
+  setSymbolCacheDir,
+  updateSymbolCacheForFile,
   writeTextFile,
 } from './oneCParser';
 import {
@@ -34,8 +37,10 @@ import {
   launchOneCEnterprise,
   listInfobaseExtensions,
   MainConfigActionKind,
+  packExternalEpfErf,
   runExtensionAction,
   runMainConfigAction,
+  unpackExternalEpfErf,
 } from './oneCRunner';
 import { checkBslContent, lintBslFolder } from './bslLinter';
 import { buildDiagnosticHeader, getLogFilePath, writeAppLog } from './logger';
@@ -91,7 +96,13 @@ function startProjectWatcher(rootPath: string): void {
     activeWatcher = fs.watch(rootPath, { recursive: true }, (eventType, filename) => {
       if (!filename || !mainWindow || mainWindow.isDestroyed()) return;
       const rel = String(filename);
-      if (rel.startsWith('.git') || rel.includes('\\build\\') || rel.startsWith('build\\')) return;
+      if (
+        rel.startsWith('.git') ||
+        rel.includes('\\build\\') ||
+        rel.startsWith('build\\') ||
+        rel.includes('\\node_modules\\') ||
+        rel.startsWith('node_modules\\')
+      ) return;
       if (!rel.endsWith('.bsl') && !rel.endsWith('.xml') && !rel.endsWith('.yaml')) return;
 
       const fullPath = path.join(rootPath, rel);
@@ -119,6 +130,9 @@ function startProjectWatcher(rootPath: string): void {
           watchFileSignatures.delete(fullPath.toLowerCase());
         }
 
+        if (fullPath.toLowerCase().endsWith('.bsl')) {
+          void updateSymbolCacheForFile(fullPath).catch(() => undefined);
+        }
         mainWindow.webContents.send('ide:fileChanged', { filePath: fullPath, eventType });
       }, 220);
       watchDebounceTimers.set(fullPath, timer);
@@ -211,6 +225,7 @@ process.on('unhandledRejection', (reason) => {
 });
 
 app.whenReady().then(() => {
+  setSymbolCacheDir(path.join(app.getPath('userData'), 'symbol-cache'));
   writeAppLog('INFO', 'APP', `Nexo BSL v${getAppVersion()} запущен (Electron ${process.versions.electron}, ${process.platform} ${process.arch})`);
   registerIpc();
   createWindow();
@@ -259,6 +274,10 @@ function registerIpc(): void {
   ipcMain.handle('ide:openProject', async (_e, rootPath: string) => {
     const info = await openProject(rootPath);
     startProjectWatcher(rootPath);
+    // Warm up BSL symbol index in background so Ctrl+T opens instantly
+    setTimeout(() => {
+      void searchProjectSymbols(rootPath, '').catch(() => undefined);
+    }, 1500);
     return info;
   });
 
@@ -276,11 +295,18 @@ function registerIpc(): void {
 
   ipcMain.handle('ide:writeFile', async (_e, filePath: string, content: string, addBom = true) => {
     await writeTextFile(filePath, content, addBom);
+    if (filePath.toLowerCase().endsWith('.bsl')) {
+      void updateSymbolCacheForFile(filePath).catch(() => undefined);
+    }
     return true;
   });
 
   ipcMain.handle('ide:searchCode', async (_e, rootPath: string, query: string) => {
     return searchCodeInFolder(rootPath, query);
+  });
+
+  ipcMain.handle('ide:searchProjectSymbols', async (_e, rootPath: string, query: string) => {
+    return searchProjectSymbols(rootPath, query);
   });
 
   ipcMain.handle('ide:loadForm', async (_e, formXmlPath: string, modulePath: string, baseSourcePath?: string) => {
@@ -504,6 +530,47 @@ function registerIpc(): void {
     'ide:importCfeToProject',
     async (_e, settings: OneCSettings, cfeFilePath: string, targetParentDir: string) => {
       return importCfeToProject(settings, cfeFilePath, targetParentDir);
+    }
+  );
+
+  ipcMain.handle('ide:pickExternalFile', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Выберите внешнюю обработку или отчёт 1С (.epf / .erf)',
+      filters: [
+        { name: 'Внешние обработки и отчёты 1С', extensions: ['epf', 'erf'] },
+        { name: 'Внешняя обработка (*.epf)', extensions: ['epf'] },
+        { name: 'Внешний отчёт (*.erf)', extensions: ['erf'] },
+      ],
+      properties: ['openFile'],
+    });
+    return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
+  });
+
+  ipcMain.handle('ide:pickExternalSavePath', async (_e, defaultPath?: string, kind?: 'epf' | 'erf') => {
+    const ext = kind === 'erf' ? 'erf' : 'epf';
+    const res = await dialog.showSaveDialog({
+      title: ext === 'erf' ? 'Сохранить внешний отчёт (.erf)' : 'Сохранить внешнюю обработку (.epf)',
+      defaultPath: defaultPath || `Обработка.${ext}`,
+      filters: [
+        ext === 'erf'
+          ? { name: 'Внешний отчёт 1С (*.erf)', extensions: ['erf'] }
+          : { name: 'Внешняя обработка 1С (*.epf)', extensions: ['epf'] },
+      ],
+    });
+    return res.canceled || !res.filePath ? null : res.filePath;
+  });
+
+  ipcMain.handle(
+    'ide:unpackExternalEpfErf',
+    async (_e, settings: OneCSettings, binaryFilePath: string, targetParentDir?: string) => {
+      return unpackExternalEpfErf(settings, binaryFilePath, targetParentDir);
+    }
+  );
+
+  ipcMain.handle(
+    'ide:packExternalEpfErf',
+    async (_e, settings: OneCSettings, sourceXmlPath: string, targetBinaryPath: string) => {
+      return packExternalEpfErf(settings, sourceXmlPath, targetBinaryPath);
     }
   );
 

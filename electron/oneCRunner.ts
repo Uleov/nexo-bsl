@@ -759,3 +759,131 @@ export async function importCfeToProject(
     };
   }
 }
+
+export async function unpackExternalEpfErf(
+  settings: OneCSettings,
+  binaryFilePath: string,
+  targetParentDir?: string
+): Promise<
+  RunnerResult & {
+    targetDir?: string;
+    rootXmlPath?: string;
+    kind?: 'epf' | 'erf';
+    objectName?: string;
+    binaryPath?: string;
+  }
+> {
+  const t0 = Date.now();
+  try {
+    const exe = validatePlatformExe(settings);
+    const connArgs = buildConnectionArgs(settings);
+    if (!binaryFilePath || !fs.existsSync(binaryFilePath)) {
+      throw new Error('Файл внешней обработки или отчёта (.epf / .erf) не найден.');
+    }
+    const ext = path.extname(binaryFilePath).toLowerCase();
+    const kind: 'epf' | 'erf' = ext === '.erf' ? 'erf' : 'epf';
+    const rawBase = path.basename(binaryFilePath, ext);
+    const parent = targetParentDir || path.dirname(binaryFilePath);
+    let targetDir = path.join(parent, `${rawBase}_src`);
+    let suffix = 2;
+    while (fs.existsSync(targetDir)) {
+      targetDir = path.join(parent, `${rawBase}_src_${suffix++}`);
+    }
+    await fsp.mkdir(targetDir, { recursive: true });
+
+    const rootXmlPath = path.join(targetDir, `${rawBase}.xml`);
+    const res = await run1Cv8Batch(exe, [
+      'DESIGNER',
+      ...connArgs,
+      '/DumpExternalDataProcessorOrReportToFiles',
+      rootXmlPath,
+      binaryFilePath,
+    ]);
+
+    if (res.code !== 0) {
+      await fsp.rm(targetDir, { recursive: true, force: true }).catch(() => {});
+      return {
+        ok: false,
+        message: `Ошибка распаковки «${path.basename(binaryFilePath)}» в XML`,
+        log: res.logText,
+        durationMs: Date.now() - t0,
+      };
+    }
+
+    // Find actual created root XML file inside targetDir
+    let actualXmlPath = rootXmlPath;
+    if (!fs.existsSync(actualXmlPath)) {
+      const files = await fsp.readdir(targetDir);
+      const foundXml = files.find((f) => f.toLowerCase().endsWith('.xml'));
+      if (foundXml) actualXmlPath = path.join(targetDir, foundXml);
+    }
+    const objectName = path.basename(actualXmlPath, '.xml');
+
+    return {
+      ok: true,
+      message: `${kind === 'erf' ? 'Внешний отчёт' : 'Внешняя обработка'} «${objectName}» распакован(а) в XML: ${targetDir}`,
+      log: res.logText,
+      durationMs: Date.now() - t0,
+      targetDir,
+      rootXmlPath: actualXmlPath,
+      kind,
+      objectName,
+      binaryPath: binaryFilePath,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : String(err),
+      durationMs: Date.now() - t0,
+    };
+  }
+}
+
+export async function packExternalEpfErf(
+  settings: OneCSettings,
+  sourceXmlPath: string,
+  targetBinaryPath: string
+): Promise<RunnerResult & { outputPath?: string }> {
+  const t0 = Date.now();
+  try {
+    const exe = validatePlatformExe(settings);
+    const connArgs = buildConnectionArgs(settings);
+    if (!sourceXmlPath || !fs.existsSync(sourceXmlPath)) {
+      throw new Error(`Не найден корневой XML-файл обработки/отчёта: ${sourceXmlPath}`);
+    }
+    if (!targetBinaryPath) {
+      throw new Error('Не указан путь для сохранения файла .epf / .erf.');
+    }
+
+    const res = await run1Cv8Batch(exe, [
+      'DESIGNER',
+      ...connArgs,
+      '/LoadExternalDataProcessorOrReportFromFiles',
+      sourceXmlPath,
+      targetBinaryPath,
+    ]);
+
+    if (res.code !== 0) {
+      return {
+        ok: false,
+        message: `Ошибка сборки «${path.basename(targetBinaryPath)}» из XML`,
+        log: res.logText,
+        durationMs: Date.now() - t0,
+      };
+    }
+
+    return {
+      ok: true,
+      message: `Файл успешно собран: ${targetBinaryPath}`,
+      log: res.logText,
+      durationMs: Date.now() - t0,
+      outputPath: targetBinaryPath,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : String(err),
+      durationMs: Date.now() - t0,
+    };
+  }
+}

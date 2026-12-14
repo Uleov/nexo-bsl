@@ -48,7 +48,7 @@ export type MetadataCategoryKey =
 
 export interface SourceSetInfo {
   name: string;
-  type: 'CONFIGURATION' | 'EXTENSION';
+  type: 'CONFIGURATION' | 'EXTENSION' | 'EXTERNAL';
   path: string;
   absPath: string;
   configName: string;
@@ -56,6 +56,9 @@ export interface SourceSetInfo {
   vendor: string;
   version: string;
   isSupportLocked: boolean;
+  externalXmlPath?: string;
+  externalKind?: 'epf' | 'erf';
+  externalBinaryPath?: string;
 }
 
 export interface ProjectInfo {
@@ -392,6 +395,7 @@ export interface ObjectDetails {
   templates: {
     name: string;
     synonym: string;
+    filePath?: string;
     isAdopted?: boolean;
   }[];
   modules: {
@@ -415,6 +419,17 @@ export interface CodeSearchMatch {
   line: number;
   column: number;
   preview: string;
+}
+
+export interface ProjectSymbolEntry {
+  name: string;
+  kind: 'procedure' | 'function';
+  isExport: boolean;
+  params: string;
+  line: number;
+  filePath: string;
+  relativePath: string;
+  ownerTitle: string;
 }
 
 export interface FormItemNode {
@@ -587,6 +602,20 @@ export interface GitDiffResult {
   originalLabel: string;
   modifiedLabel: string;
   commitHash?: string;
+  agentFilePath?: string;
+}
+
+export interface AgentFileChange {
+  filePath: string;
+  relPath: string;
+  title: string;
+  originalContent: string;
+  currentContent: string;
+  hasBom: boolean;
+  addedCount: number;
+  deletedCount: number;
+  updatedAt: number;
+  isNewFile?: boolean;
 }
 
 export interface QueryBuilderTabPayload {
@@ -631,6 +660,9 @@ export interface EditorTab {
   editUnlocked: boolean;
   hasBom: boolean;
   scrollToLine?: number;
+  diffBaseContent?: string | null;
+  externalChanged?: boolean;
+  externalConflictContent?: string | null;
 }
 
 export interface OneCSettings {
@@ -738,6 +770,10 @@ declare global {
       readFile: (filePath: string) => Promise<{ content: string; hasBom: boolean }>;
       writeFile: (filePath: string, content: string, addBom?: boolean) => Promise<boolean>;
       searchCode: (rootPath: string, query: string) => Promise<CodeSearchMatch[]>;
+      searchProjectSymbols: (
+        rootPath: string,
+        query: string
+      ) => Promise<{ totalIndexed: number; items: ProjectSymbolEntry[] }>;
       loadForm: (formXmlPath: string, modulePath: string, baseSourcePath?: string) => Promise<FormModel>;
       saveForm: (model: FormModel) => Promise<string>;
       saveMetadataAttribute: (attr: MetadataAttributeProps) => Promise<boolean>;
@@ -875,6 +911,27 @@ declare global {
         cfeFilePath: string,
         targetParentDir: string
       ) => Promise<RunnerResult & { targetDir?: string; extensionName?: string }>;
+      pickExternalFile: () => Promise<string | null>;
+      pickExternalSavePath: (defaultPath?: string, kind?: 'epf' | 'erf') => Promise<string | null>;
+      unpackExternalEpfErf: (
+        settings: OneCSettings,
+        binaryFilePath: string,
+        targetParentDir?: string
+      ) => Promise<
+        RunnerResult & {
+          targetDir?: string;
+          rootXmlPath?: string;
+          kind?: 'epf' | 'erf';
+          objectName?: string;
+          binaryPath?: string;
+        }
+      >;
+      packExternalEpfErf: (
+        settings: OneCSettings,
+        sourceXmlPath: string,
+        targetBinaryPath: string
+      ) => Promise<RunnerResult & { outputPath?: string }>;
+      getPathForFile: (file: File) => string;
       gitGetStatus: (rootPath: string) => Promise<GitStatusResult>;
       gitInit: (rootPath: string) => Promise<{ ok: boolean; message: string }>;
       gitStageFile: (rootPath: string, relPath: string) => Promise<{ ok: boolean; message?: string }>;

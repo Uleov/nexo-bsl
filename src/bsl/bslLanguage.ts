@@ -8,6 +8,20 @@ import {
   TYPE_MEMBERS,
   TypeMemberInfo,
 } from './bslIntelliSense';
+import {
+  CATEGORY_MANAGER_METHODS,
+  getAllCommonModules,
+  getCachedObjectDetails,
+  getCommonModuleBslPath,
+  getCommonModuleByName,
+  getExportedMethodsForModulePath,
+  getIndexedObject,
+  getIndexedObjectsForCategory,
+  getObjectManagerModuleBslPath,
+  GLOBAL_METADATA_MANAGERS,
+  resolveMetadataManager,
+} from './bslProjectContext';
+import { formatBslCode } from './bslFormatter';
 
 // Use local bundled monaco-editor inside Electron (no CDN!)
 loader.config({ monaco });
@@ -44,6 +58,12 @@ export function ensureBslLanguageRegistered(): void {
       { open: '[', close: ']' },
       { open: '"', close: '"' },
     ],
+    indentationRules: {
+      increaseIndentPattern:
+        /^\s*(?:(?:Асинх\s+|Async\s+)?(?:Процедура|Procedure|Функция|Function)(?![А-Яа-яЁёA-Za-z0-9_])|(?:Если|If|ИначеЕсли|ElsIf)(?![А-Яа-яЁёA-Za-z0-9_]).*(?<![А-Яа-яЁёA-Za-z0-9_])(?:Тогда|Then)\s*(?:\/\/.*)?$|(?:Иначе|Else|Попытка|Try|Исключение|Except)\s*(?:\/\/.*)?$|(?:Для|For|Пока|While)(?![А-Яа-яЁёA-Za-z0-9_]).*(?<![А-Яа-яЁёA-Za-z0-9_])(?:Цикл|Do)\s*(?:\/\/.*)?$|#(?:Если|If|ИначеЕсли|ElsIf|Иначе|Else)(?![А-Яа-яЁёA-Za-z0-9_]))/i,
+      decreaseIndentPattern:
+        /^\s*(?:КонецПроцедуры|EndProcedure|КонецФункции|EndFunction|КонецЕсли|EndIf|ИначеЕсли|ElsIf|Иначе|Else|КонецЦикла|EndDo|Исключение|Except|КонецПопытки|EndTry|#КонецЕсли|#EndIf|#ИначеЕсли|#ElsIf|#Иначе|#Else)(?![А-Яа-яЁёA-Za-z0-9_])/i,
+    },
   });
 
   monaco.languages.setMonarchTokensProvider('bsl', {
@@ -159,7 +179,7 @@ export function ensureBslLanguageRegistered(): void {
 
   monaco.languages.registerCompletionItemProvider('bsl', {
     triggerCharacters: ['.', '&'],
-    provideCompletionItems(model, position) {
+    async provideCompletionItems(model, position) {
       const code = model.getValue();
       const lineText = model.getLineContent(position.lineNumber);
       const beforeCursor = lineText.slice(0, position.column - 1);
@@ -176,12 +196,147 @@ export function ensureBslLanguageRegistered(): void {
 
       const scope = analyzeLocalScope(code, position.lineNumber);
 
-      // 1. Member access after dot: e.g. `ПолеЗаглушка.` or `Запрос.` or `ВидПоляФормы.`
+      // 0. 2-level metadata dot chain: e.g. `Справочники.Номенклатура.` or `Перечисления.Статусы.`
+      const twoLevelMatch = beforeCursor.match(
+        /([А-Яа-яЁёA-Za-z_][А-Яа-яЁёA-Za-z0-9_]*)\s*\.\s*([А-Яа-яЁёA-Za-z_][А-Яа-яЁёA-Za-z0-9_]*)\s*\.\s*([А-Яа-яЁёA-Za-z_0-9]*)$/
+      );
+      if (twoLevelMatch) {
+        const mgr = resolveMetadataManager(twoLevelMatch[1]);
+        if (mgr) {
+          const objName = twoLevelMatch[2];
+          const obj = getIndexedObject(mgr.category, objName);
+          const items: monaco.languages.CompletionItem[] = [];
+          const seen = new Set<string>();
+
+          // Enum values if Enum
+          if (mgr.category === 'Enums' && obj) {
+            const details = await getCachedObjectDetails(obj);
+            for (const ev of details?.enumValues ?? []) {
+              if (seen.has(ev.name.toLowerCase())) continue;
+              seen.add(ev.name.toLowerCase());
+              items.push({
+                label: ev.name,
+                kind: monaco.languages.CompletionItemKind.EnumMember,
+                insertText: ev.name,
+                detail: `${mgr.ru}.${obj.name}.${ev.name}`,
+                documentation: ev.synonym || ev.name,
+                sortText: `0_0_${ev.name}`,
+                range,
+              });
+            }
+          }
+
+          // Exported methods from ManagerModule.bsl (if any)
+          if (obj) {
+            const mgrMethods = await getExportedMethodsForModulePath(getObjectManagerModuleBslPath(obj));
+            for (const m of mgrMethods) {
+              if (seen.has(m.name.toLowerCase())) continue;
+              seen.add(m.name.toLowerCase());
+              items.push({
+                label: m.name,
+                kind:
+                  m.kind === 'function'
+                    ? monaco.languages.CompletionItemKind.Function
+                    : monaco.languages.CompletionItemKind.Method,
+                insertText: m.params.length > 0 ? `${m.name}($0)` : `${m.name}()`,
+                insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                command:
+                  m.params.length > 0
+                    ? { id: 'editor.action.triggerParameterHints', title: 'Подсказка параметров' }
+                    : undefined,
+                detail: buildLocalMethodSignature(m),
+                documentation: m.summary || `Экспортный метод модуля менеджера ${obj.name}`,
+                sortText: `0_1_${m.name}`,
+                range,
+              });
+            }
+          }
+
+          // Standard platform manager methods for this metadata category
+          const stdMethods = CATEGORY_MANAGER_METHODS[mgr.category] ?? [];
+          for (let idx = 0; idx < stdMethods.length; idx++) {
+            const sm = stdMethods[idx];
+            if (seen.has(sm.name.toLowerCase())) continue;
+            seen.add(sm.name.toLowerCase());
+            items.push({
+              label: sm.name,
+              kind:
+                sm.kind === 'method'
+                  ? monaco.languages.CompletionItemKind.Method
+                  : monaco.languages.CompletionItemKind.Property,
+              insertText: sm.kind === 'method' ? `${sm.name}($0)` : sm.name,
+              insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+              command:
+                sm.kind === 'method'
+                  ? { id: 'editor.action.triggerParameterHints', title: 'Подсказка параметров' }
+                  : undefined,
+              detail: sm.signature,
+              documentation: sm.description,
+              sortText: `1_${String(idx).padStart(3, '0')}_${sm.name}`,
+              range,
+            });
+          }
+
+          if (items.length > 0) {
+            return { suggestions: items };
+          }
+        }
+      }
+
+      // 1. Member access after dot: e.g. `Справочники.`, `ОбщегоНазначения.`, `Запрос.`, `ВидПоляФормы.`
       const dotMatch = beforeCursor.match(
         /([А-Яа-яЁёA-Za-z_][А-Яа-яЁёA-Za-z0-9_]*)\s*\.\s*([А-Яа-яЁёA-Za-z_0-9]*)$/
       );
       if (dotMatch) {
         const ownerName = dotMatch[1];
+
+        // 1a. Global metadata manager: `Справочники.` / `Документы.` / `РегистрыСведений.` ...
+        const mgr = resolveMetadataManager(ownerName);
+        if (mgr) {
+          const objs = getIndexedObjectsForCategory(mgr.category);
+          if (objs.length > 0) {
+            return {
+              suggestions: objs.map((o) => ({
+                label: o.name,
+                kind: monaco.languages.CompletionItemKind.Class,
+                insertText: o.name,
+                detail: `${mgr.ru}.${o.name}`,
+                documentation: o.synonym && o.synonym !== o.name ? o.synonym : mgr.description,
+                sortText: `${o.name.endsWith('ПрисоединенныеФайлы') ? '9' : '0'}_${o.name}`,
+                range,
+              })),
+            };
+          }
+        }
+
+        // 1b. CommonModule exported methods: `ОбщегоНазначения.`
+        const cmObj = getCommonModuleByName(ownerName);
+        if (cmObj) {
+          const cmMethods = await getExportedMethodsForModulePath(getCommonModuleBslPath(cmObj));
+          if (cmMethods.length > 0) {
+            return {
+              suggestions: cmMethods.map((m) => ({
+                label: m.name,
+                kind:
+                  m.kind === 'function'
+                    ? monaco.languages.CompletionItemKind.Function
+                    : monaco.languages.CompletionItemKind.Method,
+                insertText: m.params.length > 0 ? `${m.name}($0)` : `${m.name}()`,
+                insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                command:
+                  m.params.length > 0
+                    ? { id: 'editor.action.triggerParameterHints', title: 'Подсказка параметров' }
+                    : undefined,
+                detail: buildLocalMethodSignature(m),
+                documentation: m.summary || `Общий модуль ${cmObj.name} (строка ${m.startLine})`,
+                sortText: `0_${m.name}`,
+                range,
+              })),
+            };
+          }
+        }
+
+        // 1c. Built-in / inferred local variable types
         const ownerType = resolveOwnerType(ownerName, scope.variables);
         const members: TypeMemberInfo[] = ownerType ? TYPE_MEMBERS[ownerType] ?? [] : [];
         if (members.length > 0) {
@@ -260,8 +415,43 @@ export function ensureBslLanguageRegistered(): void {
         });
       }
 
-      // 4. Contextual form & platform constants/keywords
+      // 4. Global 1C metadata managers (`Справочники`, `Документы`, `РегистрыСведений`, ...)
+      for (const gm of GLOBAL_METADATA_MANAGERS) {
+        if (!seenLabels.has(gm.ru.toLowerCase())) {
+          seenLabels.add(gm.ru.toLowerCase());
+          const count = getIndexedObjectsForCategory(gm.category).length;
+          suggestions.push({
+            label: gm.ru,
+            kind: monaco.languages.CompletionItemKind.Module,
+            insertText: gm.ru,
+            detail: count > 0 ? `${gm.description} (${count})` : gm.description,
+            sortText: `1_5_${gm.ru}`,
+            range,
+          });
+        }
+      }
+
+      // 4a. CommonModules from open project
+      for (const cm of getAllCommonModules()) {
+        if (seenLabels.has(cm.name.toLowerCase())) continue;
+        seenLabels.add(cm.name.toLowerCase());
+        suggestions.push({
+          label: cm.name,
+          kind: monaco.languages.CompletionItemKind.Module,
+          insertText: cm.name,
+          detail: 'Общий модуль',
+          documentation: cm.synonym && cm.synonym !== cm.name ? cm.synonym : `Общий модуль ${cm.name}`,
+          sortText: `2_5_${cm.name}`,
+          range,
+        });
+      }
+
+      // 4b. Contextual form & platform constants/keywords
       const quickWords: { label: string; kind: monaco.languages.CompletionItemKind; detail: string }[] = [
+        { label: 'Метаданные', kind: monaco.languages.CompletionItemKind.Module, detail: 'Описание метаданных конфигурации' },
+        { label: 'ПользователиИнформационнойБазы', kind: monaco.languages.CompletionItemKind.Module, detail: 'Менеджер пользователей ИБ' },
+        { label: 'ФоновыеЗадания', kind: monaco.languages.CompletionItemKind.Module, detail: 'Менеджер фоновых заданий' },
+        { label: 'РегламентныеЗадания', kind: monaco.languages.CompletionItemKind.Module, detail: 'Менеджер регламентных заданий' },
         { label: 'Истина', kind: monaco.languages.CompletionItemKind.Constant, detail: 'Булево' },
         { label: 'Ложь', kind: monaco.languages.CompletionItemKind.Constant, detail: 'Булево' },
         { label: 'Неопределено', kind: monaco.languages.CompletionItemKind.Constant, detail: 'Значение Неопределено' },
@@ -558,6 +748,21 @@ export function ensureBslLanguageRegistered(): void {
   });
 
   // 1C Dark theme matching screenshot
+  // Document Formatting Provider (Shift+Alt+F)
+  monaco.languages.registerDocumentFormattingEditProvider('bsl', {
+    provideDocumentFormattingEdits(model) {
+      const original = model.getValue();
+      const formatted = formatBslCode(original);
+      if (formatted === original) return [];
+      return [
+        {
+          range: model.getFullModelRange(),
+          text: formatted,
+        },
+      ];
+    },
+  });
+
   monaco.editor.defineTheme('1c-dark', {
     base: 'vs-dark',
     inherit: true,

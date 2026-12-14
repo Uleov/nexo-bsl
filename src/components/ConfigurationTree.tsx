@@ -189,6 +189,7 @@ interface ConfigurationTreeProps {
     }
   ) => void;
   onRemoveSourceSetFromTree?: (ss: SourceSetInfo) => void;
+  onPackExternalEpfErf?: (ss: SourceSetInfo) => void;
 }
 
 export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
@@ -216,6 +217,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
   extensions = [],
   onBorrowObjectToExtension,
   onRemoveSourceSetFromTree,
+  onPackExternalEpfErf,
 }) => {
   const [filter, setFilter] = useState('');
   const [extCtxMenu, setExtCtxMenu] = useState<{
@@ -549,9 +551,13 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                 <IconConfigRoot isExtension={isExt} />
                 <span className="tree-label" title={ss.configSynonym}>
                   {ss.configName || ss.name}
-                  {(isExt || (ss.path && ss.path !== '.')) && (
+                  {(isExt || ss.type === 'EXTERNAL' || (ss.path && ss.path !== '.')) && (
                     <span className="badge-mini">
-                      {isExt ? 'CFE' : ss.path}
+                      {isExt
+                        ? 'CFE'
+                        : ss.type === 'EXTERNAL'
+                        ? (ss.externalKind === 'erf' ? 'ERF' : 'EPF')
+                        : ss.path}
                     </span>
                   )}
                 </span>
@@ -560,11 +566,15 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                     <Lock size={12} className="lock-icon" />
                   </span>
                 )}
-                {isExt && onRemoveSourceSetFromTree && (
+                {(isExt || ss.type === 'EXTERNAL') && onRemoveSourceSetFromTree && (
                   <button
                     type="button"
                     className="tree-row-remove-btn"
-                    title="Убрать расширение из дерева (файлы на диске сохранятся)"
+                    title={
+                      ss.type === 'EXTERNAL'
+                        ? 'Убрать внешнюю обработку/отчёт из дерева (файлы на диске сохранятся)'
+                        : 'Убрать расширение из дерева (файлы на диске сохранятся)'
+                    }
                     onClick={(e) => {
                       e.stopPropagation();
                       onRemoveSourceSetFromTree(ss);
@@ -1798,8 +1808,13 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       {details.templates.map((tp) => (
                                         <div
                                           key={tp.name}
-                                          className="tree-row tree-leaf"
+                                          className={`tree-row tree-leaf ${tp.filePath ? 'clickable' : ''}`}
                                           style={leafPad(leafDepth)}
+                                          onClick={() => {
+                                            if (tp.filePath) {
+                                              onOpenTextFile(tp.filePath, `${obj.name}.Макет ${tp.name}`);
+                                            }
+                                          }}
                                           onContextMenu={(e) => {
                                             e.preventDefault();
                                             e.stopPropagation();
@@ -2027,6 +2042,38 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
               >
                 <FolderDown size={13} /> Выгрузить расширение в файлы (XML)...
               </div>
+            </>
+          )}
+          {extCtxMenu.ss.type === 'EXTERNAL' && (
+            <>
+              {onPackExternalEpfErf && (
+                <div
+                  className="onec-ctx-item"
+                  onClick={() => {
+                    const target = extCtxMenu.ss;
+                    setExtCtxMenu(null);
+                    onPackExternalEpfErf(target);
+                  }}
+                >
+                  <FileDown size={13} color="#2563eb" /> Собрать в файл (
+                  {extCtxMenu.ss.externalKind === 'erf' ? '.erf' : '.epf'})...
+                </div>
+              )}
+              {onRemoveSourceSetFromTree && (
+                <>
+                  <div className="onec-ctx-sep" />
+                  <div
+                    className="onec-ctx-item"
+                    onClick={() => {
+                      const target = extCtxMenu.ss;
+                      setExtCtxMenu(null);
+                      onRemoveSourceSetFromTree(target);
+                    }}
+                  >
+                    <X size={13} color="var(--danger-text)" /> Убрать из дерева
+                  </div>
+                </>
+              )}
             </>
           )}
           {onOpenExtensionsPanel && extCtxMenu.ss.type === 'EXTENSION' && (

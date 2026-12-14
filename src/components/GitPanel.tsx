@@ -11,13 +11,14 @@ import {
   RefreshCw,
   RotateCcw,
 } from 'lucide-react';
-import { GitChangedFile, GitStatusResult } from '../types';
+import { AgentFileChange, GitChangedFile, GitStatusResult } from '../types';
 
 interface GitPanelProps {
   rootPath: string | null;
   status: GitStatusResult | null;
   loading: boolean;
   notice?: { ok: boolean; text: string } | null;
+  agentChanges?: AgentFileChange[];
   onRefresh: () => void;
   onInitRepo: () => void;
   onStageFile: (relPath: string) => void;
@@ -27,6 +28,12 @@ interface GitPanelProps {
   onOpenWorkingDiff: (file: GitChangedFile) => void;
   onOpenCommitFileDiff: (hash: string, relPath: string) => void;
   onRestoreCommitFile: (hash: string, relPath: string) => void;
+  onOpenAgentDiff?: (change: AgentFileChange) => void;
+  onOpenAgentFile?: (change: AgentFileChange) => void;
+  onAcceptAgentChange?: (filePath: string) => void;
+  onRevertAgentChange?: (filePath: string) => void;
+  onAcceptAllAgentChanges?: () => void;
+  onRevertAllAgentChanges?: () => void;
 }
 
 export const GitPanel: React.FC<GitPanelProps> = ({
@@ -34,6 +41,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
   status,
   loading,
   notice,
+  agentChanges = [],
   onRefresh,
   onInitRepo,
   onStageFile,
@@ -43,6 +51,12 @@ export const GitPanel: React.FC<GitPanelProps> = ({
   onOpenWorkingDiff,
   onOpenCommitFileDiff,
   onRestoreCommitFile,
+  onOpenAgentDiff,
+  onOpenAgentFile,
+  onAcceptAgentChange,
+  onRevertAgentChange,
+  onAcceptAllAgentChanges,
+  onRevertAllAgentChanges,
 }) => {
   const [commitMsg, setCommitMsg] = useState('');
   const [committing, setCommitting] = useState(false);
@@ -62,20 +76,107 @@ export const GitPanel: React.FC<GitPanelProps> = ({
     );
   }
 
+  const renderAgentChangesSection = () => {
+    if (agentChanges.length === 0) return null;
+    return (
+      <div className="git-sec agent-changes-section">
+        <div className="git-sec-head" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+          <span>ПРАВКИ НА ДИСКЕ ({agentChanges.length})</span>
+          <div style={{ display: 'inline-flex', gap: 3 }}>
+            {onAcceptAllAgentChanges && (
+              <button
+                className="git-act-btn"
+                title="Принять все правки"
+                onClick={onAcceptAllAgentChanges}
+              >
+                <Check size={12} />
+              </button>
+            )}
+            {onRevertAllAgentChanges && (
+              <button
+                className="git-act-btn"
+                title="Откатить все правки"
+                onClick={onRevertAllAgentChanges}
+              >
+                <RotateCcw size={12} />
+              </button>
+            )}
+          </div>
+        </div>
+        {agentChanges.map((ch) => (
+          <div
+            key={ch.filePath}
+            className="git-file-row"
+            onClick={() => onOpenAgentDiff?.(ch)}
+            title={`${ch.relPath}\nКликните для просмотра Diff`}
+          >
+            <span className={`git-badge ${ch.isNewFile ? 'st-A' : 'st-M'}`}>
+              {ch.isNewFile ? 'A' : 'M'}
+            </span>
+            <span className="git-file-name">{ch.title}</span>
+            <span className="git-file-dir" style={{ display: 'inline-flex', gap: 4 }}>
+              {ch.addedCount > 0 && <span className="diff-stat-add">+{ch.addedCount}</span>}
+              {ch.deletedCount > 0 && <span className="diff-stat-del">-{ch.deletedCount}</span>}
+            </span>
+            {onOpenAgentFile && (
+              <button
+                className="git-act-btn"
+                title="Открыть файл"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenAgentFile(ch);
+                }}
+              >
+                <FileCode2 size={12} />
+              </button>
+            )}
+            {onAcceptAgentChange && (
+              <button
+                className="git-act-btn"
+                title="Принять изменения"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onAcceptAgentChange(ch.filePath);
+                }}
+              >
+                <Check size={12} />
+              </button>
+            )}
+            {onRevertAgentChange && (
+              <button
+                className="git-act-btn"
+                title="Откатить файл к версии до правок"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRevertAgentChange(ch.filePath);
+                }}
+              >
+                <RotateCcw size={12} />
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+    );
+  };
+
   if (status && !status.isRepo) {
     return (
       <div className="sidebar-column">
         <div className="sidebar-header">
-          <span>GIT • ВЕРСИИ</span>
+          <span>ИЗМЕНЕНИЯ • GIT</span>
           <button className="icon-mini-btn" onClick={onRefresh} title="Обновить">
             <RefreshCw size={12} className={loading ? 'spin' : ''} />
           </button>
         </div>
-        <div className="panel-empty">
-          <p>В этой папке ещё не инициализирован Git-репозиторий.</p>
-          <button className="btn-primary-sm" onClick={onInitRepo}>
-            <GitBranch size={13} /> Инициализировать Git
-          </button>
+        <div className="tree-scroll">
+          {renderAgentChangesSection()}
+          <div className="panel-empty">
+            <p>В этой папке ещё не инициализирован Git-репозиторий.</p>
+            <button className="btn-primary-sm" onClick={onInitRepo}>
+              <GitBranch size={13} /> Инициализировать Git
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -195,6 +296,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
       )}
 
       <div className="tree-scroll">
+        {renderAgentChangesSection()}
         {/* Staged changes */}
         {staged.length > 0 && (
           <div className="git-sec">
