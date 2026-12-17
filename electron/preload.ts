@@ -98,6 +98,7 @@ export const ideApi = {
   checkBslContent: (filePath: string, relativePath: string, content: string, hasBom: boolean) =>
     ipcRenderer.invoke('ide:checkBslContent', filePath, relativePath, content, hasBom),
   discoverLocalExtensions: (rootPath: string) => ipcRenderer.invoke('ide:discoverLocalExtensions', rootPath),
+  hasExtensionXml: (dir: string) => ipcRenderer.invoke('ide:hasExtensionXml', dir),
   getLatestMtimeMs: (dirPath: string): Promise<number> => ipcRenderer.invoke('ide:getLatestMtimeMs', dirPath),
   createExtension: (params: {
     parentDir: string;

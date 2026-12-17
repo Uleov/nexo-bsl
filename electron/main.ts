@@ -440,6 +440,14 @@ function registerIpc(): void {
     return borrowObjectToExtension(params);
   });
 
+  ipcMain.handle('ide:hasExtensionXml', async (_e, dir: string) => {
+    try {
+      return (await fs.promises.stat(path.join(dir, 'Configuration.xml'))).isFile();
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw err;
+    }
+  });
   ipcMain.handle('ide:getLatestMtimeMs', async (_e, dirPath: string): Promise<number> => {
     if (!dirPath || !fs.existsSync(dirPath)) return 0;
     let maxMs = 0;

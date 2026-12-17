@@ -236,6 +236,13 @@ export async function exportExtensionToCfe(settings: OneCSettings): Promise<Runn
   }
 }
 
+// -Extension applies to both operations. Repeating it causes a command-line error.
+function loadAndUpdateExtension(exe: string, connArgs: string[], dir: string, name: string) {
+  return run1Cv8Batch(exe, [
+    'DESIGNER', ...connArgs, '/LoadConfigFromFiles', dir, '-Extension', name, '/UpdateDBCfg',
+  ]);
+}
+
 export async function launchOneCEnterprise(
   settings: OneCSettings,
   mode: 'enterprise' | 'debug' | 'designer',
@@ -258,34 +265,19 @@ export async function launchOneCEnterprise(
             ? [{ name: settings.extensionName.trim(), sourcePath: settings.extensionSourcePath.trim() }]
             : [];
 
-      if (targets.length > 0) {
-        const batchArgs: string[] = ['DESIGNER', ...connArgs];
-        for (const ext of targets) {
-          const extName = ext.name.trim();
-          batchArgs.push(
-            '/LoadConfigFromFiles',
-            ext.sourcePath.trim(),
-            '-Extension',
-            extName,
-            '/UpdateDBCfg',
-            '-Extension',
-            extName
-          );
-          loadedNames.push(extName);
-        }
-        const combinedRes = await run1Cv8Batch(exe, batchArgs);
-        const namesLabel = loadedNames.join(', ');
-        if (combinedRes.logText) {
-          logs.push(`[${namesLabel} — загрузка XML и обновление БД]\n${combinedRes.logText}`);
-        }
-        if (combinedRes.code !== 0) {
+      for (const ext of targets) {
+        const extName = ext.name.trim();
+        const res = await loadAndUpdateExtension(exe, connArgs, ext.sourcePath.trim(), extName);
+        if (res.logText) logs.push(`[${extName} — загрузка XML и обновление БД]\n${res.logText}`);
+        if (res.code !== 0) {
           return {
             ok: false,
-            message: `Ошибка загрузки XML / обновления БД для расширений (${namesLabel})`,
+            message: `Ошибка загрузки XML или обновления БД для расширения «${extName}»`,
             log: logs.join('\n\n'),
             durationMs: Date.now() - t0,
           };
         }
+        loadedNames.push(extName);
       }
     }
 
@@ -605,23 +597,12 @@ export async function runExtensionAction(
 
     if (action === 'load-xml') {
       if (!payload.dirPath || !fs.existsSync(payload.dirPath)) throw new Error('Папка XML исходников не найдена.');
-      const res = await run1Cv8Batch(exe, [
-        'DESIGNER',
-        ...connArgs,
-        '/LoadConfigFromFiles',
-        payload.dirPath,
-        '-Extension',
-        extName,
-        '/UpdateDBCfg',
-        '-Extension',
-        extName,
-      ]);
+      const res = await loadAndUpdateExtension(exe, connArgs, payload.dirPath, extName);
       return {
         ok: res.code === 0,
-        message:
-          res.code === 0
-            ? `XML загружены и конфигурация БД обновлена для «${extName}»`
-            : `Ошибка загрузки XML / обновления БД для «${extName}»`,
+        message: res.code === 0
+          ? `XML загружены и конфигурация БД обновлена для «${extName}»`
+          : `Ошибка загрузки XML или обновления БД для «${extName}»`,
         log: res.logText,
         durationMs: Date.now() - t0,
       };

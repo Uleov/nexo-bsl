@@ -167,6 +167,12 @@ function loadSavedDirtyExtensions(rootPath: string): DirtyExtensionsMap {
   }
 }
 
+async function missingExtensionKeys(queue: DirtyExtensionsMap): Promise<string[]> {
+  const keys = Object.keys(queue);
+  const found = await Promise.all(keys.map(key => window.ideApi.hasExtensionXml(queue[key].sourcePath)));
+  return keys.filter((_, i) => !found[i]);
+}
+
 function saveDirtyExtensionsForProject(rootPath: string, map: DirtyExtensionsMap): void {
   try {
     const raw = localStorage.getItem(DIRTY_EXTENSIONS_STORAGE_KEY);
@@ -786,6 +792,11 @@ export const App: React.FC = () => {
       addLog('info', `Открытие проекта: ${rootPath}`);
       try {
         const info = await window.ideApi.openProject(rootPath);
+        const savedQueue = loadSavedDirtyExtensions(info.rootPath);
+        for (const key of await missingExtensionKeys(savedQueue).catch(() => [])) {
+          addLog('warn', `Расширение «${savedQueue[key].name}» исключено из очереди загрузки. Нет Configuration.xml в ${savedQueue[key].sourcePath}`);
+          delete savedQueue[key];
+        }
         setProject(info);
         try {
           localStorage.setItem(LAST_PROJECT_STORAGE_KEY, rootPath);
@@ -793,7 +804,7 @@ export const App: React.FC = () => {
           // ignore
         }
         setDetailsCache({});
-        setDirtyExtensions(loadSavedDirtyExtensions(info.rootPath));
+        setDirtyExtensions(savedQueue);
 
         // Auto-populate extension name & source path in settings if not yet set
         const extSet = info.sourceSets.find((s) => s.type === 'EXTENSION');
@@ -1769,7 +1780,7 @@ export const App: React.FC = () => {
         addLog('warn', 'Сначала укажите путь к 1cv8.exe и информационной базе в настройках 1С.');
         return;
       }
-      const toLoad =
+      let toLoad =
         (mode === 'enterprise' || mode === 'debug') && oneCSettings.autoLoadToDbBeforeRun
           ? Object.values(dirtyExtensionsRef.current)
           : [];
@@ -1784,6 +1795,23 @@ export const App: React.FC = () => {
       let ok = false;
       let msg = 'Запущено';
       try {
+        if (toLoad.length) {
+          const queue = dirtyExtensionsRef.current;
+          const missing = await missingExtensionKeys(queue);
+          if (missing.length) {
+            const names = missing.map(key => queue[key].name).join(', ');
+            if (!window.confirm(`Нет Configuration.xml у расширений: ${names}. Убрать их из очереди и продолжить запуск без их загрузки?`)) {
+              msg = 'Запуск отменён';
+              return;
+            }
+            setDirtyExtensions(prev => {
+              const next = { ...prev };
+              for (const key of missing) delete next[key];
+              return next;
+            });
+            toLoad = toLoad.filter(ext => !missing.some(key => queue[key] === ext));
+          }
+        }
         const res = await window.ideApi.launchOneC(oneCSettings, mode, toLoad);
         ok = res.ok;
         msg = res.message;
@@ -1804,6 +1832,9 @@ export const App: React.FC = () => {
           setBottomTab('logs');
           addLog('error', `${res.message}${res.log ? `\n${res.log}` : ''}`);
         }
+      } catch (err) {
+        msg = String(err);
+        addLog('error', msg);
       } finally {
         endTask(key, ok, msg);
       }
@@ -5063,7 +5094,7 @@ export const App: React.FC = () => {
           </button>
         </div>
 
-        <button className="global-search-trigger" onClick={() => setQuickSearchOpen(true)}>
+        <button className="global-search-trigger" title="Найти объект по имени или синониму (Ctrl+P)" onClick={() => setQuickSearchOpen(true)}>
           <Search size={13} strokeWidth={1.8} />
           <span>Найти объект по имени или синониму</span>
           <kbd>Ctrl+P</kbd>
@@ -5079,7 +5110,6 @@ export const App: React.FC = () => {
         </button>
 
         <div className="toolbar-right">
-          {busyTask && <span className="busy-pill">{busyTask}</span>}
           <button
             className="tb-btn tip-right"
             onClick={() => setSettingsOpen(true)}
@@ -6350,7 +6380,14 @@ export const App: React.FC = () => {
         )}
       </div>
 
-      {taskProgress && (() => {
+      {busyTask && (!taskProgress || taskProgress.done) ? (
+        <div className="task-progress-strip">
+          <div className="task-progress-track"><div className="task-progress-fill anim" style={{ width: '100%' }} /></div>
+          <div className="task-progress-info">
+            <span className="task-progress-label" title={busyTask}>{busyTask}</span>
+          </div>
+        </div>
+      ) : taskProgress && (() => {
         const isDone = Boolean(taskProgress.done);
         const elapsedMs = isDone
           ? taskProgress.done!.durationMs
@@ -6369,7 +6406,7 @@ export const App: React.FC = () => {
               />
             </div>
             <div className="task-progress-info">
-              <span className="task-progress-label">
+              <span className="task-progress-label" title={taskProgress.done?.text ?? taskProgress.label}>
                 {isDone ? (taskProgress.done!.ok ? '✓ ' : '✗ ') + taskProgress.done!.text : taskProgress.label}
               </span>
               <span className="task-progress-meta">{timeText}</span>

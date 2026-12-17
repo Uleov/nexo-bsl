@@ -379,16 +379,10 @@ input:focus, select:focus, textarea:focus {
   transform: translateY(0);
 }
 
-.busy-pill {
-  font-size: 11px;
-  padding: 2px 8px;
-  border-radius: 10px;
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
 .global-search-trigger {
   flex: 1;
+  min-width: 0;
+  white-space: nowrap;
   max-width: 480px;
   height: 26px;
   display: flex;
@@ -417,6 +411,17 @@ input:focus, select:focus, textarea:focus {
   flex: 0 0 auto;
   max-width: none;
   gap: 6px;
+}
+
+.global-search-trigger span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.global-search-trigger svg,
+.global-search-trigger kbd,
+.toolbar-left, .toolbar-right {
+  flex-shrink: 0;
 }
 
 .global-search-trigger kbd {

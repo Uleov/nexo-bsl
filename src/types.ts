@@ -856,6 +856,7 @@ declare global {
         hasBom: boolean
       ) => Promise<SyntaxDiagnostic[]>;
       discoverLocalExtensions: (rootPath: string) => Promise<ExtensionListEntry[]>;
+      hasExtensionXml: (dir: string) => Promise<boolean>;
       getLatestMtimeMs: (dirPath: string) => Promise<number>;
       createExtension: (params: {
         parentDir: string;
