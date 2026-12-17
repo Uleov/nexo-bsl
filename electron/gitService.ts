@@ -22,6 +22,7 @@ export interface GitCommitInfo {
 }
 
 export interface GitStatusResult {
+  branches?: string[];
   isRepo: boolean;
   branch: string;
   changes: GitChangedFile[];
@@ -173,12 +174,10 @@ export async function gitGetStatus(rootPath: string): Promise<GitStatusResult> {
     return { isRepo: false, branch: '', changes: [], commits: [] };
   }
 
-  let branch = 'HEAD';
-  try {
-    branch = (await runGit(rootPath, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim() || 'HEAD';
-  } catch {
-    branch = 'main';
-  }
+  const branch = (await runGit(rootPath, ['symbolic-ref', '--quiet', '--short', 'HEAD'])
+    .catch(() => 'HEAD')).trim();
+  const branches = (await runGit(rootPath, ['for-each-ref', '--format=%(refname:strip=2)', 'refs/heads/']))
+    .split(/\r?\n/).filter(Boolean);
 
   const changes: GitChangedFile[] = [];
   const MAX_CHANGES = 300;
@@ -239,7 +238,7 @@ export async function gitGetStatus(rootPath: string): Promise<GitStatusResult> {
     // empty repo without commits yet
   }
 
-  return { isRepo: true, branch, changes, commits };
+  return { isRepo: true, branch, branches, changes, commits };
 }
 
 export async function gitInitRepo(rootPath: string): Promise<{ ok: boolean; message: string }> {
@@ -437,5 +436,31 @@ export async function gitRestoreFileFromCommit(
     return { ok: true, message: `Восстановлен файл «${gitRel}» из коммита ${hash.slice(0, 7)}` };
   } catch (err) {
     return { ok: false, message: formatGitErr(err) };
+  }
+}
+
+export async function gitSwitchBranch(root: string, name: string, create: boolean) {
+  if (!name || name.startsWith('-') || name.includes('\0') || name.startsWith('@{')) {
+    return { ok: false, message: 'Недопустимое имя ветки.' };
+  }
+  try {
+    if (create) {
+      await runGit(root, ['check-ref-format', '--branch', name]);
+    } else {
+      await runGit(root, ['show-ref', '--verify', '--quiet', 'refs/heads/' + name]);
+    }
+  } catch {
+    return { ok: false, message: create ? 'Недопустимое имя ветки.' : 'Локальная ветка не найдена. Обновите список.' };
+  }
+  try {
+    await runGit(root, ['switch', '--no-guess', '--no-overwrite-ignore', ...(create ? ['-c'] : []), name], 120000);
+    return { ok: true, message: create ? `Создана ветка «${name}»` : `Текущая ветка — ${name}` };
+  } catch (err) {
+    const text = (err as { stderr?: string }).stderr || String(err);
+    if (/already exists/i.test(text)) return { ok: false, message: 'Ветка с таким именем уже существует.' };
+    if (/would be overwritten/i.test(text)) {
+      return { ok: false, message: 'Переход отменён. Сначала сохраните конфликтующие изменения в коммите или переместите файлы.\n' + text };
+    }
+    return { ok: false, message: translateGitError(text) };
   }
 }

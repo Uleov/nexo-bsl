@@ -146,7 +146,7 @@ interface ConfigurationTreeProps {
     subtitle: string,
     isLocked: boolean
   ) => void;
-  onOpenTextFile: (filePath: string, title: string) => void;
+  onOpenTextFile: (filePath: string, title: string, locked?: boolean) => void;
   onRunSourceSetExtAction?: (ss: SourceSetInfo, action: ExtensionActionKind, forcePickDir?: boolean) => void;
   onOpenExtensionsPanel?: () => void;
   onCreateMetadataObject?: (ss: SourceSetInfo, category: MetadataCategoryKey) => void;
@@ -192,6 +192,67 @@ interface ConfigurationTreeProps {
   onPackExternalEpfErf?: (ss: SourceSetInfo) => void;
 }
 
+function TreeFilter({ onQuery }: { onQuery: (query: string) => void }) {
+  const [filter, setFilter] = useState('');
+  function update(value: string) {
+    setFilter(value);
+    React.startTransition(() => onQuery(value.trim().toLowerCase()));
+  }
+  return (
+    <div className="sidebar-search">
+      <Search size={13} className="muted-icon" />
+      <input
+        type="text"
+        value={filter}
+        onChange={(e) => update(e.target.value)}
+        placeholder="Фильтр дерева..."
+      />
+      {filter && (
+        <button className="clear-btn" onClick={() => update('')} title="Очистить">
+          ×
+        </button>
+      )}
+    </div>
+  );
+}
+
+// Keep offscreen matches out of the DOM. Remember the measured height
+// because expanded objects can have an arbitrary number of child rows.
+function MatchBlock({ objects, render }: {
+  objects: IndexedObject[];
+  render: (obj: IndexedObject) => React.ReactNode;
+}) {
+  const ref = React.useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  const height = React.useRef(0);
+  useEffect(() => {
+    const node = ref.current!;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting && node.childElementCount) {
+        height.current = entry.boundingClientRect.height;
+      }
+      setVisible(entry.isIntersecting);
+    }, { root: node.closest('.tree-scroll'), rootMargin: '400px 0px' });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <div ref={ref} style={visible ? undefined : { height: height.current || objects.length * 22 }}>
+      {visible && objects.map(render)}
+    </div>
+  );
+}
+
+function renderObjects(objects: IndexedObject[], query: string, render: (obj: IndexedObject) => React.ReactNode) {
+  if (!query) return objects.map(render);
+  const blocks = [];
+  const size = 40;
+  for (let i = 0; i < objects.length; i += size) {
+    blocks.push(<MatchBlock key={i} objects={objects.slice(i, i + size)} render={render} />);
+  }
+  return blocks;
+}
+
 export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
   project,
   categoriesBySet,
@@ -219,7 +280,11 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
   onRemoveSourceSetFromTree,
   onPackExternalEpfErf,
 }) => {
-  const [filter, setFilter] = useState('');
+  const [q, setQuery] = useState('');
+  const scrollRef = React.useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [q]);
   const [extCtxMenu, setExtCtxMenu] = useState<{
     x: number;
     y: number;
@@ -351,29 +416,31 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
     setExpandedNodes((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  const q = filter.trim().toLowerCase();
-
-  const filteredBySet = useMemo(() => {
-    const out: Record<string, CategorySummary[]> = {};
-    for (const [setName, cats] of Object.entries(categoriesBySet)) {
-      if (!q) {
-        out[setName] = cats;
-      } else {
-        out[setName] = cats
-          .map((c) => ({
-            ...c,
-            objects: c.objects.filter(
-              (o) =>
-                o.name.toLowerCase().includes(q) ||
-                o.synonym.toLowerCase().includes(q) ||
-                c.label.toLowerCase().includes(q)
-            ),
-          }))
-          .filter((c) => c.objects.length > 0);
+  const searchIndex = useMemo(() => {
+    const index = new Map<IndexedObject, string>();
+    for (const cats of Object.values(categoriesBySet)) {
+      for (const cat of cats) {
+        for (const obj of cat.objects) {
+          index.set(obj, obj.name.toLowerCase() + '\n' + obj.synonym.toLowerCase());
+        }
       }
     }
+    return index;
+  }, [categoriesBySet]);
+
+  const filteredBySet = useMemo(() => {
+    if (!q) return categoriesBySet;
+    const out: Record<string, CategorySummary[]> = {};
+    for (const [setName, cats] of Object.entries(categoriesBySet)) {
+      out[setName] = cats
+        .map(c => c.label.toLowerCase().includes(q) ? c : {
+          ...c,
+          objects: c.objects.filter(obj => searchIndex.get(obj)!.includes(q)),
+        })
+        .filter(c => c.objects.length > 0);
+    }
     return out;
-  }, [categoriesBySet, q]);
+  }, [categoriesBySet, searchIndex, q]);
 
   const handleToggleObject = async (obj: IndexedObject) => {
     const key = `obj:${obj.id}`;
@@ -498,22 +565,9 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
         <span>КОНФИГУРАЦИЯ</span>
       </div>
 
-      <div className="sidebar-search">
-        <Search size={13} className="muted-icon" />
-        <input
-          type="text"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          placeholder="Фильтр дерева..."
-        />
-        {filter && (
-          <button className="clear-btn" onClick={() => setFilter('')} title="Очистить">
-            ×
-          </button>
-        )}
-      </div>
+      <TreeFilter onQuery={setQuery} />
 
-      <div className="tree-scroll">
+      <div className="tree-scroll" ref={scrollRef}>
         {project.sourceSets.map((ss: SourceSetInfo) => {
           const setKey = `set:${ss.name}`;
           const isSetOpen = Boolean(expandedNodes[setKey] || q);
@@ -705,7 +759,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                       </div>
 
                       {isCatOpen &&
-                        cat.objects.map((obj) => {
+                        renderObjects(cat.objects, q, (obj) => {
                           const objKey = `obj:${obj.id}`;
                           const isObjOpen = Boolean(expandedNodes[objKey]);
                           const details = detailsCache[obj.id];
@@ -1956,6 +2010,28 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
           style={{ left: extCtxMenu.x, top: extCtxMenu.y }}
           onClick={(e) => e.stopPropagation()}
         >
+          {extCtxMenu.ss.type === 'CONFIGURATION' && (
+            <>
+              {extCtxMenu.ss.rootModules?.map(mod => (
+                <div key={mod.path} className="onec-ctx-item" onClick={() => {
+                  const { ss } = extCtxMenu;
+                  setExtCtxMenu(null);
+                  onOpenBslFile(mod.path, mod.label[0].toUpperCase() + mod.label.slice(1), ss.configName, ss.isSupportLocked);
+                }}>
+                  <Code2 size={13} /> Открыть {mod.label}
+                </div>
+              ))}
+              <div className="onec-ctx-item" onClick={() => {
+                const { ss } = extCtxMenu;
+                setExtCtxMenu(null);
+                const sep = ss.absPath.includes('\\') ? '\\' : '/';
+                onOpenTextFile(ss.absPath + sep + 'Configuration.xml', 'Configuration.xml', ss.isSupportLocked);
+              }}>
+                <Settings2 size={13} /> Свойства конфигурации (XML)
+              </div>
+              {!extCtxMenu.ss.isSupportLocked && <div className="onec-ctx-sep" />}
+            </>
+          )}
           {onCreateMetadataObject && !extCtxMenu.ss.isSupportLocked && (
             <div
               className="onec-ctx-item"

@@ -4617,6 +4617,11 @@ input:focus, select:focus, textarea:focus {
   background: var(--bg-panel);
 }
 
+.git-branches { flex-direction: column; }
+.git-branch-row { display: flex; gap: 5px; }
+.git-branch-row button { white-space: nowrap; color: var(--text-main); }
+.git-branches > button { justify-content: center; }
+.git-branch-row select,
 .git-commit-box input {
   flex: 1;
   min-width: 0;
@@ -6264,3 +6269,17 @@ input:focus, select:focus, textarea:focus {
 .editor-tab.drag-over-right {
   box-shadow: inset -2px 0 0 0 var(--text-main);
 }
+
+.list-backdrop { align-items: center; padding: 0; z-index: 1500; }
+.list-dialog { width: min(1150px, 92vw); height: 86vh; font-size: 13px; }
+.list-tab { display: flex; border-bottom: 1px solid var(--border); padding: 0 16px; }
+.list-tab span { padding: 9px 12px; border-bottom: 2px solid var(--accent); font-weight: 600; }
+.list-fields { max-height: 28%; overflow: auto; margin: 12px 16px 0; border: 1px solid var(--border); }
+.list-fields table { width: 100%; border-collapse: collapse; text-align: left; }
+.list-fields th { position: sticky; top: 0; background: var(--bg-panel); }
+.list-fields :is(th, td) { border-bottom: 1px solid var(--border); padding: 5px 10px; }
+.list-tools { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; }
+.list-tools button { margin-left: 8px; }
+#dynamic-query { flex: 1; min-height: 0; margin: 0 16px; padding: 12px; resize: none;
+  font: 14px/1.5 Consolas, monospace; tab-size: 4; color: var(--text-main);
+  border: 1px solid var(--border); background: var(--bg-editor); }

@@ -56,6 +56,7 @@ export interface SourceSetInfo {
   vendor: string;
   version: string;
   isSupportLocked: boolean;
+  rootModules?: { label: string; path: string }[];
   externalXmlPath?: string;
   externalKind?: 'epf' | 'erf';
   externalBinaryPath?: string;
@@ -465,6 +466,12 @@ export interface FormItemNode {
 }
 
 export interface FormAttributeNode {
+  dynamicList?: {
+    query: string;
+    manual: boolean;
+    mainTable: string;
+    fields: { path: string; field: string }[];
+  };
   uid: string;
   name: string;
   id: string;
@@ -588,6 +595,7 @@ export interface GitCommitInfo {
 }
 
 export interface GitStatusResult {
+  branches?: string[];
   isRepo: boolean;
   branch: string;
   changes: GitChangedFile[];
@@ -932,6 +940,7 @@ declare global {
         targetBinaryPath: string
       ) => Promise<RunnerResult & { outputPath?: string }>;
       getPathForFile: (file: File) => string;
+      gitSwitchBranch: (root: string, name: string, create: boolean) => Promise<{ ok: boolean; message: string }>;
       gitGetStatus: (rootPath: string) => Promise<GitStatusResult>;
       gitInit: (rootPath: string) => Promise<{ ok: boolean; message: string }>;
       gitStageFile: (rootPath: string, relPath: string) => Promise<{ ok: boolean; message?: string }>;

@@ -52,6 +52,7 @@ export type PropertyTarget =
       onUpdateFormProps: (patch: Record<string, string | boolean>) => void;
       onUpdateFormEvent: (eventName: string, handler: string, callType?: string) => void;
       onUpdateItem: (uid: string, patch: Partial<FormItemNode>) => void;
+      onOpenList: (attr: FormAttributeNode) => void;
       onUpdateAttr: (uid: string, patch: Partial<FormAttributeNode>) => void;
       onUpdateCmd: (uid: string, patch: Partial<FormCommandNode>) => void;
       onUpdateParam: (uid: string, patch: Partial<FormParameterNode>) => void;
@@ -2044,6 +2045,11 @@ const FormSelectionProperties: React.FC<{
         <GridRow label="Тип">
           <span className="pg-type-badge">{a.typeDisplay}</span>
         </GridRow>
+        {a.dynamicList && (
+          <GridRow label="Настройка списка">
+            <button className="btn-secondary-sm" onClick={() => target.onOpenList(a)}>Открыть</button>
+          </GridRow>
+        )}
         <GridRow label="Основной реквизит">
           <input type="checkbox" checked={a.mainAttribute} disabled={readOnly} onChange={(e) => onUpdateAttr(a.uid, { mainAttribute: e.target.checked })} />
         </GridRow>

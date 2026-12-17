@@ -467,6 +467,7 @@ export const CATEGORY_SPECS: Partial<Record<MetadataCategoryKey, CategoryMetaSpe
       { prefix: 'ChartOfCharacteristicTypesRef', category: 'Ref' },
       { prefix: 'ChartOfCharacteristicTypesSelection', category: 'Selection' },
       { prefix: 'ChartOfCharacteristicTypesList', category: 'List' },
+      { prefix: 'Characteristic', category: 'Characteristic' },
       { prefix: 'ChartOfCharacteristicTypesManager', category: 'Manager' },
     ],
     modules: [
@@ -486,6 +487,8 @@ export const CATEGORY_SPECS: Partial<Record<MetadataCategoryKey, CategoryMetaSpe
       { prefix: 'ChartOfAccountsSelection', category: 'Selection' },
       { prefix: 'ChartOfAccountsList', category: 'List' },
       { prefix: 'ChartOfAccountsManager', category: 'Manager' },
+      { prefix: 'ChartOfAccountsExtDimensionTypes', category: 'ExtDimensionTypes' },
+      { prefix: 'ChartOfAccountsExtDimensionTypesRow', category: 'ExtDimensionTypesRow' },
     ],
     modules: [
       { kind: 'ObjectModule', label: 'Модуль объекта', fileName: 'ObjectModule.bsl' },
@@ -504,6 +507,12 @@ export const CATEGORY_SPECS: Partial<Record<MetadataCategoryKey, CategoryMetaSpe
       { prefix: 'ChartOfCalculationTypesSelection', category: 'Selection' },
       { prefix: 'ChartOfCalculationTypesList', category: 'List' },
       { prefix: 'ChartOfCalculationTypesManager', category: 'Manager' },
+      { prefix: 'DisplacingCalculationTypes', category: 'DisplacingCalculationTypes' },
+      { prefix: 'DisplacingCalculationTypesRow', category: 'DisplacingCalculationTypesRow' },
+      { prefix: 'BaseCalculationTypes', category: 'BaseCalculationTypes' },
+      { prefix: 'BaseCalculationTypesRow', category: 'BaseCalculationTypesRow' },
+      { prefix: 'LeadingCalculationTypes', category: 'LeadingCalculationTypes' },
+      { prefix: 'LeadingCalculationTypesRow', category: 'LeadingCalculationTypesRow' },
     ],
     modules: [
       { kind: 'ObjectModule', label: 'Модуль объекта', fileName: 'ObjectModule.bsl' },
@@ -518,6 +527,7 @@ export const CATEGORY_SPECS: Partial<Record<MetadataCategoryKey, CategoryMetaSpe
     defaultBaseName: 'РегистрБухгалтерии',
     generatedTypes: [
       { prefix: 'AccountingRegisterRecord', category: 'Record' },
+      { prefix: 'AccountingRegisterExtDimensions', category: 'ExtDimensions' },
       { prefix: 'AccountingRegisterManager', category: 'Manager' },
       { prefix: 'AccountingRegisterSelection', category: 'Selection' },
       { prefix: 'AccountingRegisterList', category: 'List' },
@@ -542,6 +552,7 @@ export const CATEGORY_SPECS: Partial<Record<MetadataCategoryKey, CategoryMetaSpe
       { prefix: 'CalculationRegisterList', category: 'List' },
       { prefix: 'CalculationRegisterRecordSet', category: 'RecordSet' },
       { prefix: 'CalculationRegisterRecordKey', category: 'RecordKey' },
+      { prefix: 'RecalculationsManager', category: 'Recalcs' },
     ],
     modules: [
       { kind: 'RecordSetModule', label: 'Модуль набора записей', fileName: 'RecordSetModule.bsl' },

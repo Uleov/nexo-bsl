@@ -56,6 +56,7 @@ export interface SourceSetInfo {
   vendor: string;
   version: string;
   isSupportLocked: boolean;
+  rootModules?: { label: string; path: string }[];
   externalXmlPath?: string;
   externalKind?: 'epf' | 'erf';
   externalBinaryPath?: string;
@@ -480,6 +481,12 @@ export interface FormItemNode {
 }
 
 export interface FormAttributeNode {
+  dynamicList?: {
+    query: string;
+    manual: boolean;
+    mainTable: string;
+    fields: { path: string; field: string }[];
+  };
   uid: string;
   name: string;
   id: string;

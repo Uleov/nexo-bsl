@@ -451,7 +451,19 @@ function parseAttributesFromFormChildren(formChildren: OrderedNode[]): FormAttri
           .filter(Boolean)
       : [];
     const useAlways = useAlwaysFields.length > 0;
+    const settings = findChild(ch, 'Settings');
+    const nodes = settings ? getChildren(settings) : [];
+    const dynamicList = attrTypes.some(t => /(?:^|:)DynamicList$/i.test(t)) ? {
+      query: getText(findChild(nodes, 'QueryText')),
+      manual: getText(findChild(nodes, 'ManualQuery')) === 'true',
+      mainTable: getText(findChild(nodes, 'MainTable')),
+      fields: nodes.filter(n => getTagName(n) === 'Field').map(n => ({
+        path: getText(getChildren(n).find(child => getTagName(child)?.split(':').pop() === 'dataPath')),
+        field: getText(getChildren(n).find(child => getTagName(child)?.split(':').pop() === 'field')),
+      })),
+    } : undefined;
     attributes.push({
+      dynamicList,
       uid: `attr_${idx}_${a[':@']?.['@_id'] ?? ''}`,
       name: a[':@']?.['@_name'] ?? '',
       id: a[':@']?.['@_id'] ?? '',
@@ -1013,13 +1025,34 @@ export async function saveFormModel(model: FormModel): Promise<string> {
   }
   if (attrsNode) {
     attrsNode.Attributes = ownAttributes.map((attr) => {
-    const existing = existingAttrsMap.get(`${attr.id}_${attr.name}`);
+    const existing = existingAttrsMap.get(`${attr.id}_${attr.name}`) ??
+      (attr.dynamicList && attr.id ? [...existingAttrsMap.values()].find(n => n[':@']?.['@_id'] === attr.id) : undefined);
     if (existing) {
       existing[':@'] = { ...(existing[':@'] ?? {}), '@_name': attr.name, '@_id': attr.id };
       const ch = getChildren(existing, 'Attribute');
       if (attr.title || findChild(ch, 'Title')) setV8RuText(ch, 'Title', attr.title);
       setSimpleTag(ch, 'MainAttribute', attr.mainAttribute ? 'true' : undefined);
       setSimpleTag(ch, 'SavedData', attr.savedData ? 'true' : undefined);
+      if (attr.dynamicList) {
+        let settings = findChild(ch, 'Settings');
+        if (!settings && attr.dynamicList.query) {
+          settings = { Settings: [], ':@': { '@_xsi:type': 'DynamicList' } };
+          ch.push(settings);
+        }
+        if (settings) {
+          const nodes = getChildren(settings);
+          const query = findChild(nodes, 'QueryText');
+          if (attr.dynamicList.query !== getText(query)) {
+            if (query) setSimpleTag(nodes, 'QueryText', attr.dynamicList.query);
+            else {
+              const start = nodes.findIndex(n => ['Field', 'MainTable'].includes(getTagName(n) ?? ''));
+              nodes.splice(start < 0 ? nodes.length : start, 0, { QueryText: [{ '#text': attr.dynamicList.query }] });
+            }
+            if (!findChild(nodes, 'ManualQuery')) nodes.unshift({ ManualQuery: [] });
+            setSimpleTag(nodes, 'ManualQuery', 'true');
+          }
+        }
+      }
       if (attr.useAlwaysFields !== undefined) {
         const uaIdx = ch.findIndex((n) => getTagName(n) === 'UseAlways');
         if (attr.useAlwaysFields.length === 0) {

@@ -1122,7 +1122,7 @@ export const App: React.FC = () => {
       }
 
       // Mark extension dirty when modified externally (e.g. by AI agents or scripts)
-      if (/\.(bsl|xml)$/i.test(filePath)) {
+      if (/\.(bsl|xml|txt|html|mxl|bin)$/i.test(filePath)) {
         markExtensionDirtyByPath(filePath);
       }
 
@@ -1613,7 +1613,7 @@ export const App: React.FC = () => {
   );
 
   const openTextFile = useCallback(
-    async (filePath: string, title: string) => {
+    async (filePath: string, title: string, locked = false) => {
       const tabId = `text:${filePath}`;
       const existing = tabs.find((t) => t.id === tabId);
       if (existing) {
@@ -1632,8 +1632,8 @@ export const App: React.FC = () => {
           filePath,
           content,
           savedContent: content,
-          isLocked: false,
-          editUnlocked: true,
+          isLocked: locked,
+          editUnlocked: !locked,
           hasBom,
           diffBaseContent: existingAgentChange ? existingAgentChange.originalContent : null,
           externalChanged: Boolean(existingAgentChange),
@@ -1922,6 +1922,9 @@ export const App: React.FC = () => {
     return { nodes: [], problems: [] };
   }, [activeTab]);
 
+  const [listEditor, setListEditor] = useState<{
+    tabId: string; uid: string; text: string; builder: boolean;
+  } | null>(null);
   const propertyTarget: PropertyTarget = useMemo(() => {
     if (selectedMetaForm) {
       return {
@@ -2010,6 +2013,9 @@ export const App: React.FC = () => {
           };
           applyFormModelChange(activeTab.id, nextModel);
         },
+        onOpenList: (attr: FormAttributeNode) => setListEditor({
+          tabId: activeTab.id, uid: attr.uid, text: attr.dynamicList?.query ?? '', builder: false,
+        }),
         onUpdateAttr: (uid: string, patch: Partial<FormAttributeNode>) => {
           if (readOnly) return;
           const nextModel: FormModel = {
@@ -4299,6 +4305,44 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const [switchingBranch, setSwitchingBranch] = useState(false);
+  const handleBranch = async (name: string, create: boolean) => {
+    if (!project || switchingBranch || indexing) return false;
+    if (!create) {
+      if (tabs.some(isTabDirty) || (propertyTarget && 'dirty' in propertyTarget && propertyTarget.dirty)) {
+        setGitNotice({ ok: false, text: 'Сохраните изменения в редакторе перед переключением ветки.' });
+        return false;
+      }
+      if (tabs.length && !window.confirm(`Перейти на ветку «${name}»? Открытые вкладки будут закрыты.`)) return false;
+    }
+    setSwitchingBranch(true);
+    setGitNotice(null);
+    try {
+      const result = await window.ideApi.gitSwitchBranch(project.rootPath, name, create);
+      setGitNotice({ ok: result.ok, text: result.message });
+      if (result.ok && !create) {
+        setTabs([]);
+        setActiveTabId(null);
+        setSplitTabIds([]);
+        setSplitTabId(null);
+        setSelectedMetaObj(null);
+        setSelectedMetaObjCtx(null);
+        setSelectedMetaAttr(null);
+        setSelectedMetaTs(null);
+        setSelectedMetaForm(null);
+        setSelectedMetaFormCtx(null);
+        await loadProjectPath(project.rootPath);
+      }
+      await refreshGitStatus();
+      return result.ok;
+    } catch (err) {
+      setGitNotice({ ok: false, text: String(err) });
+      return false;
+    } finally {
+      setSwitchingBranch(false);
+    }
+  };
+
   const handleGitInit = useCallback(async () => {
     const root = projectRef.current?.rootPath;
     if (!root) return;
@@ -4623,8 +4667,82 @@ export const App: React.FC = () => {
     window.addEventListener('mouseup', onUp);
   }, [bottomHeight]);
 
+  const listAttr = listEditor && activeTab?.id === listEditor.tabId
+    ? activeTab.formModel?.attributes.find(a => a.uid === listEditor.uid) : undefined;
+  const list = listAttr?.dynamicList;
+  const listLocked = propertyTarget?.source !== 'form' || propertyTarget.readOnly || listAttr?.fromBase;
+
   return (
     <div className={`ide-shell ${themeMode === 'light' ? 'theme-light' : 'theme-dark'}`}>
+      {listEditor && list && listAttr && (
+        <div className="modal-backdrop list-backdrop" onKeyDown={e => {
+          e.stopPropagation();
+          if (e.key === 'Escape' && !e.defaultPrevented) {
+            setListEditor(listEditor.builder ? { ...listEditor, builder: false } : null);
+          }
+        }}>
+          <div className="modal-card list-dialog" role="dialog" aria-modal="true" aria-label="Динамический список">
+            {listEditor.builder ? (
+              <QueryBuilderModal open inline mode="query-only" sessionKey={listEditor.uid}
+                initialQueryText={listEditor.text} categoriesBySet={categoriesBySet}
+                detailsCache={detailsCache} onLoadObjectDetails={handleExpandObject}
+                onClose={() => setListEditor({ ...listEditor, builder: false })}
+                onConfirm={text => setListEditor({ ...listEditor, text: listLocked ? listEditor.text : text, builder: false })}
+              />
+            ) : (
+              <>
+                <div className="modal-header">
+                  Динамический список · {listAttr.name}{listLocked ? ' (только чтение)' : ''}
+                  <button className="btn-secondary-sm" onClick={() => setListEditor(null)} aria-label="Закрыть">×</button>
+                </div>
+                <div className="list-tab"><span>Запрос</span></div>
+                {list.fields.length > 0 && (
+                  <div className="list-fields">
+                    <table><thead><tr><th>Поле</th><th>Путь к данным</th></tr></thead>
+                      <tbody>{list.fields.map((field, i) => (
+                        <tr key={i}><td>{field.field}</td><td>{field.path}</td></tr>
+                      ))}</tbody>
+                    </table>
+                  </div>
+                )}
+                <div className="list-tools">
+                  <label htmlFor="dynamic-query">Текст запроса</label>
+                  {listEditor.text !== list.query && <span>Поля показаны по сохранённым настройкам списка</span>}
+                  <button className="btn-secondary-sm" onClick={() => setListEditor({ ...listEditor, builder: true })}>
+                    Конструктор запроса…
+                  </button>
+                </div>
+                <textarea id="dynamic-query" autoFocus spellCheck={false} wrap="off"
+                  readOnly={Boolean(listLocked)} value={listEditor.text}
+                  placeholder="Произвольный запрос не задан"
+                  onChange={e => setListEditor({ ...listEditor, text: e.target.value })} />
+                <div className="list-tools">
+                  <span>Основная таблица · {list.mainTable || 'Не задана'}</span>
+                  <div>
+                    {!listLocked && <button className="btn-primary-sm" disabled={!listEditor.text.trim()}
+                      onClick={() => {
+                        if (propertyTarget?.source === 'form' && listEditor.text !== list.query) {
+                          propertyTarget.onUpdateAttr(listAttr.uid, {
+                            dynamicList: { ...list, query: listEditor.text, manual: true },
+                          });
+                        }
+                        setListEditor(null);
+                      }}>ОК</button>}
+                    <button className="btn-secondary-sm" onClick={() => setListEditor(null)}>
+                      {listLocked ? 'Закрыть' : 'Отмена'}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+      {switchingBranch && (
+        <div className="modal-backdrop list-backdrop" role="status">
+          <div className="modal-card modal-header">Обновление ветки Git…</div>
+        </div>
+      )}
       <div className="top-menubar">
         <img src="./icon.png" alt="Nexo BSL" className="app-logo-img" title="Nexo BSL" />
         <div className="menu-items">
@@ -5086,10 +5204,11 @@ export const App: React.FC = () => {
             <GitPanel
               rootPath={project?.rootPath ?? null}
               status={gitStatus}
-              loading={gitLoading}
+              loading={gitLoading || switchingBranch || indexing}
               notice={gitNotice}
               agentChanges={agentChanges}
               onRefresh={refreshGitStatus}
+              onBranch={handleBranch}
               onInitRepo={handleGitInit}
               onStageFile={handleGitStage}
               onUnstageFile={handleGitUnstage}
@@ -6236,31 +6355,24 @@ export const App: React.FC = () => {
         const elapsedMs = isDone
           ? taskProgress.done!.durationMs
           : Math.max(0, progressNow - taskProgress.startedAt);
-        const est = Math.max(1000, taskProgress.estMs);
-        const rawPct = isDone ? 100 : Math.min(95, Math.max(4, Math.round((elapsedMs / est) * 92)));
-        const remSec = Math.max(1, Math.ceil((est - elapsedMs) / 1000));
         const elapsedSec = (elapsedMs / 1000).toFixed(1);
         const timeText = isDone
           ? `${taskProgress.done!.ok ? 'Готово' : 'Ошибка'} за ${elapsedSec} сек`
-          : elapsedMs < est
-            ? `Прошло ${elapsedSec} сек • Осталось ~${remSec} сек`
-            : `Прошло ${elapsedSec} сек • Почти готово...`;
+          : `Прошло ${elapsedSec} сек`;
 
         return (
           <div className={`task-progress-strip ${isDone ? (taskProgress.done!.ok ? 'done-ok' : 'done-err') : ''}`}>
             <div className="task-progress-track">
               <div
                 className={`task-progress-fill ${!isDone ? 'anim' : ''}`}
-                style={{ width: `${rawPct}%` }}
+                style={{ width: '100%' }}
               />
             </div>
             <div className="task-progress-info">
               <span className="task-progress-label">
                 {isDone ? (taskProgress.done!.ok ? '✓ ' : '✗ ') + taskProgress.done!.text : taskProgress.label}
               </span>
-              <span className="task-progress-meta">
-                <b>{rawPct}%</b> • {timeText}
-              </span>
+              <span className="task-progress-meta">{timeText}</span>
             </div>
           </div>
         );
@@ -6269,9 +6381,9 @@ export const App: React.FC = () => {
       <div className="status-bar">
         <div className="status-left">
           <span>{project?.sourceSets[0]?.configSynonym || 'Нет проекта'}</span>
-          {project?.gitBranch && (
+          {(gitStatus?.branch || project?.gitBranch) && (
             <span className="status-item">
-              <GitBranch size={12} /> {project.gitBranch}
+              <GitBranch size={12} /> {gitStatus?.branch || project?.gitBranch}
             </span>
           )}
           <span className="status-item">Объектов: {allObjects.length}</span>

@@ -21,6 +21,7 @@ interface GitPanelProps {
   agentChanges?: AgentFileChange[];
   onRefresh: () => void;
   onInitRepo: () => void;
+  onBranch: (name: string, create: boolean) => Promise<boolean>;
   onStageFile: (relPath: string) => void;
   onUnstageFile: (relPath: string) => void;
   onDiscardFile: (file: GitChangedFile) => void;
@@ -44,6 +45,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
   agentChanges = [],
   onRefresh,
   onInitRepo,
+  onBranch,
   onStageFile,
   onUnstageFile,
   onDiscardFile,
@@ -58,6 +60,8 @@ export const GitPanel: React.FC<GitPanelProps> = ({
   onAcceptAllAgentChanges,
   onRevertAllAgentChanges,
 }) => {
+  const [creating, setCreating] = useState(false);
+  const [branchName, setBranchName] = useState('');
   const [commitMsg, setCommitMsg] = useState('');
   const [committing, setCommitting] = useState(false);
   const [localHint, setLocalHint] = useState<string | null>(null);
@@ -234,13 +238,50 @@ export const GitPanel: React.FC<GitPanelProps> = ({
   return (
     <div className="sidebar-column">
       <div className="sidebar-header">
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-          <GitBranch size={12} /> {status?.branch || 'git'}
+        <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+          <GitBranch size={14} /> ВЕТКИ
         </span>
         <button className="icon-mini-btn" onClick={onRefresh} title="Обновить статус Git">
           <RefreshCw size={12} className={loading ? 'spin' : ''} />
         </button>
       </div>
+
+      {status?.isRepo && (
+        <form className="git-commit-box git-branches" onSubmit={async e => {
+          e.preventDefault();
+          const name = creating ? branchName.trim() : branchName;
+          if (!name || loading) return;
+          setLocalHint(null);
+          if (await onBranch(name, creating)) {
+            setCreating(false);
+            setBranchName('');
+          }
+        }}>
+          <div className="git-branch-row">
+            <select aria-label="Локальная ветка" title={status.branch}
+              disabled={loading || creating}
+              value={creating ? status.branch : branchName || status.branch}
+              onChange={e => setBranchName(e.target.value)}>
+              <option value={status.branch}>✓ {status.branch}</option>
+              {status.branches?.filter(b => b !== status.branch).map(b => (
+                <option key={b} value={b}>{b}</option>
+              ))}
+            </select>
+            <button type="button" className="btn-secondary-sm" disabled={loading}
+              onClick={() => { setCreating(!creating); setBranchName(''); }}>
+              {creating ? 'Отмена' : <><Plus size={12} /> Новая ветка</>}
+            </button>
+          </div>
+          {creating && <input autoFocus aria-label="Имя новой ветки" placeholder="Имя новой ветки"
+            value={branchName} disabled={loading} onChange={e => setBranchName(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Escape') { setCreating(false); setBranchName(''); } }} />}
+          {(creating || (branchName && branchName !== status.branch)) && (
+            <button className="btn-primary-sm" disabled={loading || !branchName.trim()}>
+              {creating ? 'Создать и перейти' : 'Переключиться'}
+            </button>
+          )}
+        </form>
+      )}
 
       <form className="git-commit-box" onSubmit={handleCommitSubmit} style={{ flexDirection: 'column', gap: 5 }}>
         <input

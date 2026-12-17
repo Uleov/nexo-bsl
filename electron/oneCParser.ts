@@ -1,3 +1,4 @@
+import { loadSupport, metadataId } from './supportRules';
 import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
@@ -264,6 +265,7 @@ async function parseConfigHeader(absPath: string): Promise<{
   version: string;
   isSupportLocked: boolean;
   isExtension: boolean;
+  rootModules?: SourceSetInfo['rootModules'];
 }> {
   const cfgXml = path.join(absPath, 'Configuration.xml');
   if (!(await exists(cfgXml))) {
@@ -284,9 +286,29 @@ async function parseConfigHeader(absPath: string): Promise<{
   const isExtension =
     /<ConfigurationExtensionPurpose>/i.test(head) ||
     /<ObjectBelonging>\s*Adopted\s*<\/ObjectBelonging>/i.test(head);
-  const hasParentCfg = await exists(path.join(absPath, 'Ext', 'ParentConfigurations.bin'));
-  const isSupportLocked = Boolean(hasParentCfg || (vendor && vendor.includes('1С')));
-  return { configName, configSynonym, vendor, version, isSupportLocked, isExtension };
+  const support = isExtension ? undefined : await loadSupport(absPath);
+  const rootId = metadataId(head);
+  const isSupportLocked = support !== undefined && (!support || !rootId || support.has(rootId));
+  const extDir = path.join(absPath, 'Ext');
+  const files = new Set(await fsp.readdir(extDir).catch(() => [] as string[]));
+  const rootModules = [
+    ['ManagedApplicationModule.bsl', 'модуль приложения'],
+    ['OrdinaryApplicationModule.bsl', 'модуль обычного приложения'],
+    ['SessionModule.bsl', 'модуль сеанса'],
+    ['ExternalConnectionModule.bsl', 'модуль внешнего соединения'],
+  ].filter(([file]) => files.has(file)).map(([file, label]) => ({ label, path: path.join(extDir, file) }));
+  return { configName, configSynonym, vendor, version, isSupportLocked, isExtension, rootModules };
+}
+
+// Only inspect the conventional export folders, not the whole repository.
+async function exportFolders(dir: string): Promise<string[]> {
+  const entries = await fsp.readdir(dir, { withFileTypes: true }).catch(() => []);
+  return [dir, ...entries.filter(e => e.isDirectory() && !e.name.startsWith('.'))
+    .map(e => path.join(dir, e.name))];
+}
+
+function sourceRoots(root: string): string[] {
+  return [root, path.join(root, 'src')];
 }
 
 export async function openProject(rootPath: string): Promise<ProjectInfo> {
@@ -317,12 +339,13 @@ export async function openProject(rootPath: string): Promise<ProjectInfo> {
   }
 
   if (sourceSets.length === 0) {
-    const candidates = [rootPath, path.join(rootPath, 'src')];
+    const roots = sourceRoots(rootPath);
+    const candidates = [...roots, ...roots.map(dir => path.join(dir, 'cf'))];
     for (const c of candidates) {
       if (await exists(path.join(c, 'Configuration.xml'))) {
         const { isExtension, ...header } = await parseConfigHeader(c);
         sourceSets.push({
-          name: c === rootPath ? 'main' : 'src',
+          name: c === roots[1] ? 'src' : 'main',
           type: isExtension ? 'EXTENSION' : 'CONFIGURATION',
           path: path.relative(rootPath, c) || '.',
           absPath: c,
@@ -331,10 +354,22 @@ export async function openProject(rootPath: string): Promise<ProjectInfo> {
         break;
       }
     }
+    for (const base of roots) {
+      for (const dir of await exportFolders(path.join(base, 'cfe'))) {
+        if (!(await exists(path.join(dir, 'Configuration.xml')))) continue;
+        const { isExtension, ...header } = await parseConfigHeader(dir);
+        const relative = path.relative(rootPath, dir);
+        const name = sourceSets.some(ss => ss.name === header.configName) ? relative : header.configName;
+        sourceSets.push({ ...header, name, type: 'EXTENSION', path: relative, absPath: dir });
+      }
+    }
   }
 
   // Detect unpacked ExternalDataProcessor (.epf) or ExternalReport (.erf) in rootPath and immediate subfolders
+  const scanned = new Set<string>();
   const scanDirForExternalXml = async (dirPath: string, relLabel: string) => {
+    if (scanned.has(dirPath)) return;
+    scanned.add(dirPath);
     try {
       const entries = await fsp.readdir(dirPath, { withFileTypes: true });
       for (const e of entries) {
@@ -385,6 +420,14 @@ export async function openProject(rootPath: string): Promise<ProjectInfo> {
     }
   } catch {
     // ignore
+  }
+
+  for (const base of sourceRoots(rootPath)) {
+    for (const kind of ['epf', 'erf']) {
+      for (const dir of await exportFolders(path.join(base, kind))) {
+        await scanDirForExternalXml(dir, path.relative(rootPath, dir));
+      }
+    }
   }
 
   const rootEntries = await fsp.readdir(rootPath, { withFileTypes: true });
@@ -475,6 +518,26 @@ export async function indexSourceSet(sourceSet: SourceSetInfo): Promise<Category
       });
     })
   );
+
+  if (sourceSet.type === 'CONFIGURATION') {
+    const support = await loadSupport(sourceSet.absPath);
+    const objects = results.flatMap(category => category.objects);
+    if (support === null) {
+      for (const obj of objects) obj.isLocked = true;
+    } else if (support) {
+      // Limit open handles even when indexing a large configuration.
+      let next = 0;
+      const worker = async () => {
+        while (next < objects.length) {
+          const obj = objects[next++];
+          const head = await readHead(obj.xmlPath, 4096).catch(() => '');
+          const id = metadataId(head);
+          obj.isLocked = !id || support.has(id);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(24, objects.length) }, worker));
+    }
+  }
 
   const orderMap = new Map(METADATA_CATEGORIES.map((c, idx) => [c.key, idx]));
   results.sort((a, b) => (orderMap.get(a.key) ?? 999) - (orderMap.get(b.key) ?? 999));
@@ -1373,7 +1436,11 @@ export async function discoverLocalExtensions(rootPath: string): Promise<Extensi
     return results;
   }
 
-  for (const absDir of candidates) {
+  for (const dir of await exportFolders(path.join(rootPath, 'src', 'cfe'))) {
+    if (await exists(path.join(dir, 'Configuration.xml'))) candidates.push(dir);
+  }
+
+  for (const absDir of new Set(candidates)) {
     try {
       const head = await readHead(path.join(absDir, 'Configuration.xml'), 8192);
       const rawPurpose = extractTagValue(head, 'ConfigurationExtensionPurpose');

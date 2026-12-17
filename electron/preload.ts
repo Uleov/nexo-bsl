@@ -148,6 +148,8 @@ export const ideApi = {
   packExternalEpfErf: (settings: OneCSettings, sourceXmlPath: string, targetBinaryPath: string) =>
     ipcRenderer.invoke('ide:packExternalEpfErf', settings, sourceXmlPath, targetBinaryPath),
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
+  gitSwitchBranch: (root: string, name: string, create: boolean) =>
+    ipcRenderer.invoke('ide:gitSwitchBranch', root, name, create),
   gitGetStatus: (rootPath: string) => ipcRenderer.invoke('ide:gitGetStatus', rootPath),
   gitInit: (rootPath: string) => ipcRenderer.invoke('ide:gitInit', rootPath),
   gitStageFile: (rootPath: string, relPath: string) => ipcRenderer.invoke('ide:gitStageFile', rootPath, relPath),

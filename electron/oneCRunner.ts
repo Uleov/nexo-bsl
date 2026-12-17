@@ -258,44 +258,34 @@ export async function launchOneCEnterprise(
             ? [{ name: settings.extensionName.trim(), sourcePath: settings.extensionSourcePath.trim() }]
             : [];
 
-      for (const ext of targets) {
-        const extName = ext.name.trim();
-        const loadRes = await run1Cv8Batch(exe, [
-          'DESIGNER',
-          ...connArgs,
-          '/LoadConfigFromFiles',
-          ext.sourcePath.trim(),
-          '-Extension',
-          extName,
-        ]);
-        if (loadRes.logText) logs.push(`[${extName} — загрузка XML]\n${loadRes.logText}`);
-        if (loadRes.code !== 0) {
+      if (targets.length > 0) {
+        const batchArgs: string[] = ['DESIGNER', ...connArgs];
+        for (const ext of targets) {
+          const extName = ext.name.trim();
+          batchArgs.push(
+            '/LoadConfigFromFiles',
+            ext.sourcePath.trim(),
+            '-Extension',
+            extName,
+            '/UpdateDBCfg',
+            '-Extension',
+            extName
+          );
+          loadedNames.push(extName);
+        }
+        const combinedRes = await run1Cv8Batch(exe, batchArgs);
+        const namesLabel = loadedNames.join(', ');
+        if (combinedRes.logText) {
+          logs.push(`[${namesLabel} — загрузка XML и обновление БД]\n${combinedRes.logText}`);
+        }
+        if (combinedRes.code !== 0) {
           return {
             ok: false,
-            message: `Ошибка загрузки XML расширения «${extName}» перед запуском 1С`,
+            message: `Ошибка загрузки XML / обновления БД для расширений (${namesLabel})`,
             log: logs.join('\n\n'),
             durationMs: Date.now() - t0,
           };
         }
-
-        const updateRes = await run1Cv8Batch(exe, [
-          'DESIGNER',
-          ...connArgs,
-          '/UpdateDBCfg',
-          '-Extension',
-          extName,
-        ]);
-        if (updateRes.logText) logs.push(`[${extName} — обновление БД]\n${updateRes.logText}`);
-        if (updateRes.code !== 0) {
-          return {
-            ok: false,
-            message: `Ошибка обновления конфигурации БД для расширения «${extName}»`,
-            log: logs.join('\n\n'),
-            durationMs: Date.now() - t0,
-          };
-        }
-
-        loadedNames.push(extName);
       }
     }
 
@@ -615,36 +605,24 @@ export async function runExtensionAction(
 
     if (action === 'load-xml') {
       if (!payload.dirPath || !fs.existsSync(payload.dirPath)) throw new Error('Папка XML исходников не найдена.');
-      const loadRes = await run1Cv8Batch(exe, [
+      const res = await run1Cv8Batch(exe, [
         'DESIGNER',
         ...connArgs,
         '/LoadConfigFromFiles',
         payload.dirPath,
         '-Extension',
         extName,
-      ]);
-      if (loadRes.code !== 0) {
-        return {
-          ok: false,
-          message: `Ошибка загрузки XML в «${extName}»`,
-          log: loadRes.logText,
-          durationMs: Date.now() - t0,
-        };
-      }
-      const updateRes = await run1Cv8Batch(exe, [
-        'DESIGNER',
-        ...connArgs,
         '/UpdateDBCfg',
         '-Extension',
         extName,
       ]);
       return {
-        ok: updateRes.code === 0,
+        ok: res.code === 0,
         message:
-          updateRes.code === 0
+          res.code === 0
             ? `XML загружены и конфигурация БД обновлена для «${extName}»`
-            : `XML загружены, но ошибка обновления БД для «${extName}»`,
-        log: [loadRes.logText, updateRes.logText].filter(Boolean).join('\n'),
+            : `Ошибка загрузки XML / обновления БД для «${extName}»`,
+        log: res.logText,
         durationMs: Date.now() - t0,
       };
     }

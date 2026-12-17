@@ -4,6 +4,7 @@ import fs from 'fs';
 import {
   discoverLocalExtensions,
   indexSourceSet,
+  invalidateSymbolCache,
   loadObjectDetails,
   openProject,
   readTextFile,
@@ -57,6 +58,7 @@ import {
   gitGetCommitFileDiff,
   gitGetCommitFiles,
   gitGetStatus,
+  gitSwitchBranch,
   gitGetWorkingDiff,
   gitInitRepo,
   gitRestoreFileFromCommit,
@@ -75,37 +77,36 @@ import {
 } from './types';
 
 let mainWindow: BrowserWindow | null = null;
-let activeWatcher: fs.FSWatcher | null = null;
+const activeWatchers = new Map<string, fs.FSWatcher>();
 const watchDebounceTimers = new Map<string, NodeJS.Timeout>();
 const watchFileSignatures = new Map<string, string>();
 
-function startProjectWatcher(rootPath: string): void {
-  if (activeWatcher) {
-    try {
-      activeWatcher.close();
-    } catch {
-      // ignore
-    }
-    activeWatcher = null;
-  }
-  for (const t of watchDebounceTimers.values()) clearTimeout(t);
-  watchDebounceTimers.clear();
-  watchFileSignatures.clear();
-
+function attachDirWatcher(dirPath: string): void {
+  const key = path.resolve(dirPath).toLowerCase();
+  if (activeWatchers.has(key)) return;
   try {
-    activeWatcher = fs.watch(rootPath, { recursive: true }, (eventType, filename) => {
+    const watcher = fs.watch(dirPath, { recursive: true }, (eventType, filename) => {
       if (!filename || !mainWindow || mainWindow.isDestroyed()) return;
       const rel = String(filename);
+      const relLow = rel.toLowerCase();
       if (
-        rel.startsWith('.git') ||
-        rel.includes('\\build\\') ||
-        rel.startsWith('build\\') ||
-        rel.includes('\\node_modules\\') ||
-        rel.startsWith('node_modules\\')
+        relLow.startsWith('.git') ||
+        relLow.includes('\\build\\') ||
+        relLow.startsWith('build\\') ||
+        relLow.includes('\\node_modules\\') ||
+        relLow.startsWith('node_modules\\')
       ) return;
-      if (!rel.endsWith('.bsl') && !rel.endsWith('.xml') && !rel.endsWith('.yaml')) return;
+      if (
+        !relLow.endsWith('.bsl') &&
+        !relLow.endsWith('.xml') &&
+        !relLow.endsWith('.yaml') &&
+        !relLow.endsWith('.txt') &&
+        !relLow.endsWith('.html') &&
+        !relLow.endsWith('.mxl') &&
+        !relLow.endsWith('.bin')
+      ) return;
 
-      const fullPath = path.join(rootPath, rel);
+      const fullPath = path.join(dirPath, rel);
       const prevTimer = watchDebounceTimers.get(fullPath);
       if (prevTimer) clearTimeout(prevTimer);
 
@@ -117,7 +118,6 @@ function startProjectWatcher(rootPath: string): void {
         if (eventType === 'change') {
           try {
             const st = fs.statSync(fullPath);
-            // Only emit if mtime was actually modified recently (within last 15s) or signature changed from a known value
             const sig = `${Math.floor(st.mtimeMs)}:${st.size}`;
             const prevSig = watchFileSignatures.get(fullPath.toLowerCase());
             watchFileSignatures.set(fullPath.toLowerCase(), sig);
@@ -137,9 +137,26 @@ function startProjectWatcher(rootPath: string): void {
       }, 220);
       watchDebounceTimers.set(fullPath, timer);
     });
+    activeWatchers.set(key, watcher);
   } catch {
     // ignore watch error
   }
+}
+
+function startProjectWatcher(rootPath: string): void {
+  for (const w of activeWatchers.values()) {
+    try {
+      w.close();
+    } catch {
+      // ignore
+    }
+  }
+  activeWatchers.clear();
+  for (const t of watchDebounceTimers.values()) clearTimeout(t);
+  watchDebounceTimers.clear();
+  watchFileSignatures.clear();
+
+  attachDirWatcher(rootPath);
 }
 
 function resolveAppIcon(): Electron.NativeImage | undefined {
@@ -282,6 +299,9 @@ function registerIpc(): void {
   });
 
   ipcMain.handle('ide:indexSourceSet', async (_e, sourceSet: SourceSetInfo) => {
+    if (sourceSet?.absPath) {
+      attachDirWatcher(sourceSet.absPath);
+    }
     return indexSourceSet(sourceSet);
   });
 
@@ -662,6 +682,11 @@ function registerIpc(): void {
     }
   });
 
+  ipcMain.handle('ide:gitSwitchBranch', async (_e, root: string, name: string, create: boolean) => {
+    const result = await gitSwitchBranch(root, name, create);
+    if (result.ok && !create) invalidateSymbolCache(root);
+    return result;
+  });
   ipcMain.handle('ide:gitGetStatus', async (_e, rootPath: string) => gitGetStatus(rootPath));
   ipcMain.handle('ide:gitInit', async (_e, rootPath: string) => gitInitRepo(rootPath));
   ipcMain.handle('ide:gitStageFile', async (_e, rootPath: string, relPath: string) => gitStageFile(rootPath, relPath));
