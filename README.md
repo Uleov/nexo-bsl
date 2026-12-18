@@ -11,6 +11,7 @@
   <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white" alt="TypeScript" /></a>
   <a href="https://microsoft.github.io/monaco-editor/"><img src="https://img.shields.io/badge/Editor-Monaco-007ACC" alt="Monaco Editor" /></a>
   <a href="https://t.me/uleov"><img src="https://img.shields.io/badge/Telegram-@uleov-26A5E4?logo=telegram&logoColor=white" alt="Telegram @uleov" /></a>
+  <a href="https://t.me/nexobsl"><img src="https://img.shields.io/badge/Telegram%20Group-@nexobsl-26A5E4?logo=telegram&logoColor=white" alt="Telegram Group @nexobsl" /></a>
 </p>
 
 > **Лёгкая, быстрая open-source IDE для разработки на BSL (1С:Предприятие)** — работа с XML-выгрузками конфигураций, расширениями (`.cfe`), управляемыми формами, встроенным Git и Синтаксис-помощником. Быстрая альтернатива тяжёлому EDT для повседневной правки кода, форм и работы в связке с AI-агентами.
