@@ -1,12 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertOctagon,
   AlertTriangle,
+  ArrowDownToLine,
+  ArrowUpFromLine,
   Bug,
+  Calculator,
   Check,
   CheckCircle2,
   Code2,
   Columns2,
+  CornerDownRight,
   Database,
+  EyeOff,
   FileDown,
   FileUp,
   FolderDown,
@@ -14,21 +20,27 @@ import {
   FolderUp,
   GitBranch,
   LayoutTemplate,
+  Link2,
+  ListChecks,
   Lock,
   Moon,
   MoreHorizontal,
   PanelRightClose,
   PanelRightOpen,
+  Pause,
   Play,
   Puzzle,
   Redo2,
   RefreshCw,
+  RotateCw,
   Save,
   Search,
   Settings,
   ShieldAlert,
+  Square,
   Sun,
   Terminal,
+  Trash2,
   Undo2,
   Unlock,
   X,
@@ -38,6 +50,13 @@ import {
   AppUpdateInfo,
   CategorySummary,
   CodeSearchMatch,
+  DebugBreakOnErrorSettings,
+  DebugBreakpoint,
+  DebugLogEvent,
+  DebugSessionState,
+  DebugStackFrame,
+  DebugVariable,
+  DebugWatchItem,
   EditorTab,
   ExtensionActionKind,
   ExtensionListEntry,
@@ -95,6 +114,9 @@ import {
   QueryBuilderOpenRequest,
 } from './components/BslEditorPane';
 import { QueryBuilderModal, QueryBuilderMode } from './components/QueryBuilderModal';
+import { ProjectPickerModal, RecentProjectEntry } from './components/ProjectPickerModal';
+import { WindowResizeGrip } from './components/WindowResizeGrip';
+import { DebugSettingsModal } from './components/DebugSettingsModal';
 import {
   formatQueryBslLiteral,
   generateQueryWithResultProcessing,
@@ -120,12 +142,136 @@ import {
   EventHandlerCreateRequest,
   EventHandlerModal,
 } from './components/EventHandlerModal';
+import { DebugSidebar } from './components/DebugSidebar';
+import { DebugToolbar } from './components/DebugToolbar';
+import { BreakpointConditionModal, BreakpointsModal } from './components/BreakpointsModal';
+import { DebugEvaluateModal } from './components/DebugEvaluateModal';
 
 const SETTINGS_STORAGE_KEY = 'nexo_bsl_settings_v1';
 const LEGACY_SETTINGS_KEY = '1c_studio_settings_v1';
 const LAST_PROJECT_STORAGE_KEY = 'nexo_bsl_last_project';
+const RECENT_PROJECTS_STORAGE_KEY = 'nexo_bsl_recent_projects_v1';
+const STARTUP_AUTO_OPEN_KEY = 'nexo_bsl_startup_auto_open_v1';
+
+function extractFolderName(p: string): string {
+  const cleaned = p.replace(/[\\/]+$/, '');
+  const parts = cleaned.split(/[\\/]/);
+  return parts[parts.length - 1] || p;
+}
+
+function loadRecentProjects(): RecentProjectEntry[] {
+  try {
+    const raw = localStorage.getItem(RECENT_PROJECTS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as RecentProjectEntry[];
+      if (Array.isArray(parsed)) {
+        return parsed.filter((x) => x && typeof x.path === 'string' && x.path.trim());
+      }
+    }
+    const last = localStorage.getItem(LAST_PROJECT_STORAGE_KEY);
+    if (last && last.trim()) {
+      return [{ path: last, name: extractFolderName(last), lastOpenedAt: Date.now() }];
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function saveRecentProjects(list: RecentProjectEntry[]): void {
+  try {
+    localStorage.setItem(RECENT_PROJECTS_STORAGE_KEY, JSON.stringify(list.slice(0, 12)));
+  } catch {
+    // ignore
+  }
+}
+
+function upsertRecentProject(list: RecentProjectEntry[], rootPath: string): RecentProjectEntry[] {
+  const norm = rootPath.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+  const next: RecentProjectEntry[] = [
+    { path: rootPath, name: extractFolderName(rootPath), lastOpenedAt: Date.now() },
+    ...list.filter((x) => x.path.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase() !== norm),
+  ].slice(0, 12);
+  saveRecentProjects(next);
+  return next;
+}
 const DIRTY_EXTENSIONS_STORAGE_KEY = 'nexo_bsl_dirty_extensions_v1';
 const EXT_LAST_LOADED_STORAGE_KEY = 'nexo_bsl_ext_last_loaded_v1';
+const BREAKPOINTS_STORAGE_KEY = 'nexo_bsl_breakpoints_v1';
+const WATCHES_STORAGE_KEY = 'nexo_bsl_watches_v1';
+
+const DEFAULT_DEBUG_SESSION: DebugSessionState = {
+  status: 'idle',
+  debuggerUrl: null,
+  infoBaseAlias: 'DefAlias',
+  managedDbgsPid: null,
+  targets: [],
+  activeTargetId: null,
+  activeFrameLevel: 0,
+  breakOnError: { stopOnErrors: false, analyzeErrorStr: false, patterns: [] },
+  autoAttachTypes: [
+    'Client',
+    'ManagedClient',
+    'WEBClient',
+    'Server',
+    'ServerEmulation',
+    'JOB',
+    'JobFileMode',
+    'HTTPService',
+    'WEBService',
+  ],
+};
+
+function normFileKey(p: string): string {
+  return (p || '').replace(/\//g, '\\').toLowerCase();
+}
+
+function loadSavedBreakpoints(rootPath: string): DebugBreakpoint[] {
+  try {
+    const raw = localStorage.getItem(BREAKPOINTS_STORAGE_KEY);
+    if (!raw) return [];
+    const all = JSON.parse(raw) as Record<string, DebugBreakpoint[]>;
+    const key = rootPath.replace(/\\/g, '/').toLowerCase();
+    return Array.isArray(all[key]) ? all[key] : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveBreakpointsForProject(rootPath: string, bps: DebugBreakpoint[]): void {
+  try {
+    const raw = localStorage.getItem(BREAKPOINTS_STORAGE_KEY);
+    const all: Record<string, DebugBreakpoint[]> = raw ? JSON.parse(raw) : {};
+    const key = rootPath.replace(/\\/g, '/').toLowerCase();
+    if (bps.length === 0) delete all[key];
+    else all[key] = bps;
+    localStorage.setItem(BREAKPOINTS_STORAGE_KEY, JSON.stringify(all));
+  } catch {
+    // ignore
+  }
+}
+
+function loadSavedWatches(): DebugWatchItem[] {
+  try {
+    const raw = localStorage.getItem(WATCHES_STORAGE_KEY);
+    if (!raw) return [];
+    const exprs = JSON.parse(raw) as string[];
+    if (!Array.isArray(exprs)) return [];
+    return exprs
+      .filter((e) => typeof e === 'string' && e.trim())
+      .map((expression, i) => ({ id: `w_${i}_${Date.now()}`, expression }));
+  } catch {
+    return [];
+  }
+}
+
+function saveWatchesList(watches: DebugWatchItem[]): void {
+  try {
+    localStorage.setItem(WATCHES_STORAGE_KEY, JSON.stringify(watches.map((w) => w.expression)));
+  } catch {
+    // ignore
+  }
+}
 
 type DirtyExtensionsMap = Record<string, { name: string; sourcePath: string }>;
 
@@ -251,6 +397,16 @@ function applyRangeEditToText(
 export const App: React.FC = () => {
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>('light');
   const [project, setProject] = useState<ProjectInfo | null>(null);
+  const [recentProjects, setRecentProjects] = useState<RecentProjectEntry[]>(loadRecentProjects);
+  const [startupMode, setStartupMode] = useState<'checking' | 'launcher' | 'editor'>('checking');
+  const [projectPickerOpen, setProjectPickerOpen] = useState(false);
+  const [autoOpenLastProject, setAutoOpenLastProject] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STARTUP_AUTO_OPEN_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [categoriesBySet, setCategoriesBySet] = useState<Record<string, CategorySummary[]>>({});
   const categoriesBySetRef = useRef<Record<string, CategorySummary[]>>({});
   categoriesBySetRef.current = categoriesBySet;
@@ -261,7 +417,7 @@ export const App: React.FC = () => {
   const [loadingObjectIds, setLoadingObjectIds] = useState<Record<string, boolean>>({});
   const [indexing, setIndexing] = useState(false);
 
-  const [leftActivity, setLeftActivity] = useState<'tree' | 'codeSearch' | 'git'>('tree');
+  const [leftActivity, setLeftActivity] = useState<'tree' | 'codeSearch' | 'git' | 'debug'>('tree');
   const [rightTab, setRightTab] = useState<'structure' | 'properties' | 'syntax'>('structure');
   const [leftWidth, setLeftWidth] = useState<number>(() => {
     const v = Number(localStorage.getItem('nexo_bsl_left_w'));
@@ -314,7 +470,7 @@ export const App: React.FC = () => {
   const [gitNotice, setGitNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [syntaxLookup, setSyntaxLookup] = useState<{ word: string; seq: number } | null>(null);
   const [insertRequest, setInsertRequest] = useState<EditorInsertRequest | null>(null);
-  const [bottomTab, setBottomTab] = useState<'problems' | 'logs' | 'search'>('logs');
+  const [bottomTab, setBottomTab] = useState<'problems' | 'logs' | 'search' | 'debug'>('logs');
   const [bottomOpen, setBottomOpen] = useState(false);
   const bottomTabsBarRef = useRef<HTMLDivElement | null>(null);
   const [bottomTabsWidth, setBottomTabsWidth] = useState(900);
@@ -380,6 +536,30 @@ export const App: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [configMenuOpen, setConfigMenuOpen] = useState(false);
+  const [debugMenuOpen, setDebugMenuOpen] = useState(false);
+
+  // Debugger state
+  const [debugSession, setDebugSession] = useState<DebugSessionState>(DEFAULT_DEBUG_SESSION);
+  const debugSessionRef = useRef<DebugSessionState>(debugSession);
+  debugSessionRef.current = debugSession;
+  const [breakpoints, setBreakpoints] = useState<DebugBreakpoint[]>([]);
+  const breakpointsRef = useRef<DebugBreakpoint[]>(breakpoints);
+  breakpointsRef.current = breakpoints;
+  const [localVariables, setLocalVariables] = useState<DebugVariable[]>([]);
+  const localVariablesRef = useRef<DebugVariable[]>(localVariables);
+  localVariablesRef.current = localVariables;
+  const [localsLoading, setLocalsLoading] = useState(false);
+  const [watches, setWatches] = useState<DebugWatchItem[]>(loadSavedWatches);
+  const watchesRef = useRef<DebugWatchItem[]>(watches);
+  watchesRef.current = watches;
+  const [debugLogs, setDebugLogs] = useState<DebugLogEvent[]>([]);
+  const [breakpointsModalOpen, setBreakpointsModalOpen] = useState(false);
+  const [debugSettingsOpen, setDebugSettingsOpen] = useState(false);
+  const [editingBreakpoint, setEditingBreakpoint] = useState<DebugBreakpoint | null>(null);
+  const [evaluateModal, setEvaluateModal] = useState<{ open: boolean; expr: string }>({
+    open: false,
+    expr: '',
+  });
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [appVersion, setAppVersion] = useState<string>('');
   const [hasUpdateAvailable, setHasUpdateAvailable] = useState<boolean>(false);
@@ -798,11 +978,14 @@ export const App: React.FC = () => {
           delete savedQueue[key];
         }
         setProject(info);
+        setBreakpoints(loadSavedBreakpoints(info.rootPath));
+        void window.ideApi.debugSetSourceSets(info.sourceSets).catch(() => {});
         try {
           localStorage.setItem(LAST_PROJECT_STORAGE_KEY, rootPath);
         } catch {
           // ignore
         }
+        setRecentProjects((prev) => upsertRecentProject(prev, rootPath));
         setDetailsCache({});
         setDirtyExtensions(savedQueue);
 
@@ -914,15 +1097,25 @@ export const App: React.FC = () => {
     (async () => {
       const cliPath = await window.ideApi.getDefaultProjectPath();
       if (cliPath) {
+        await window.ideApi.setWindowMode('editor').catch(() => {});
+        setStartupMode('editor');
         await loadProjectPath(cliPath);
         return;
       }
       try {
+        const shouldAutoOpen = localStorage.getItem(STARTUP_AUTO_OPEN_KEY) === '1';
         const savedPath = localStorage.getItem(LAST_PROJECT_STORAGE_KEY);
-        if (savedPath) await loadProjectPath(savedPath);
+        if (shouldAutoOpen && savedPath) {
+          await window.ideApi.setWindowMode('editor').catch(() => {});
+          setStartupMode('editor');
+          await loadProjectPath(savedPath);
+          return;
+        }
       } catch {
         // ignore
       }
+      await window.ideApi.setWindowMode('launcher').catch(() => {});
+      setStartupMode('launcher');
     })();
   }, [loadProjectPath]);
 
@@ -1841,6 +2034,484 @@ export const App: React.FC = () => {
     },
     [oneCSettings, addLog, beginTask, endTask]
   );
+
+  // ---------------- Debugger Engine Integration ----------------
+
+  const persistAndSyncBreakpoints = useCallback(
+    (updater: (prev: DebugBreakpoint[]) => DebugBreakpoint[]) => {
+      setBreakpoints((prev) => {
+        const next = updater(prev);
+        if (projectRef.current?.rootPath) {
+          saveBreakpointsForProject(projectRef.current.rootPath, next);
+        }
+        void window.ideApi.debugUpdateBreakpoints(next).catch(() => {});
+        return next;
+      });
+    },
+    []
+  );
+
+  const buildModuleTitleForFile = useCallback((filePath: string, fallbackTitle?: string): string => {
+    if (fallbackTitle && !fallbackTitle.includes('\\')) return fallbackTitle;
+    const parts = filePath.replace(/\\/g, '/').split('/');
+    if (parts.length >= 4 && parts[parts.length - 2].toLowerCase() === 'form') {
+      const formName = parts[parts.length - 4] || 'Форма';
+      const objName = parts[parts.length - 6] || '';
+      return objName ? `${objName} · Форма ${formName}` : `Форма ${formName}`;
+    }
+    if (parts.length >= 3 && parts[parts.length - 2].toLowerCase() === 'ext') {
+      const fn = parts[parts.length - 1].toLowerCase();
+      const obj = parts[parts.length - 3] || '';
+      if (fn === 'objectmodule.bsl') return `${obj} · Модуль объекта`;
+      if (fn === 'managermodule.bsl') return `${obj} · Модуль менеджера`;
+      if (fn === 'recordsetmodule.bsl') return `${obj} · Модуль набора записей`;
+      if (fn === 'valuemanagermodule.bsl') return `${obj} · Модуль менеджера значения`;
+      if (fn === 'module.bsl') return obj || 'Общий модуль';
+      if (fn === 'managedapplicationmodule.bsl') return 'Модуль управляемого приложения';
+      if (fn === 'ordinaryapplicationmodule.bsl') return 'Модуль обычного приложения';
+      if (fn === 'sessionmodule.bsl') return 'Модуль сеанса';
+      if (fn === 'externalconnectionmodule.bsl') return 'Модуль внешнего соединения';
+    }
+    return parts.slice(-2).join('/');
+  }, []);
+
+  const toggleBreakpointAt = useCallback(
+    (filePath: string, moduleTitle: string, line: number, codePreview?: string) => {
+      if (!filePath || line < 1) return;
+      const key = normFileKey(filePath);
+      const title = buildModuleTitleForFile(filePath, moduleTitle);
+      persistAndSyncBreakpoints((prev) => {
+        const idx = prev.findIndex((b) => normFileKey(b.filePath) === key && b.line === line);
+        if (idx >= 0) {
+          return prev.filter((_, i) => i !== idx);
+        }
+        const bp: DebugBreakpoint = {
+          id: `bp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          filePath,
+          moduleTitle: title,
+          line,
+          enabled: true,
+          codePreview: codePreview?.trim() || undefined,
+        };
+        return [...prev, bp];
+      });
+    },
+    [buildModuleTitleForFile, persistAndSyncBreakpoints]
+  );
+
+  const toggleBreakpointEnabledAt = useCallback(
+    (filePath: string, line: number) => {
+      const key = normFileKey(filePath);
+      persistAndSyncBreakpoints((prev) =>
+        prev.map((b) => (normFileKey(b.filePath) === key && b.line === line ? { ...b, enabled: !b.enabled } : b))
+      );
+    },
+    [persistAndSyncBreakpoints]
+  );
+
+  const removeBreakpointAt = useCallback(
+    (filePath: string, line: number) => {
+      const key = normFileKey(filePath);
+      persistAndSyncBreakpoints((prev) =>
+        prev.filter((b) => !(normFileKey(b.filePath) === key && b.line === line))
+      );
+    },
+    [persistAndSyncBreakpoints]
+  );
+
+  const openEditBreakpointAt = useCallback(
+    (filePath: string, moduleTitle: string, line: number, codePreview?: string) => {
+      const key = normFileKey(filePath);
+      const existing = breakpointsRef.current.find((b) => normFileKey(b.filePath) === key && b.line === line);
+      if (existing) {
+        setEditingBreakpoint(existing);
+      } else {
+        setEditingBreakpoint({
+          id: `bp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          filePath,
+          moduleTitle: buildModuleTitleForFile(filePath, moduleTitle),
+          line,
+          enabled: true,
+          codePreview: codePreview?.trim() || undefined,
+        });
+      }
+    },
+    [buildModuleTitleForFile]
+  );
+
+  const saveEditedBreakpoint = useCallback(
+    (updated: DebugBreakpoint) => {
+      const key = normFileKey(updated.filePath);
+      persistAndSyncBreakpoints((prev) => {
+        const exists = prev.some(
+          (b) => b.id === updated.id || (normFileKey(b.filePath) === key && b.line === updated.line)
+        );
+        if (exists) {
+          return prev.map((b) =>
+            b.id === updated.id || (normFileKey(b.filePath) === key && b.line === updated.line)
+              ? updated
+              : b
+          );
+        }
+        return [...prev, updated];
+      });
+    },
+    [persistAndSyncBreakpoints]
+  );
+
+  const toggleBreakpointsEnabledMany = useCallback(
+    (ids: string[], enable: boolean) => {
+      const set = new Set(ids);
+      persistAndSyncBreakpoints((prev) => prev.map((b) => (set.has(b.id) ? { ...b, enabled: enable } : b)));
+    },
+    [persistAndSyncBreakpoints]
+  );
+
+  const removeBreakpointsMany = useCallback(
+    (ids: string[]) => {
+      const set = new Set(ids);
+      persistAndSyncBreakpoints((prev) => prev.filter((b) => !set.has(b.id)));
+    },
+    [persistAndSyncBreakpoints]
+  );
+
+  const toggleModuleBreakpoints = useCallback(
+    (filePath: string, enable: boolean) => {
+      const key = normFileKey(filePath);
+      persistAndSyncBreakpoints((prev) =>
+        prev.map((b) => (normFileKey(b.filePath) === key ? { ...b, enabled: enable } : b))
+      );
+    },
+    [persistAndSyncBreakpoints]
+  );
+
+  const removeModuleBreakpoints = useCallback(
+    (filePath: string) => {
+      const key = normFileKey(filePath);
+      persistAndSyncBreakpoints((prev) => prev.filter((b) => normFileKey(b.filePath) !== key));
+    },
+    [persistAndSyncBreakpoints]
+  );
+
+  const refreshLocalVariables = useCallback(async (targetId?: string, frameLevel?: number, force = false) => {
+    const sess = debugSessionRef.current;
+    if (!force && sess.status !== 'paused') {
+      setLocalVariables([]);
+      return;
+    }
+    setLocalsLoading(true);
+    try {
+      const res = await window.ideApi.debugEvalLocals(
+        targetId ?? sess.activeTargetId ?? undefined,
+        frameLevel ?? sess.activeFrameLevel
+      );
+      if (res.ok) {
+        setLocalVariables(res.variables);
+      }
+    } finally {
+      setLocalsLoading(false);
+    }
+  }, []);
+
+  const refreshWatches = useCallback(async (targetId?: string, frameLevel?: number, force = false) => {
+    const sess = debugSessionRef.current;
+    if (!force && sess.status !== 'paused') {
+      setWatches((prev) => prev.map((w) => ({ ...w, variable: undefined, children: undefined, error: undefined, loading: false })));
+      return;
+    }
+    const items = watchesRef.current;
+    if (items.length === 0) return;
+    const tid = targetId ?? sess.activeTargetId ?? undefined;
+    const lvl = frameLevel ?? sess.activeFrameLevel;
+    setWatches((prev) => prev.map((w) => ({ ...w, loading: true })));
+    await Promise.all(
+      items.map(async (item) => {
+        try {
+          const res = await window.ideApi.debugEvalExpr({
+            pathSteps: [{ itemType: 'expression', expression: item.expression }],
+            targetId: tid,
+            stackLevel: lvl,
+            interfaces: ['context', 'collection', 'enum'],
+          });
+          setWatches((prev) =>
+            prev.map((w) =>
+              w.id === item.id
+                ? {
+                    ...w,
+                    loading: false,
+                    variable: res.ok ? res.variable : undefined,
+                    children: res.ok ? res.children : undefined,
+                    error: res.ok ? undefined : res.error || 'Ошибка',
+                  }
+                : w
+            )
+          );
+        } catch (err) {
+          setWatches((prev) =>
+            prev.map((w) =>
+              w.id === item.id ? { ...w, loading: false, variable: undefined, error: String(err) } : w
+            )
+          );
+        }
+      })
+    );
+  }, []);
+
+  const handleAddWatch = useCallback((expr: string) => {
+    const clean = expr.trim();
+    if (!clean) return;
+    const id = `w_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const isPausedNow = debugSessionRef.current.status === 'paused';
+    const cachedLocal = isPausedNow
+      ? localVariablesRef.current.find((v) => v.name.toLowerCase() === clean.toLowerCase())
+      : undefined;
+    setWatches((prev) => {
+      if (prev.some((w) => w.expression === clean)) return prev;
+      const next = [
+        ...prev,
+        {
+          id,
+          expression: clean,
+          variable: cachedLocal,
+          loading: isPausedNow,
+        },
+      ];
+      saveWatchesList(next);
+      return next;
+    });
+    setLeftActivity('debug');
+    if (isPausedNow) {
+      void window.ideApi
+        .debugEvalExpr({
+          pathSteps: [{ itemType: 'expression', expression: clean }],
+          targetId: debugSessionRef.current.activeTargetId ?? undefined,
+          stackLevel: debugSessionRef.current.activeFrameLevel,
+          interfaces: ['context', 'collection', 'enum'],
+        })
+        .then((res) => {
+          setWatches((prev) =>
+            prev.map((w) =>
+              w.id === id
+                ? {
+                    ...w,
+                    loading: false,
+                    variable: res.ok ? res.variable : undefined,
+                    children: res.ok ? res.children : undefined,
+                    error: res.ok ? undefined : res.error || 'Ошибка',
+                  }
+                : w
+            )
+          );
+        });
+    }
+  }, []);
+
+  const handleRemoveWatch = useCallback((id: string) => {
+    setWatches((prev) => {
+      const next = prev.filter((w) => w.id !== id);
+      saveWatchesList(next);
+      return next;
+    });
+  }, []);
+
+  const handleClearWatches = useCallback(() => {
+    setWatches([]);
+    saveWatchesList([]);
+  }, []);
+
+  const navigateToDebugLocation = useCallback(
+    async (filePath: string, line: number, fallbackTitle?: string) => {
+      if (!filePath) return;
+      const key = normFileKey(filePath);
+      const existingTab = tabsRef.current.find(
+        (t) =>
+          (t.kind === 'bsl' && normFileKey(t.filePath) === key) ||
+          (t.kind === 'form' && t.modulePath && normFileKey(t.modulePath) === key)
+      );
+      if (existingTab) {
+        setActiveTabId(existingTab.id);
+        if (existingTab.kind === 'form') {
+          setFormSubViews((p) => ({ ...p, [existingTab.id]: 'module' }));
+        }
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === existingTab.id ? { ...t, scrollToLine: line + Math.random() * 0.0001 } : t
+          )
+        );
+        return;
+      }
+      const title = buildModuleTitleForFile(filePath, fallbackTitle);
+      await openBslFile(filePath, title, filePath, false, line);
+    },
+    [buildModuleTitleForFile, openBslFile]
+  );
+
+  const handleStartDebug = useCallback(
+    async (launchClient = true) => {
+      const mode = oneCSettings.debugMode ?? 'auto';
+      if ((mode === 'auto' || launchClient) && !oneCSettings.platformExePath) {
+        setSettingsOpen(true);
+        addLog('warn', 'Сначала укажите путь к 1cv8.exe и информационной базе в Настройках 1С.');
+        return;
+      }
+      setLeftActivity('debug');
+      let toLoad =
+        launchClient && oneCSettings.autoLoadToDbBeforeRun
+          ? Object.values(dirtyExtensionsRef.current)
+          : [];
+      const taskKey = 'debug-start';
+      const taskTitle =
+        toLoad.length > 0
+          ? `Обновление расширений (${toLoad.map((e) => e.name).join(', ')}) и запуск отладки...`
+          : launchClient
+            ? 'Запуск отладки 1С (dbgs + 1С:Предприятие)...'
+            : 'Подключение к серверу отладки...';
+      beginTask(taskKey, taskTitle);
+      let ok = false;
+      let msg = 'Отладка запущена';
+      try {
+        if (toLoad.length) {
+          const queue = dirtyExtensionsRef.current;
+          const missing = await missingExtensionKeys(queue);
+          if (missing.length) {
+            toLoad = toLoad.filter((ext) => !missing.some((k) => queue[k] === ext));
+          }
+        }
+        if (projectRef.current?.sourceSets) {
+          await window.ideApi.debugSetSourceSets(projectRef.current.sourceSets);
+        }
+        const res = await window.ideApi.debugStart({
+          settings: oneCSettings,
+          breakpoints: breakpointsRef.current,
+          launchClient,
+          breakOnError: debugSessionRef.current.breakOnError,
+          changedExtensions: toLoad,
+        });
+        ok = res.ok;
+        msg = res.message;
+        if (res.ok) {
+          if (res.loadedExtensions && res.loadedExtensions.length > 0 && toLoad.length > 0) {
+            recordExtLoadedNow(toLoad.map((e) => e.sourcePath));
+            setDirtyExtensions((prev) => {
+              const copy = { ...prev };
+              for (const e of toLoad) {
+                delete copy[normExtKey(e.sourcePath)];
+              }
+              return copy;
+            });
+          }
+          addLog('info', res.message);
+        } else {
+          setBottomOpen(true);
+          setBottomTab('debug');
+          addLog('error', `${res.message}${res.log ? `\n${res.log}` : ''}`);
+        }
+      } catch (err) {
+        msg = String(err);
+        addLog('error', msg);
+      } finally {
+        endTask(taskKey, ok, msg);
+      }
+    },
+    [oneCSettings, addLog, beginTask, endTask]
+  );
+
+  const handleStopDebug = useCallback(async () => {
+    await window.ideApi.debugStop();
+    setLocalVariables([]);
+  }, []);
+
+  const handleRestartDebug = useCallback(async () => {
+    await window.ideApi.debugStop();
+    setLocalVariables([]);
+    await handleStartDebug(true);
+  }, [handleStartDebug]);
+
+  const handleDebugStep = useCallback(async (action: 'Continue' | 'Step' | 'StepIn' | 'StepOut') => {
+    await window.ideApi.debugStep(action, debugSessionRef.current.activeTargetId ?? undefined);
+  }, []);
+
+  const handleDebugPause = useCallback(async () => {
+    await window.ideApi.debugPause();
+  }, []);
+
+  const handleSelectStackFrame = useCallback(
+    async (targetId: string, frame: DebugStackFrame) => {
+      await window.ideApi.debugSelectFrame(targetId, frame.level);
+      if (frame.filePath) {
+        await navigateToDebugLocation(frame.filePath, frame.line, frame.moduleName);
+      }
+      await refreshLocalVariables(targetId, frame.level);
+      await refreshWatches(targetId, frame.level);
+    },
+    [navigateToDebugLocation, refreshLocalVariables, refreshWatches]
+  );
+
+  const handleJumpToBreakpoint = useCallback(
+    async (bp: DebugBreakpoint) => {
+      await navigateToDebugLocation(bp.filePath, bp.line, bp.moduleTitle);
+    },
+    [navigateToDebugLocation]
+  );
+
+  const handleHoverDebugVariable = useCallback(
+    async (expr: string): Promise<{ typeName: string; value: string } | null> => {
+      const sess = debugSessionRef.current;
+      if (sess.status !== 'paused' || !expr.trim()) return null;
+      const res = await window.ideApi.debugEvalExpr({
+        pathSteps: [{ itemType: 'expression', expression: expr.trim() }],
+        targetId: sess.activeTargetId ?? undefined,
+        stackLevel: sess.activeFrameLevel,
+        interfaces: ['context'],
+      });
+      if (!res.ok || !res.variable || res.variable.isError) return null;
+      return { typeName: res.variable.typeName, value: res.variable.value };
+    },
+    []
+  );
+
+  useEffect(() => {
+    void window.ideApi.debugGetState().then(setDebugSession).catch(() => {});
+    const unsubState = window.ideApi.onDebugState((st) => {
+      setDebugSession(st);
+      if (st.status !== 'paused') {
+        setLocalVariables([]);
+      }
+    });
+    const unsubLog = window.ideApi.onDebugLog((entry) => {
+      setDebugLogs((prev) => [entry, ...prev].slice(0, 300));
+    });
+    const unsubStopped = window.ideApi.onDebugStopped((payload) => {
+      setLeftActivity('debug');
+      setLocalsLoading(true);
+      if (payload.frame?.filePath) {
+        void navigateToDebugLocation(payload.frame.filePath, payload.frame.line, payload.frame.moduleName);
+      }
+      void refreshLocalVariables(payload.targetId, 0, true);
+      void refreshWatches(payload.targetId, 0, true);
+    });
+    return () => {
+      unsubState();
+      unsubLog();
+      unsubStopped();
+    };
+  }, [navigateToDebugLocation, refreshLocalVariables, refreshWatches]);
+
+  const activeDebugFrame = useMemo(() => {
+    if (debugSession.status !== 'paused') return null;
+    const target =
+      debugSession.targets.find((t) => t.id === debugSession.activeTargetId) ??
+      debugSession.targets.find((t) => t.state === 'stopped');
+    if (!target || target.callStack.length === 0) return null;
+    return target.callStack[debugSession.activeFrameLevel] ?? target.callStack[0] ?? null;
+  }, [debugSession]);
+
+  const getTabBslFilePath = useCallback((tab: EditorTab | null | undefined): string | null => {
+    if (!tab) return null;
+    if (tab.kind === 'bsl') return tab.filePath;
+    if (tab.kind === 'form' && tab.modulePath) return tab.modulePath;
+    return null;
+  }, []);
 
   const handleSyntaxCheck = useCallback(async () => {
     const targetDir =
@@ -4638,15 +5309,17 @@ export const App: React.FC = () => {
   );
 
   useEffect(() => {
-    if (!configMenuOpen && !fileMenuOpen) return;
+    if (!configMenuOpen && !fileMenuOpen && !debugMenuOpen) return;
     const close = () => {
       setConfigMenuOpen(false);
       setFileMenuOpen(false);
+      setDebugMenuOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setConfigMenuOpen(false);
         setFileMenuOpen(false);
+        setDebugMenuOpen(false);
       }
     };
     window.addEventListener('click', close);
@@ -4655,7 +5328,7 @@ export const App: React.FC = () => {
       window.removeEventListener('click', close);
       window.removeEventListener('keydown', onKey);
     };
-  }, [configMenuOpen, fileMenuOpen]);
+  }, [configMenuOpen, fileMenuOpen, debugMenuOpen]);
 
   useEffect(() => {
     const onShortcut = (e: KeyboardEvent) => {
@@ -4674,11 +5347,55 @@ export const App: React.FC = () => {
       } else if (e.ctrlKey && e.shiftKey && e.code === 'KeyC') {
         e.preventDefault();
         setLeftActivity('tree');
+      } else if (e.key === 'F5' && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        if (debugSessionRef.current.status === 'paused') {
+          void handleDebugStep('Continue');
+        } else if (debugSessionRef.current.status === 'idle' || debugSessionRef.current.status === 'error') {
+          void handleStartDebug(true);
+        }
+      } else if (e.key === 'F5' && e.shiftKey && !e.ctrlKey && !e.altKey) {
+        if (debugSessionRef.current.status !== 'idle') {
+          e.preventDefault();
+          void handleStopDebug();
+        }
+      } else if (e.key === 'F5' && e.ctrlKey && e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        void handleRestartDebug();
+      } else if (e.key === 'F10' && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        if (debugSessionRef.current.status === 'paused') {
+          e.preventDefault();
+          void handleDebugStep('Step');
+        }
+      } else if (e.key === 'F11' && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        if (debugSessionRef.current.status === 'paused') {
+          e.preventDefault();
+          void handleDebugStep('StepIn');
+        }
+      } else if (e.key === 'F11' && e.shiftKey && !e.ctrlKey && !e.altKey) {
+        if (debugSessionRef.current.status === 'paused') {
+          e.preventDefault();
+          void handleDebugStep('StepOut');
+        }
+      } else if (e.key === 'F9' && e.altKey && !e.ctrlKey && !e.shiftKey) {
+        e.preventDefault();
+        setBreakpointsModalOpen((o) => !o);
+      } else if (e.key === 'F9' && e.shiftKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        setEvaluateModal({ open: true, expr: '' });
       }
     };
     window.addEventListener('keydown', onShortcut);
     return () => window.removeEventListener('keydown', onShortcut);
-  }, [activeTabId, handleMainConfigAction, handleSaveTab]);
+  }, [
+    activeTabId,
+    handleMainConfigAction,
+    handleSaveTab,
+    handleStartDebug,
+    handleStopDebug,
+    handleRestartDebug,
+    handleDebugStep,
+  ]);
 
   const startResizeBottom = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
@@ -4702,6 +5419,60 @@ export const App: React.FC = () => {
     ? activeTab.formModel?.attributes.find(a => a.uid === listEditor.uid) : undefined;
   const list = listAttr?.dynamicList;
   const listLocked = propertyTarget?.source !== 'form' || propertyTarget.readOnly || listAttr?.fromBase;
+
+  if (startupMode !== 'editor') {
+    return (
+      <div className={`launcher-shell ${themeMode === 'light' ? 'theme-light' : 'theme-dark'}`}>
+        {startupMode === 'launcher' && (
+          <ProjectPickerModal
+            open={true}
+            standalone={true}
+            hasActiveProject={false}
+            recentProjects={recentProjects}
+            autoOpenLast={autoOpenLastProject}
+            onToggleAutoOpenLast={(next) => {
+              setAutoOpenLastProject(next);
+              try {
+                localStorage.setItem(STARTUP_AUTO_OPEN_KEY, next ? '1' : '0');
+              } catch {
+                // ignore
+              }
+            }}
+            onPickFolder={() => {
+              void (async () => {
+                const dir = await window.ideApi.pickProjectFolder();
+                if (dir) {
+                  await window.ideApi.setWindowMode('editor').catch(() => {});
+                  setStartupMode('editor');
+                  await loadProjectPath(dir);
+                }
+              })();
+            }}
+            onOpenRecent={(projectPath) => {
+              void (async () => {
+                await window.ideApi.setWindowMode('editor').catch(() => {});
+                setStartupMode('editor');
+                await loadProjectPath(projectPath);
+              })();
+            }}
+            onRemoveRecent={(projectPath) => {
+              setRecentProjects((prev) => {
+                const norm = projectPath.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+                const next = prev.filter((x) => x.path.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase() !== norm);
+                saveRecentProjects(next);
+                return next;
+              });
+            }}
+            onClose={() => {
+              void window.ideApi.setWindowMode('editor').catch(() => {});
+              setStartupMode('editor');
+            }}
+          />
+        )}
+        <WindowResizeGrip />
+      </div>
+    );
+  }
 
   return (
     <div className={`ide-shell ${themeMode === 'light' ? 'theme-light' : 'theme-dark'}`}>
@@ -4789,6 +5560,16 @@ export const App: React.FC = () => {
             </button>
             {fileMenuOpen && (
               <div className="onec-ctx-menu onec-ctx-drop cfg-top-menu">
+                <div
+                  className="onec-ctx-item"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    setProjectPickerOpen(true);
+                  }}
+                >
+                  <FolderOpen size={13} />
+                  <span>Выбрать проект...</span>
+                </div>
                 <div
                   className="onec-ctx-item"
                   onClick={() => {
@@ -4988,7 +5769,270 @@ export const App: React.FC = () => {
               </div>
             )}
           </div>
-          <button onClick={() => handleLaunchOneC('debug')}>Отладка</button>
+          <div className="menu-dropdown-wrap" onClick={(e) => e.stopPropagation()}>
+            <button
+              className={debugMenuOpen ? 'active' : ''}
+              onClick={() => {
+                setFileMenuOpen(false);
+                setConfigMenuOpen(false);
+                setDebugMenuOpen((o) => !o);
+              }}
+            >
+              Отладка
+            </button>
+            {debugMenuOpen && (() => {
+              const isActive = debugSession.status === 'running' || debugSession.status === 'paused';
+              const isPaused = debugSession.status === 'paused';
+              const curBsl = getTabBslFilePath(activeTab);
+              const anyBpEnabled = breakpoints.some((b) => b.enabled);
+              return (
+                <div className="onec-ctx-menu onec-ctx-drop cfg-top-menu">
+                  <div
+                    className="onec-ctx-item"
+                    onClick={() => {
+                      setDebugMenuOpen(false);
+                      if (isPaused) void handleDebugStep('Continue');
+                      else void handleStartDebug(true);
+                    }}
+                  >
+                    <Play size={13} color="#16a34a" />
+                    <span>{isPaused ? 'Продолжить отладку' : 'Начать отладку'}</span>
+                    <span className="onec-ctx-key">F5</span>
+                  </div>
+                  <div
+                    className="onec-ctx-item"
+                    onClick={() => {
+                      setDebugMenuOpen(false);
+                      void handleStartDebug(false);
+                    }}
+                  >
+                    <Link2 size={13} />
+                    <span>Подключиться к серверу отладки</span>
+                  </div>
+                  <div
+                    className={`onec-ctx-item ${!isActive ? 'disabled' : ''}`}
+                    onClick={() => {
+                      if (!isActive) return;
+                      setDebugMenuOpen(false);
+                      void handleRestartDebug();
+                    }}
+                  >
+                    <RotateCw size={13} />
+                    <span>Перезапустить отладку</span>
+                    <span className="onec-ctx-key">Ctrl+Shift+F5</span>
+                  </div>
+                  <div
+                    className={`onec-ctx-item ${!isActive ? 'disabled' : ''}`}
+                    onClick={() => {
+                      if (!isActive) return;
+                      setDebugMenuOpen(false);
+                      void handleStopDebug();
+                    }}
+                  >
+                    <Square size={12} color="#dc2626" />
+                    <span>Завершить отладку</span>
+                    <span className="onec-ctx-key">Shift+F5</span>
+                  </div>
+                  <div
+                    className={`onec-ctx-item ${debugSession.status !== 'running' ? 'disabled' : ''}`}
+                    onClick={() => {
+                      if (debugSession.status !== 'running') return;
+                      setDebugMenuOpen(false);
+                      void handleDebugPause();
+                    }}
+                  >
+                    <Pause size={13} />
+                    <span>Остановить (Пауза)</span>
+                  </div>
+                  <div
+                    className="onec-ctx-item"
+                    onClick={() => {
+                      setDebugMenuOpen(false);
+                      void window.ideApi.debugSetBreakOnError({
+                        ...debugSession.breakOnError,
+                        stopOnErrors: !debugSession.breakOnError.stopOnErrors,
+                      });
+                    }}
+                  >
+                    <AlertOctagon size={13} color={debugSession.breakOnError.stopOnErrors ? '#eab308' : undefined} />
+                    <span>
+                      Остановка по ошибке {debugSession.breakOnError.stopOnErrors ? '(ВКЛ)' : '(ВЫКЛ)'}
+                    </span>
+                  </div>
+                  <div className="onec-ctx-sep" />
+                  <div
+                    className={`onec-ctx-item ${!isPaused ? 'disabled' : ''}`}
+                    onClick={() => {
+                      if (!isPaused) return;
+                      setDebugMenuOpen(false);
+                      void handleDebugStep('StepIn');
+                    }}
+                  >
+                    <ArrowDownToLine size={13} />
+                    <span>Шагнуть в</span>
+                    <span className="onec-ctx-key">F11</span>
+                  </div>
+                  <div
+                    className={`onec-ctx-item ${!isPaused ? 'disabled' : ''}`}
+                    onClick={() => {
+                      if (!isPaused) return;
+                      setDebugMenuOpen(false);
+                      void handleDebugStep('Step');
+                    }}
+                  >
+                    <CornerDownRight size={13} />
+                    <span>Шагнуть через</span>
+                    <span className="onec-ctx-key">F10</span>
+                  </div>
+                  <div
+                    className={`onec-ctx-item ${!isPaused ? 'disabled' : ''}`}
+                    onClick={() => {
+                      if (!isPaused) return;
+                      setDebugMenuOpen(false);
+                      void handleDebugStep('StepOut');
+                    }}
+                  >
+                    <ArrowUpFromLine size={13} />
+                    <span>Шагнуть из</span>
+                    <span className="onec-ctx-key">Shift+F11</span>
+                  </div>
+                  <div
+                    className={`onec-ctx-item ${!isPaused || !curBsl ? 'disabled' : ''}`}
+                    onClick={() => {
+                      if (!isPaused || !curBsl) return;
+                      setDebugMenuOpen(false);
+                      void window.ideApi.debugRunToCursor(
+                        curBsl,
+                        cursorPos.line,
+                        debugSession.activeTargetId ?? undefined
+                      );
+                    }}
+                  >
+                    <span>Идти до курсора</span>
+                    <span className="onec-ctx-key">Shift+F10</span>
+                  </div>
+                  <div
+                    className={`onec-ctx-item ${!activeDebugFrame?.filePath ? 'disabled' : ''}`}
+                    onClick={() => {
+                      if (!activeDebugFrame?.filePath) return;
+                      setDebugMenuOpen(false);
+                      void navigateToDebugLocation(
+                        activeDebugFrame.filePath,
+                        activeDebugFrame.line,
+                        activeDebugFrame.moduleName
+                      );
+                    }}
+                  >
+                    <span>Показать текущую строку</span>
+                  </div>
+                  <div className="onec-ctx-sep" />
+                  <div
+                    className={`onec-ctx-item ${!curBsl ? 'disabled' : ''}`}
+                    onClick={() => {
+                      if (!curBsl || !activeTab) return;
+                      setDebugMenuOpen(false);
+                      const lineText = activeTab.content.split(/\r?\n/)[cursorPos.line - 1]?.trim();
+                      toggleBreakpointAt(curBsl, activeTab.title, cursorPos.line, lineText);
+                    }}
+                  >
+                    <span>Точка останова</span>
+                    <span className="onec-ctx-key">F9</span>
+                  </div>
+                  <div
+                    className={`onec-ctx-item ${!curBsl ? 'disabled' : ''}`}
+                    onClick={() => {
+                      if (!curBsl || !activeTab) return;
+                      setDebugMenuOpen(false);
+                      const lineText = activeTab.content.split(/\r?\n/)[cursorPos.line - 1]?.trim();
+                      openEditBreakpointAt(curBsl, activeTab.title, cursorPos.line, lineText);
+                    }}
+                  >
+                    <span>Точка останова с условием...</span>
+                    <span className="onec-ctx-key">Ctrl+F9</span>
+                  </div>
+                  <div
+                    className={`onec-ctx-item ${!curBsl ? 'disabled' : ''}`}
+                    onClick={() => {
+                      if (!curBsl) return;
+                      setDebugMenuOpen(false);
+                      toggleBreakpointEnabledAt(curBsl, cursorPos.line);
+                    }}
+                  >
+                    <span>Включить/отключить точку останова</span>
+                    <span className="onec-ctx-key">Ctrl+Shift+F9</span>
+                  </div>
+                  <div
+                    className="onec-ctx-item"
+                    onClick={() => {
+                      setDebugMenuOpen(false);
+                      setBreakpointsModalOpen(true);
+                    }}
+                  >
+                    <ListChecks size={13} />
+                    <span>Список точек останова ({breakpoints.length})...</span>
+                    <span className="onec-ctx-key">Alt+F9</span>
+                  </div>
+                  <div
+                    className={`onec-ctx-item ${breakpoints.length === 0 ? 'disabled' : ''}`}
+                    onClick={() => {
+                      if (breakpoints.length === 0) return;
+                      setDebugMenuOpen(false);
+                      toggleBreakpointsEnabledMany(
+                        breakpoints.map((b) => b.id),
+                        !anyBpEnabled
+                      );
+                    }}
+                  >
+                    <EyeOff size={13} />
+                    <span>{anyBpEnabled ? 'Отключить все точки останова' : 'Включить все точки останова'}</span>
+                  </div>
+                  <div
+                    className={`onec-ctx-item ${breakpoints.length === 0 ? 'disabled' : ''}`}
+                    onClick={() => {
+                      if (breakpoints.length === 0) return;
+                      setDebugMenuOpen(false);
+                      removeBreakpointsMany(breakpoints.map((b) => b.id));
+                    }}
+                  >
+                    <Trash2 size={13} color="#dc2626" />
+                    <span>Удалить все точки останова</span>
+                  </div>
+                  <div className="onec-ctx-sep" />
+                  <div
+                    className="onec-ctx-item"
+                    onClick={() => {
+                      setDebugMenuOpen(false);
+                      setEvaluateModal({ open: true, expr: '' });
+                    }}
+                  >
+                    <Calculator size={13} />
+                    <span>Вычислить выражение...</span>
+                    <span className="onec-ctx-key">Shift+F9</span>
+                  </div>
+                  <div
+                    className="onec-ctx-item"
+                    onClick={() => {
+                      setDebugMenuOpen(false);
+                      setLeftActivity('debug');
+                    }}
+                  >
+                    <Bug size={13} />
+                    <span>Панель отладки (Переменные / Табло / Стек)</span>
+                  </div>
+                  <div
+                    className="onec-ctx-item"
+                    onClick={() => {
+                      setDebugMenuOpen(false);
+                      setDebugSettingsOpen(true);
+                    }}
+                  >
+                    <Settings size={13} />
+                    <span>Настройки отладки...</span>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
           <button onClick={() => setSettingsOpen(true)}>Настройки 1С</button>
           <button onClick={() => setBottomOpen((o) => !o)}>Окна</button>
           <button onClick={openReleasesTab}>Обновления</button>
@@ -5034,10 +6078,24 @@ export const App: React.FC = () => {
             <Play size={15} strokeWidth={2} className="ij-run-icon" />
           </button>
           <button
-            className="tb-btn tb-debug"
+            className={`tb-btn tb-debug ${debugSession.status === 'running' || debugSession.status === 'paused' ? 'active-debug' : ''}`}
             disabled={Boolean(busyTask)}
-            onClick={() => handleLaunchOneC('debug')}
-            data-tip="Отладка (/Debug)"
+            onClick={() => {
+              if (debugSession.status === 'paused') {
+                void handleDebugStep('Continue');
+              } else if (debugSession.status === 'running') {
+                setLeftActivity('debug');
+              } else {
+                void handleStartDebug(true);
+              }
+            }}
+            data-tip={
+              debugSession.status === 'paused'
+                ? 'Продолжить отладку (F5)'
+                : debugSession.status === 'running'
+                  ? 'Открыть панель отладки'
+                  : 'Начать отладку (F5)'
+            }
             aria-label="Отладка"
           >
             <Bug size={15} strokeWidth={1.85} className="ij-debug-icon" />
@@ -5164,6 +6222,21 @@ export const App: React.FC = () => {
             )}
           </button>
           <button
+            className={`act-btn ${leftActivity === 'debug' ? 'active' : ''}`}
+            onClick={() => setLeftActivity('debug')}
+            data-tip="Отладка и точки останова"
+            aria-label="Отладка"
+          >
+            <Bug size={17} strokeWidth={1.8} />
+            {(debugSession.status === 'running' || debugSession.status === 'paused') ? (
+              <span
+                className={`act-debug-dot ${debugSession.status === 'paused' ? 'amber' : 'green'}`}
+              />
+            ) : breakpoints.length > 0 ? (
+              <span className="act-badge">{breakpoints.length}</span>
+            ) : null}
+          </button>
+          <button
             className={`act-btn ${activeTab?.kind === 'extensions' ? 'active' : ''}`}
             onClick={openExtensionsTab}
             data-tip="Расширения конфигурации"
@@ -5260,6 +6333,46 @@ export const App: React.FC = () => {
               onAcceptAllAgentChanges={handleAcceptAllAgentChanges}
               onRevertAllAgentChanges={() => void handleRevertAllAgentChanges()}
             />
+          ) : leftActivity === 'debug' ? (
+            <DebugSidebar
+              session={debugSession}
+              breakpoints={breakpoints}
+              localVariables={localVariables}
+              localsLoading={localsLoading}
+              watches={watches}
+              onStartDebug={(launch) => void handleStartDebug(launch)}
+              onStopDebug={() => void handleStopDebug()}
+              onOpenSettings={() => setDebugSettingsOpen(true)}
+              onOpenBreakpointsModal={() => setBreakpointsModalOpen(true)}
+              onOpenEvaluateModal={(expr) => setEvaluateModal({ open: true, expr: expr || '' })}
+              onToggleBreakOnError={(next: DebugBreakOnErrorSettings) =>
+                void window.ideApi.debugSetBreakOnError(next)
+              }
+              onRefreshLocals={() => void refreshLocalVariables()}
+              onAddWatch={handleAddWatch}
+              onRemoveWatch={handleRemoveWatch}
+              onClearWatches={handleClearWatches}
+              onRefreshWatches={() => void refreshWatches()}
+              onSelectStackFrame={(tid, frame) => void handleSelectStackFrame(tid, frame)}
+              onAttachTarget={(tid, att) => void window.ideApi.debugAttachTarget(tid, att)}
+              onTerminateTarget={(tid) => void window.ideApi.debugTerminateTarget(tid)}
+              onJumpToBreakpoint={(bp) => void handleJumpToBreakpoint(bp)}
+              onToggleBreakpointEnabled={(id) => {
+                const bp = breakpoints.find((b) => b.id === id);
+                if (bp) toggleBreakpointsEnabledMany([id], !bp.enabled);
+              }}
+              onEditBreakpoint={(bp) => setEditingBreakpoint(bp)}
+              onRemoveBreakpoint={(id) => removeBreakpointsMany([id])}
+              onToggleModuleBreakpoints={toggleModuleBreakpoints}
+              onRemoveModuleBreakpoints={removeModuleBreakpoints}
+              onToggleAllBreakpoints={(enable) =>
+                toggleBreakpointsEnabledMany(
+                  breakpoints.map((b) => b.id),
+                  enable
+                )
+              }
+              onRemoveAllBreakpoints={() => removeBreakpointsMany(breakpoints.map((b) => b.id))}
+            />
           ) : (
             <div className="sidebar-column">
               <div className="sidebar-header">
@@ -5309,6 +6422,17 @@ export const App: React.FC = () => {
 
         <div className="center-area">
           <div className={`editor-stage ${splitTab ? 'is-split' : ''}`} ref={editorStageRef}>
+            <DebugToolbar
+              session={debugSession}
+              onContinue={() => void handleDebugStep('Continue')}
+              onPause={() => void handleDebugPause()}
+              onStepOver={() => void handleDebugStep('Step')}
+              onStepInto={() => void handleDebugStep('StepIn')}
+              onStepOut={() => void handleDebugStep('StepOut')}
+              onRestart={() => void handleRestartDebug()}
+              onStop={() => void handleStopDebug()}
+              onEvaluate={() => setEvaluateModal({ open: true, expr: '' })}
+            />
             <div
               className="editor-pane-primary"
               style={splitTab ? { width: `${splitRatio * 100}%`, flex: 'none' } : { flex: 1 }}
@@ -5714,6 +6838,43 @@ export const App: React.FC = () => {
                   setRightTab('properties');
                   toggleRightPanel(false);
                 }}
+                breakpoints={
+                  activeTab.modulePath
+                    ? breakpoints.filter((b) => normFileKey(b.filePath) === normFileKey(activeTab.modulePath!))
+                    : []
+                }
+                activeDebugLine={
+                  activeDebugFrame?.filePath &&
+                  activeTab.modulePath &&
+                  normFileKey(activeDebugFrame.filePath) === normFileKey(activeTab.modulePath)
+                    ? activeDebugFrame.line
+                    : null
+                }
+                isTopDebugFrame={debugSession.activeFrameLevel === 0}
+                isDebugPaused={debugSession.status === 'paused'}
+                onToggleBreakpoint={(line, preview) =>
+                  activeTab.modulePath && toggleBreakpointAt(activeTab.modulePath, activeTab.title, line, preview)
+                }
+                onToggleBreakpointEnabled={(line) =>
+                  activeTab.modulePath && toggleBreakpointEnabledAt(activeTab.modulePath, line)
+                }
+                onEditBreakpoint={(line, preview) =>
+                  activeTab.modulePath && openEditBreakpointAt(activeTab.modulePath, activeTab.title, line, preview)
+                }
+                onRemoveBreakpoint={(line) =>
+                  activeTab.modulePath && removeBreakpointAt(activeTab.modulePath, line)
+                }
+                onRunToCursor={(line) =>
+                  activeTab.modulePath &&
+                  void window.ideApi.debugRunToCursor(
+                    activeTab.modulePath,
+                    line,
+                    debugSession.activeTargetId ?? undefined
+                  )
+                }
+                onEvaluateExpression={(expr) => setEvaluateModal({ open: true, expr })}
+                onAddWatch={handleAddWatch}
+                onHoverDebugVariable={handleHoverDebugVariable}
               />
             ) : activeTab.kind === 'text' && isSpreadsheetXml(activeTab.content) ? (
               <SpreadsheetViewer
@@ -5816,6 +6977,38 @@ export const App: React.FC = () => {
                     prev.map((t) => (t.id === activeTab.id ? { ...t, externalConflictContent: null } : t))
                   );
                 }}
+                breakpoints={
+                  activeTab.kind === 'bsl'
+                    ? breakpoints.filter((b) => normFileKey(b.filePath) === normFileKey(activeTab.filePath))
+                    : []
+                }
+                activeDebugLine={
+                  activeTab.kind === 'bsl' &&
+                  activeDebugFrame?.filePath &&
+                  normFileKey(activeDebugFrame.filePath) === normFileKey(activeTab.filePath)
+                    ? activeDebugFrame.line
+                    : null
+                }
+                isTopDebugFrame={debugSession.activeFrameLevel === 0}
+                isDebugPaused={debugSession.status === 'paused'}
+                onToggleBreakpoint={(line, preview) =>
+                  toggleBreakpointAt(activeTab.filePath, activeTab.title, line, preview)
+                }
+                onToggleBreakpointEnabled={(line) => toggleBreakpointEnabledAt(activeTab.filePath, line)}
+                onEditBreakpoint={(line, preview) =>
+                  openEditBreakpointAt(activeTab.filePath, activeTab.title, line, preview)
+                }
+                onRemoveBreakpoint={(line) => removeBreakpointAt(activeTab.filePath, line)}
+                onRunToCursor={(line) =>
+                  void window.ideApi.debugRunToCursor(
+                    activeTab.filePath,
+                    line,
+                    debugSession.activeTargetId ?? undefined
+                  )
+                }
+                onEvaluateExpression={(expr) => setEvaluateModal({ open: true, expr })}
+                onAddWatch={handleAddWatch}
+                onHoverDebugVariable={handleHoverDebugVariable}
               />
             )}
               </div>
@@ -5978,6 +7171,38 @@ export const App: React.FC = () => {
                         externalChanged={Boolean(splitTab.externalChanged)}
                         onAcceptExternalDiff={() => handleAcceptAgentChange(splitTab.filePath)}
                         onRevertExternalDiff={() => void handleRevertAgentChange(splitTab.filePath)}
+                        breakpoints={
+                          splitTab.kind === 'bsl'
+                            ? breakpoints.filter((b) => normFileKey(b.filePath) === normFileKey(splitTab.filePath))
+                            : []
+                        }
+                        activeDebugLine={
+                          splitTab.kind === 'bsl' &&
+                          activeDebugFrame?.filePath &&
+                          normFileKey(activeDebugFrame.filePath) === normFileKey(splitTab.filePath)
+                            ? activeDebugFrame.line
+                            : null
+                        }
+                        isTopDebugFrame={debugSession.activeFrameLevel === 0}
+                        isDebugPaused={debugSession.status === 'paused'}
+                        onToggleBreakpoint={(line, preview) =>
+                          toggleBreakpointAt(splitTab.filePath, splitTab.title, line, preview)
+                        }
+                        onToggleBreakpointEnabled={(line) => toggleBreakpointEnabledAt(splitTab.filePath, line)}
+                        onEditBreakpoint={(line, preview) =>
+                          openEditBreakpointAt(splitTab.filePath, splitTab.title, line, preview)
+                        }
+                        onRemoveBreakpoint={(line) => removeBreakpointAt(splitTab.filePath, line)}
+                        onRunToCursor={(line) =>
+                          void window.ideApi.debugRunToCursor(
+                            splitTab.filePath,
+                            line,
+                            debugSession.activeTargetId ?? undefined
+                          )
+                        }
+                        onEvaluateExpression={(expr) => setEvaluateModal({ open: true, expr })}
+                        onAddWatch={handleAddWatch}
+                        onHoverDebugVariable={handleHoverDebugVariable}
                       />
                     ) : (
                       <div className="panel-empty muted">
@@ -6003,12 +7228,13 @@ export const App: React.FC = () => {
                   const allBottomTabs = [
                     { id: 'problems' as const, label: 'Проблемы', count: totalProblemsCount, estWidth: 108 },
                     { id: 'logs' as const, label: 'Служебные сообщения', count: logs.length, estWidth: 192 },
+                    { id: 'debug' as const, label: 'Протокол отладки', count: debugLogs.length, estWidth: 165 },
                     { id: 'search' as const, label: 'Результаты поиска', count: codeResults.length, estWidth: 170 },
                   ];
                   const actionsReserve = 215;
                   const avail = Math.max(0, bottomTabsWidth - actionsReserve);
                   const totalNeeded = allBottomTabs.reduce((acc, t) => acc + t.estWidth, 0);
-                  let visibleIds: Set<'problems' | 'logs' | 'search'>;
+                  let visibleIds: Set<'problems' | 'logs' | 'search' | 'debug'>;
                   if (totalNeeded <= avail) {
                     visibleIds = new Set(allBottomTabs.map((t) => t.id));
                   } else {
@@ -6211,6 +7437,35 @@ export const App: React.FC = () => {
                         </span>
                       </div>
                     ))}
+                  </div>
+                )}
+
+                {bottomTab === 'debug' && (
+                  <div className="bottom-list">
+                    {debugLogs.length === 0 ? (
+                      <div className="muted-inline">Событий отладки пока нет. Нажмите F5 для запуска отладки.</div>
+                    ) : (
+                      debugLogs.map((l, idx) => (
+                        <div key={`${l.time}_${idx}`} className="bottom-row">
+                          <Bug size={12} className="muted-icon" />
+                          <span className="muted-inline">[{l.time}]</span>
+                          <span
+                            className={
+                              l.level === 'error'
+                                ? 'accent-red'
+                                : l.level === 'warn'
+                                  ? 'accent-yellow'
+                                  : l.level === 'proto'
+                                    ? 'muted-inline'
+                                    : ''
+                            }
+                            style={{ whiteSpace: 'pre-wrap' }}
+                          >
+                            {l.message}
+                          </span>
+                        </div>
+                      ))
+                    )}
                   </div>
                 )}
 
@@ -6485,7 +7740,77 @@ export const App: React.FC = () => {
         onSave={saveSettings}
       />
 
+      <DebugSettingsModal
+        open={debugSettingsOpen}
+        settings={oneCSettings}
+        onClose={() => setDebugSettingsOpen(false)}
+        onSave={saveSettings}
+      />
+
+      <WindowResizeGrip />
+
+      <ProjectPickerModal
+        open={projectPickerOpen}
+        hasActiveProject={Boolean(project)}
+        recentProjects={recentProjects}
+        autoOpenLast={autoOpenLastProject}
+        onToggleAutoOpenLast={(next) => {
+          setAutoOpenLastProject(next);
+          try {
+            localStorage.setItem(STARTUP_AUTO_OPEN_KEY, next ? '1' : '0');
+          } catch {
+            // ignore
+          }
+        }}
+        onPickFolder={() => {
+          void (async () => {
+            const dir = await window.ideApi.pickProjectFolder();
+            if (dir) {
+              setProjectPickerOpen(false);
+              await loadProjectPath(dir);
+            }
+          })();
+        }}
+        onOpenRecent={(projectPath) => {
+          setProjectPickerOpen(false);
+          void loadProjectPath(projectPath);
+        }}
+        onRemoveRecent={(projectPath) => {
+          setRecentProjects((prev) => {
+            const norm = projectPath.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+            const next = prev.filter((x) => x.path.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase() !== norm);
+            saveRecentProjects(next);
+            return next;
+          });
+        }}
+        onClose={() => setProjectPickerOpen(false)}
+      />
+
       <UpdateModal info={updateInfo} onClose={() => setUpdateInfo(null)} />
+
+      <BreakpointsModal
+        open={breakpointsModalOpen}
+        breakpoints={breakpoints}
+        onClose={() => setBreakpointsModalOpen(false)}
+        onJump={(bp) => void handleJumpToBreakpoint(bp)}
+        onToggleEnabledMany={toggleBreakpointsEnabledMany}
+        onRemoveMany={removeBreakpointsMany}
+        onEditBreakpoint={(bp) => setEditingBreakpoint(bp)}
+      />
+
+      <BreakpointConditionModal
+        breakpoint={editingBreakpoint}
+        onClose={() => setEditingBreakpoint(null)}
+        onSave={saveEditedBreakpoint}
+      />
+
+      <DebugEvaluateModal
+        open={evaluateModal.open}
+        initialExpression={evaluateModal.expr}
+        session={debugSession}
+        onClose={() => setEvaluateModal({ open: false, expr: '' })}
+        onAddWatch={handleAddWatch}
+      />
 
       <FormWizardModal
         open={Boolean(formWizardCtx)}

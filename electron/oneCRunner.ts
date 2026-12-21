@@ -243,6 +243,58 @@ function loadAndUpdateExtension(exe: string, connArgs: string[], dir: string, na
   ]);
 }
 
+export async function loadDirtyExtensionsBeforeDebug(
+  settings: OneCSettings,
+  changedExtensions?: { name: string; sourcePath: string }[]
+): Promise<{ ok: boolean; loadedNames: string[]; message: string; log?: string }> {
+  if (!settings.autoLoadToDbBeforeRun) {
+    return { ok: true, loadedNames: [], message: '' };
+  }
+  const targets =
+    changedExtensions !== undefined
+      ? changedExtensions.filter((e) => e.name.trim() && e.sourcePath.trim() && fs.existsSync(e.sourcePath.trim()))
+      : settings.extensionName.trim() &&
+          settings.extensionSourcePath.trim() &&
+          fs.existsSync(settings.extensionSourcePath.trim())
+        ? [{ name: settings.extensionName.trim(), sourcePath: settings.extensionSourcePath.trim() }]
+        : [];
+  if (targets.length === 0) {
+    return { ok: true, loadedNames: [], message: '' };
+  }
+  try {
+    const exe = validatePlatformExe(settings);
+    const connArgs = buildConnectionArgs(settings);
+    const loadedNames: string[] = [];
+    const logs: string[] = [];
+    for (const ext of targets) {
+      const extName = ext.name.trim();
+      const res = await loadAndUpdateExtension(exe, connArgs, ext.sourcePath.trim(), extName);
+      if (res.logText) logs.push(`[${extName} — загрузка XML и обновление БД]\n${res.logText}`);
+      if (res.code !== 0) {
+        return {
+          ok: false,
+          loadedNames,
+          message: `Ошибка загрузки XML или обновления БД для расширения «${extName}»`,
+          log: logs.join('\n\n'),
+        };
+      }
+      loadedNames.push(extName);
+    }
+    return {
+      ok: true,
+      loadedNames,
+      message: `Обновлены расширения: ${loadedNames.join(', ')}`,
+      log: logs.join('\n\n') || undefined,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      loadedNames: [],
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 export async function launchOneCEnterprise(
   settings: OneCSettings,
   mode: 'enterprise' | 'debug' | 'designer',

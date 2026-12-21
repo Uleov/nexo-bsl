@@ -688,6 +688,120 @@ export interface OneCSettings {
   autoBuildCfeOnSave: boolean;
   autoLoadToDbBeforeRun: boolean;
   extraArgs: string;
+  debugMode?: 'auto' | 'external';
+  debuggerUrl?: string;
+  debugPort?: number;
+  debugInfoBaseAlias?: string;
+  debugPassword?: string;
+  debugAutoAttachTypes?: string[];
+  debugUseThinClient?: boolean;
+}
+
+export interface DebugBreakpoint {
+  id: string;
+  filePath: string;
+  moduleTitle: string;
+  line: number;
+  enabled: boolean;
+  condition?: string;
+  hitCount?: number;
+  hitCountVariant?: number;
+  codePreview?: string;
+  temp?: boolean;
+}
+
+export interface DebugCalcPathStep {
+  itemType: 'expression' | 'property' | 'index';
+  expression?: string;
+  property?: string;
+  index?: number;
+}
+
+export interface DebugVariable {
+  name: string;
+  typeName: string;
+  value: string;
+  expandable: boolean;
+  isError?: boolean;
+  isContext?: boolean;
+  isCollection?: boolean;
+  isEnum?: boolean;
+  isWritable?: boolean;
+  collectionSize?: number;
+  path: DebugCalcPathStep[];
+  children?: DebugVariable[];
+}
+
+export interface DebugStackFrame {
+  level: number;
+  line: number;
+  presentation: string;
+  methodName: string;
+  moduleName: string;
+  objectId: string;
+  propertyId: string;
+  extensionName?: string;
+  moduleType?: string;
+  version?: string;
+  filePath?: string;
+}
+
+export interface DebugTargetInfo {
+  id: string;
+  seanceId: string;
+  seanceNo: number;
+  infoBaseAlias: string;
+  userName: string;
+  targetType: string;
+  targetTypeLabel: string;
+  attached: boolean;
+  state: 'running' | 'stopped' | 'terminated' | 'unknown';
+  callStack: DebugStackFrame[];
+}
+
+export interface DebugBreakOnErrorSettings {
+  stopOnErrors: boolean;
+  analyzeErrorStr: boolean;
+  patterns: { include: boolean; str: string }[];
+}
+
+export interface DebugSessionState {
+  status: 'idle' | 'starting' | 'running' | 'paused' | 'stopping' | 'error';
+  debuggerUrl: string | null;
+  infoBaseAlias: string;
+  managedDbgsPid: number | null;
+  targets: DebugTargetInfo[];
+  activeTargetId: string | null;
+  activeFrameLevel: number;
+  errorMessage?: string;
+  waitingHint?: string;
+  lastStopReason?: 'breakpoint' | 'step' | 'exception' | 'pause' | null;
+  lastExceptionText?: string;
+  breakOnError: DebugBreakOnErrorSettings;
+  autoAttachTypes: string[];
+}
+
+export interface DebugEvalResponse {
+  ok: boolean;
+  variable?: DebugVariable;
+  children?: DebugVariable[];
+  error?: string;
+  durationMs: number;
+}
+
+export interface DebugLogEvent {
+  time: string;
+  level: 'info' | 'warn' | 'error' | 'proto';
+  message: string;
+}
+
+export interface DebugWatchItem {
+  id: string;
+  expression: string;
+  variable?: DebugVariable;
+  children?: DebugVariable[];
+  error?: string;
+  loading?: boolean;
 }
 
 export interface SyntaxDiagnostic {
@@ -842,6 +956,8 @@ declare global {
       pickOpenCfeFile: () => Promise<string | null>;
       pickDirectory: (title?: string) => Promise<string | null>;
       setTitleBarTheme: (mode: 'light' | 'dark') => Promise<void>;
+      setWindowMode: (mode: 'launcher' | 'editor') => Promise<void>;
+      setWindowSize: (width: number, height: number) => Promise<void>;
       exportCfe: (settings: OneCSettings) => Promise<RunnerResult>;
       launchOneC: (
         settings: OneCSettings,
@@ -979,6 +1095,59 @@ declare global {
         cb: (payload: { percent: number; receivedBytes: number; totalBytes: number }) => void
       ) => () => void;
       onFileChanged: (cb: (payload: { filePath: string; eventType: string }) => void) => () => void;
+      debugGetState: () => Promise<DebugSessionState>;
+      debugSetSourceSets: (sourceSets: SourceSetInfo[]) => Promise<boolean>;
+      debugStart: (payload: {
+        settings: OneCSettings;
+        breakpoints: DebugBreakpoint[];
+        launchClient: boolean;
+        breakOnError?: DebugBreakOnErrorSettings;
+        changedExtensions?: { name: string; sourcePath: string }[];
+      }) => Promise<{
+        ok: boolean;
+        message: string;
+        debuggerUrl?: string;
+        loadedExtensions?: string[];
+        log?: string;
+      }>;
+      debugStop: () => Promise<boolean>;
+      debugUpdateBreakpoints: (
+        breakpoints: DebugBreakpoint[]
+      ) => Promise<{ ok: boolean; syncedCount: number; skippedCount: number }>;
+      debugStep: (action: 'Continue' | 'Step' | 'StepIn' | 'StepOut', targetId?: string) => Promise<boolean>;
+      debugPause: () => Promise<boolean>;
+      debugRunToCursor: (filePath: string, line: number, targetId?: string) => Promise<boolean>;
+      debugSetBreakOnError: (settings: DebugBreakOnErrorSettings) => Promise<boolean>;
+      debugSetAutoAttach: (types: string[]) => Promise<boolean>;
+      debugAttachTarget: (targetId: string, attach: boolean) => Promise<boolean>;
+      debugTerminateTarget: (targetId: string) => Promise<boolean>;
+      debugSelectFrame: (targetId: string, frameLevel: number) => Promise<boolean>;
+      debugEvalLocals: (
+        targetId?: string,
+        stackLevel?: number
+      ) => Promise<{ ok: boolean; variables: DebugVariable[]; error?: string }>;
+      debugEvalExpr: (params: {
+        pathSteps: DebugCalcPathStep[];
+        targetId?: string;
+        stackLevel?: number;
+        interfaces?: ('context' | 'collection' | 'enum')[];
+      }) => Promise<DebugEvalResponse>;
+      debugModifyVariable: (params: {
+        pathSteps: DebugCalcPathStep[];
+        valueExpression: string;
+        targetId?: string;
+        stackLevel?: number;
+      }) => Promise<{ ok: boolean; variable?: DebugVariable; error?: string }>;
+      onDebugState: (cb: (state: DebugSessionState) => void) => () => void;
+      onDebugLog: (cb: (entry: DebugLogEvent) => void) => () => void;
+      onDebugStopped: (
+        cb: (payload: {
+          targetId: string;
+          frame: DebugStackFrame;
+          reason: 'breakpoint' | 'step' | 'exception' | 'pause';
+          exceptionText?: string;
+        }) => void
+      ) => () => void;
     };
   }
 }

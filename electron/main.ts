@@ -37,12 +37,15 @@ import {
   importCfeToProject,
   launchOneCEnterprise,
   listInfobaseExtensions,
+  loadDirtyExtensionsBeforeDebug,
   MainConfigActionKind,
   packExternalEpfErf,
   runExtensionAction,
   runMainConfigAction,
   unpackExternalEpfErf,
 } from './oneCRunner';
+import { DebugSessionManager } from './debugSession';
+import { RdbgStepAction } from './debugClient';
 import { checkBslContent, lintBslFolder } from './bslLinter';
 import { buildDiagnosticHeader, getLogFilePath, writeAppLog } from './logger';
 import {
@@ -66,6 +69,9 @@ import {
   gitUnstageFile,
 } from './gitService';
 import {
+  DebugBreakOnErrorSettings,
+  DebugBreakpoint,
+  DebugCalcPathStep,
   FormModel,
   IndexedObject,
   MetadataAttributeProps,
@@ -77,6 +83,25 @@ import {
 } from './types';
 
 let mainWindow: BrowserWindow | null = null;
+const debugSession = new DebugSessionManager({
+  onStateChange: (state) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('ide:debugState', state);
+    }
+  },
+  onLog: (entry) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('ide:debugLog', entry);
+    }
+  },
+  onStopped: (payload) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('ide:debugStopped', payload);
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  },
+});
 const activeWatchers = new Map<string, fs.FSWatcher>();
 const watchDebounceTimers = new Map<string, NodeJS.Timeout>();
 const watchFileSignatures = new Map<string, string>();
@@ -180,10 +205,10 @@ function createWindow(): void {
   mainWindow = new BrowserWindow({
     title: 'Nexo BSL',
     icon: appIcon,
-    width: 1260,
-    height: 760,
-    minWidth: 900,
-    minHeight: 560,
+    width: 680,
+    height: 480,
+    minWidth: 560,
+    minHeight: 380,
     center: true,
     backgroundColor: '#eae8e0',
     titleBarStyle: 'hidden',
@@ -252,6 +277,19 @@ app.whenReady().then(() => {
   });
 });
 
+let debugQuitCleanupDone = false;
+app.on('before-quit', (event) => {
+  if (!debugQuitCleanupDone) {
+    event.preventDefault();
+    debugQuitCleanupDone = true;
+    const forceQuitTimer = setTimeout(() => app.quit(), 1500);
+    void debugSession.stopSession().finally(() => {
+      clearTimeout(forceQuitTimer);
+      app.quit();
+    });
+  }
+});
+
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
@@ -290,6 +328,7 @@ function registerIpc(): void {
 
   ipcMain.handle('ide:openProject', async (_e, rootPath: string) => {
     const info = await openProject(rootPath);
+    debugSession.setSourceSets(info.sourceSets);
     startProjectWatcher(rootPath);
     // Warm up BSL symbol index in background so Ctrl+T opens instantly
     setTimeout(() => {
@@ -690,6 +729,31 @@ function registerIpc(): void {
     }
   });
 
+  ipcMain.handle('ide:setWindowMode', async (_e, mode: 'launcher' | 'editor') => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mode === 'launcher') {
+      if (mainWindow.isMaximized()) mainWindow.unmaximize();
+      mainWindow.setMinimumSize(560, 380);
+      mainWindow.setSize(680, 480);
+      mainWindow.center();
+    } else {
+      mainWindow.setMinimumSize(900, 560);
+      const [w, h] = mainWindow.getSize();
+      if (w < 960 || h < 600) {
+        mainWindow.setSize(1260, 760);
+        mainWindow.center();
+      }
+    }
+  });
+
+  ipcMain.handle('ide:setWindowSize', async (_e, width: number, height: number) => {
+    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMaximized()) return;
+    const [minW, minH] = mainWindow.getMinimumSize();
+    const w = Math.max(minW || 560, Math.round(width));
+    const h = Math.max(minH || 380, Math.round(height));
+    mainWindow.setSize(w, h);
+  });
+
   ipcMain.handle('ide:gitSwitchBranch', async (_e, root: string, name: string, create: boolean) => {
     const result = await gitSwitchBranch(root, name, create);
     if (result.ok && !create) invalidateSymbolCache(root);
@@ -716,5 +780,111 @@ function registerIpc(): void {
   );
   ipcMain.handle('ide:gitRestoreFileFromCommit', async (_e, rootPath: string, hash: string, relPath: string) =>
     gitRestoreFileFromCommit(rootPath, hash, relPath)
+  );
+
+  // --- Debugger (1C HTTP RDBG / dbgs) ---
+  ipcMain.handle('ide:debugGetState', () => debugSession.getState());
+  ipcMain.handle('ide:debugSetSourceSets', (_e, sourceSets: SourceSetInfo[]) => {
+    debugSession.setSourceSets(sourceSets);
+    return true;
+  });
+  ipcMain.handle(
+    'ide:debugStart',
+    async (
+      _e,
+      payload: {
+        settings: OneCSettings;
+        breakpoints: DebugBreakpoint[];
+        launchClient: boolean;
+        breakOnError?: DebugBreakOnErrorSettings;
+        changedExtensions?: { name: string; sourcePath: string }[];
+      }
+    ) => {
+      let loadedExtensions: string[] = [];
+      let extLog: string | undefined;
+      if (payload.launchClient && payload.settings.autoLoadToDbBeforeRun) {
+        const loadRes = await loadDirtyExtensionsBeforeDebug(payload.settings, payload.changedExtensions);
+        if (!loadRes.ok) {
+          return { ok: false, message: loadRes.message, log: loadRes.log };
+        }
+        loadedExtensions = loadRes.loadedNames;
+        extLog = loadRes.log;
+      }
+      const res = await debugSession.startSession({
+        settings: payload.settings,
+        breakpoints: payload.breakpoints,
+        launchClient: payload.launchClient,
+        breakOnError: payload.breakOnError,
+      });
+      return {
+        ...res,
+        loadedExtensions,
+        log: extLog,
+      };
+    }
+  );
+  ipcMain.handle('ide:debugStop', async () => {
+    await debugSession.stopSession();
+    return true;
+  });
+  ipcMain.handle('ide:debugUpdateBreakpoints', async (_e, breakpoints: DebugBreakpoint[]) =>
+    debugSession.updateBreakpoints(breakpoints)
+  );
+  ipcMain.handle('ide:debugStep', async (_e, action: RdbgStepAction, targetId?: string) => {
+    await debugSession.step(action, targetId);
+    return true;
+  });
+  ipcMain.handle('ide:debugPause', async () => {
+    await debugSession.pause();
+    return true;
+  });
+  ipcMain.handle('ide:debugRunToCursor', async (_e, filePath: string, line: number, targetId?: string) => {
+    await debugSession.runToCursor(filePath, line, targetId);
+    return true;
+  });
+  ipcMain.handle('ide:debugSetBreakOnError', async (_e, settings: DebugBreakOnErrorSettings) =>
+    debugSession.setBreakOnError(settings)
+  );
+  ipcMain.handle('ide:debugSetAutoAttach', async (_e, types: string[]) =>
+    debugSession.setAutoAttachTypes(types)
+  );
+  ipcMain.handle('ide:debugAttachTarget', async (_e, targetId: string, attach: boolean) => {
+    await debugSession.attachTarget(targetId, attach);
+    return true;
+  });
+  ipcMain.handle('ide:debugTerminateTarget', async (_e, targetId: string) => {
+    await debugSession.terminateTarget(targetId);
+    return true;
+  });
+  ipcMain.handle('ide:debugSelectFrame', (_e, targetId: string, frameLevel: number) => {
+    debugSession.selectFrame(targetId, frameLevel);
+    return true;
+  });
+  ipcMain.handle('ide:debugEvalLocals', async (_e, targetId?: string, stackLevel?: number) =>
+    debugSession.evalLocalVariables(targetId, stackLevel)
+  );
+  ipcMain.handle(
+    'ide:debugEvalExpr',
+    async (
+      _e,
+      params: {
+        pathSteps: DebugCalcPathStep[];
+        targetId?: string;
+        stackLevel?: number;
+        interfaces?: ('context' | 'collection' | 'enum')[];
+      }
+    ) => debugSession.evalExpression(params)
+  );
+  ipcMain.handle(
+    'ide:debugModifyVariable',
+    async (
+      _e,
+      params: {
+        pathSteps: DebugCalcPathStep[];
+        valueExpression: string;
+        targetId?: string;
+        stackLevel?: number;
+      }
+    ) => debugSession.modifyVariable(params)
   );
 }

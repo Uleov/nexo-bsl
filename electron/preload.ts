@@ -1,5 +1,11 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import {
+  DebugBreakOnErrorSettings,
+  DebugBreakpoint,
+  DebugCalcPathStep,
+  DebugLogEvent,
+  DebugSessionState,
+  DebugStackFrame,
   FormModel,
   IndexedObject,
   MetadataAttributeProps,
@@ -88,6 +94,10 @@ export const ideApi = {
   pickDirectory: (title?: string): Promise<string | null> => ipcRenderer.invoke('ide:pickDirectory', title),
   setTitleBarTheme: (mode: 'light' | 'dark'): Promise<void> =>
     ipcRenderer.invoke('ide:setTitleBarTheme', mode),
+  setWindowMode: (mode: 'launcher' | 'editor'): Promise<void> =>
+    ipcRenderer.invoke('ide:setWindowMode', mode),
+  setWindowSize: (width: number, height: number): Promise<void> =>
+    ipcRenderer.invoke('ide:setWindowSize', width, height),
   exportCfe: (settings: OneCSettings) => ipcRenderer.invoke('ide:exportCfe', settings),
   launchOneC: (
     settings: OneCSettings,
@@ -195,6 +205,82 @@ export const ideApi = {
     ipcRenderer.on('ide:fileChanged', listener);
     return () => {
       ipcRenderer.removeListener('ide:fileChanged', listener);
+    };
+  },
+  // Debugger API
+  debugGetState: (): Promise<DebugSessionState> => ipcRenderer.invoke('ide:debugGetState'),
+  debugSetSourceSets: (sourceSets: SourceSetInfo[]) => ipcRenderer.invoke('ide:debugSetSourceSets', sourceSets),
+  debugStart: (payload: {
+    settings: OneCSettings;
+    breakpoints: DebugBreakpoint[];
+    launchClient: boolean;
+    breakOnError?: DebugBreakOnErrorSettings;
+    changedExtensions?: { name: string; sourcePath: string }[];
+  }) => ipcRenderer.invoke('ide:debugStart', payload),
+  debugStop: () => ipcRenderer.invoke('ide:debugStop'),
+  debugUpdateBreakpoints: (breakpoints: DebugBreakpoint[]) =>
+    ipcRenderer.invoke('ide:debugUpdateBreakpoints', breakpoints),
+  debugStep: (action: 'Continue' | 'Step' | 'StepIn' | 'StepOut', targetId?: string) =>
+    ipcRenderer.invoke('ide:debugStep', action, targetId),
+  debugPause: () => ipcRenderer.invoke('ide:debugPause'),
+  debugRunToCursor: (filePath: string, line: number, targetId?: string) =>
+    ipcRenderer.invoke('ide:debugRunToCursor', filePath, line, targetId),
+  debugSetBreakOnError: (settings: DebugBreakOnErrorSettings) =>
+    ipcRenderer.invoke('ide:debugSetBreakOnError', settings),
+  debugSetAutoAttach: (types: string[]) => ipcRenderer.invoke('ide:debugSetAutoAttach', types),
+  debugAttachTarget: (targetId: string, attach: boolean) =>
+    ipcRenderer.invoke('ide:debugAttachTarget', targetId, attach),
+  debugTerminateTarget: (targetId: string) => ipcRenderer.invoke('ide:debugTerminateTarget', targetId),
+  debugSelectFrame: (targetId: string, frameLevel: number) =>
+    ipcRenderer.invoke('ide:debugSelectFrame', targetId, frameLevel),
+  debugEvalLocals: (targetId?: string, stackLevel?: number) =>
+    ipcRenderer.invoke('ide:debugEvalLocals', targetId, stackLevel),
+  debugEvalExpr: (params: {
+    pathSteps: DebugCalcPathStep[];
+    targetId?: string;
+    stackLevel?: number;
+    interfaces?: ('context' | 'collection' | 'enum')[];
+  }) => ipcRenderer.invoke('ide:debugEvalExpr', params),
+  debugModifyVariable: (params: {
+    pathSteps: DebugCalcPathStep[];
+    valueExpression: string;
+    targetId?: string;
+    stackLevel?: number;
+  }) => ipcRenderer.invoke('ide:debugModifyVariable', params),
+  onDebugState: (cb: (state: DebugSessionState) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, state: DebugSessionState) => cb(state);
+    ipcRenderer.on('ide:debugState', listener);
+    return () => {
+      ipcRenderer.removeListener('ide:debugState', listener);
+    };
+  },
+  onDebugLog: (cb: (entry: DebugLogEvent) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, entry: DebugLogEvent) => cb(entry);
+    ipcRenderer.on('ide:debugLog', listener);
+    return () => {
+      ipcRenderer.removeListener('ide:debugLog', listener);
+    };
+  },
+  onDebugStopped: (
+    cb: (payload: {
+      targetId: string;
+      frame: DebugStackFrame;
+      reason: 'breakpoint' | 'step' | 'exception' | 'pause';
+      exceptionText?: string;
+    }) => void
+  ) => {
+    const listener = (
+      _e: Electron.IpcRendererEvent,
+      payload: {
+        targetId: string;
+        frame: DebugStackFrame;
+        reason: 'breakpoint' | 'step' | 'exception' | 'pause';
+        exceptionText?: string;
+      }
+    ) => cb(payload);
+    ipcRenderer.on('ide:debugStopped', listener);
+    return () => {
+      ipcRenderer.removeListener('ide:debugStopped', listener);
     };
   },
 };

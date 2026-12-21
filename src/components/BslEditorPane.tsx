@@ -6,7 +6,7 @@ import { ensureBslLanguageRegistered } from '../bsl/bslLanguage';
 import { formatBslCode } from '../bsl/bslFormatter';
 import { computeLineDiff } from '../bsl/lineDiff';
 import { extractQueryAtCursor, ExtractedQueryLiteral } from '../bsl/queryParser';
-import { BslProblem } from '../types';
+import { BslProblem, DebugBreakpoint } from '../types';
 
 ensureBslLanguageRegistered();
 
@@ -125,6 +125,19 @@ interface BslEditorPaneProps {
   onOpenExternalDiff?: () => void;
   onReloadExternalConflict?: () => void;
   onDismissExternalConflict?: () => void;
+  // Debugger integration
+  breakpoints?: DebugBreakpoint[];
+  activeDebugLine?: number | null;
+  isTopDebugFrame?: boolean;
+  isDebugPaused?: boolean;
+  onToggleBreakpoint?: (line: number, codePreview?: string) => void;
+  onToggleBreakpointEnabled?: (line: number) => void;
+  onEditBreakpoint?: (line: number, codePreview?: string) => void;
+  onRemoveBreakpoint?: (line: number) => void;
+  onRunToCursor?: (line: number) => void;
+  onEvaluateExpression?: (expr: string) => void;
+  onAddWatch?: (expr: string) => void;
+  onHoverDebugVariable?: (expr: string) => Promise<{ typeName: string; value: string } | null>;
 }
 
 export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
@@ -153,20 +166,47 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
   onOpenExternalDiff,
   onReloadExternalConflict,
   onDismissExternalConflict,
+  breakpoints = [],
+  activeDebugLine = null,
+  isTopDebugFrame = true,
+  isDebugPaused = false,
+  onToggleBreakpoint,
+  onToggleBreakpointEnabled,
+  onEditBreakpoint,
+  onRemoveBreakpoint,
+  onRunToCursor,
+  onEvaluateExpression,
+  onAddWatch,
+  onHoverDebugVariable,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const ctrlLinkDecorationsRef = useRef<string[]>([]);
   const diffDecorationsRef = useRef<string[]>([]);
+  const bpDecorationsRef = useRef<string[]>([]);
+  const bpHoverDecorationsRef = useRef<string[]>([]);
+  const debugLineDecorationsRef = useRef<string[]>([]);
   const [editorMountedSeq, setEditorMountedSeq] = useState(0);
+  const [debugHoverTip, setDebugHoverTip] = useState<{
+    x: number;
+    y: number;
+    expr: string;
+    typeName: string;
+    value: string;
+  } | null>(null);
+  const debugHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastHoverExprRef = useRef<string>('');
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
+    isGutter?: boolean;
     hasSelection: boolean;
+    selectedText: string;
     word: string;
     owner?: string;
     cursorLine: number;
     cursorColumn: number;
+    lineText: string;
     lineIndent: string;
     linePrefixIsBlank: boolean;
     queryLiteral: ExtractedQueryLiteral;
@@ -187,6 +227,22 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
   readOnlyRef.current = readOnly;
   const languageRef = useRef(language);
   languageRef.current = language;
+  const breakpointsRef = useRef(breakpoints);
+  breakpointsRef.current = breakpoints;
+  const isDebugPausedRef = useRef(isDebugPaused);
+  isDebugPausedRef.current = isDebugPaused;
+  const onToggleBpRef = useRef(onToggleBreakpoint);
+  onToggleBpRef.current = onToggleBreakpoint;
+  const onToggleBpEnabledRef = useRef(onToggleBreakpointEnabled);
+  onToggleBpEnabledRef.current = onToggleBreakpointEnabled;
+  const onEditBpRef = useRef(onEditBreakpoint);
+  onEditBpRef.current = onEditBreakpoint;
+  const onRunToCursorRef = useRef(onRunToCursor);
+  onRunToCursorRef.current = onRunToCursor;
+  const onEvalExprRef = useRef(onEvaluateExpression);
+  onEvalExprRef.current = onEvaluateExpression;
+  const onHoverDebugVarRef = useRef(onHoverDebugVariable);
+  onHoverDebugVarRef.current = onHoverDebugVariable;
 
   useEffect(() => {
     if (!ctxMenu) return;
@@ -211,9 +267,14 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
     const model = editor.getModel();
     const sel = editor.getSelection();
     const hasSelection = Boolean(sel && !sel.isEmpty());
-    const hitPos = editor.getTargetAtClientPoint(e.clientX, e.clientY)?.position ?? null;
+    const selectedText = model && sel && !sel.isEmpty() ? model.getValueInRange(sel).trim() : '';
+    const target = editor.getTargetAtClientPoint(e.clientX, e.clientY);
+    const isGutter =
+      target?.type === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN ||
+      target?.type === monaco.editor.MouseTargetType.GUTTER_LINE_NUMBERS;
+    const hitPos = target?.position ?? null;
     const pos = (!hasSelection && hitPos) ? hitPos : editor.getPosition();
-    if (!hasSelection && hitPos) {
+    if (!hasSelection && hitPos && !isGutter) {
       editor.setPosition(hitPos);
     }
     let word = '';
@@ -222,6 +283,7 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
     let linePrefixIsBlank = true;
     const cursorLine = pos?.lineNumber ?? 1;
     const cursorColumn = pos?.column ?? 1;
+    const lineText = model ? model.getLineContent(cursorLine).trim() : '';
     let queryLiteral: ExtractedQueryLiteral = {
       found: false,
       looksLikeQuery: false,
@@ -254,17 +316,20 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
       }
     }
     const menuW = 315;
-    const menuH = 460;
+    const menuH = isGutter ? 220 : 540;
     const x = Math.min(e.clientX, Math.max(8, window.innerWidth - menuW - 8));
     const y = Math.min(e.clientY, Math.max(8, window.innerHeight - menuH - 8));
     setCtxMenu({
       x,
       y,
+      isGutter,
       hasSelection,
+      selectedText,
       word,
       owner,
       cursorLine,
       cursorColumn,
+      lineText,
       lineIndent,
       linePrefixIsBlank,
       queryLiteral,
@@ -382,12 +447,70 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
       runFormatBsl();
     });
 
+    // Debugger keyboard shortcuts inside Monaco
+    editor.addCommand(monaco.KeyCode.F9, () => {
+      if (languageRef.current !== 'bsl') return;
+      const pos = editor.getPosition();
+      const model = editor.getModel();
+      if (!pos || !model) return;
+      onToggleBpRef.current?.(pos.lineNumber, model.getLineContent(pos.lineNumber).trim());
+    });
+
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.F9, () => {
+      if (languageRef.current !== 'bsl') return;
+      const pos = editor.getPosition();
+      const model = editor.getModel();
+      if (!pos || !model) return;
+      onEditBpRef.current?.(pos.lineNumber, model.getLineContent(pos.lineNumber).trim());
+    });
+
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.F9, () => {
+      if (languageRef.current !== 'bsl') return;
+      const pos = editor.getPosition();
+      if (!pos) return;
+      onToggleBpEnabledRef.current?.(pos.lineNumber);
+    });
+
+    editor.addCommand(monaco.KeyMod.Shift | monaco.KeyCode.F9, () => {
+      if (languageRef.current !== 'bsl') return;
+      const model = editor.getModel();
+      const sel = editor.getSelection();
+      let expr = '';
+      if (model && sel && !sel.isEmpty()) {
+        expr = model.getValueInRange(sel).trim();
+      } else {
+        const sym = getSymbolAtCursor();
+        if (sym) expr = sym.ownerName ? `${sym.ownerName}.${sym.symbolName}` : sym.symbolName;
+      }
+      onEvalExprRef.current?.(expr);
+    });
+
+    editor.addCommand(monaco.KeyMod.Shift | monaco.KeyCode.F10, () => {
+      if (languageRef.current !== 'bsl' || !isDebugPausedRef.current) return;
+      const pos = editor.getPosition();
+      if (pos) onRunToCursorRef.current?.(pos.lineNumber);
+    });
+
     editor.onDidChangeCursorPosition((e) => {
       onCursorChange?.(e.position.lineNumber, e.position.column);
     });
 
-    // Ctrl + Left Click on procedure/function/built-in name -> open detailed documentation tab
+    // Left click in glyph margin toggles breakpoint; Ctrl + Left Click opens symbol docs
     editor.onMouseDown((e) => {
+      if (
+        languageRef.current === 'bsl' &&
+        e.event.leftButton &&
+        !e.event.ctrlKey &&
+        !e.event.metaKey &&
+        e.target.type === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN &&
+        e.target.position
+      ) {
+        const line = e.target.position.lineNumber;
+        const model = editor.getModel();
+        const preview = model ? model.getLineContent(line).trim() : '';
+        onToggleBpRef.current?.(line, preview);
+        return;
+      }
       if (!(e.event.ctrlKey || e.event.metaKey) || !e.event.leftButton) return;
       if (!e.target.position) return;
       const model = editor.getModel();
@@ -406,10 +529,34 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
       onCtrlClickRef.current?.(symbolName, ownerName);
     });
 
-    // Visual underline link highlight while holding Ctrl over a word
+    // Visual underline link highlight while holding Ctrl, ghost breakpoint dot in gutter, & paused variable hover
     editor.onMouseMove((e) => {
       const model = editor.getModel();
       if (!model) return;
+
+      // Ghost breakpoint preview in glyph margin
+      if (
+        languageRef.current === 'bsl' &&
+        e.target.type === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN &&
+        e.target.position
+      ) {
+        const ln = e.target.position.lineNumber;
+        const alreadyHas = breakpointsRef.current.some((b) => b.line === ln);
+        bpHoverDecorationsRef.current = editor.deltaDecorations(
+          bpHoverDecorationsRef.current,
+          alreadyHas
+            ? []
+            : [
+                {
+                  range: new monaco.Range(ln, 1, ln, 1),
+                  options: { glyphMarginClassName: 'bsl-bp-glyph-hover' },
+                },
+              ]
+        );
+      } else if (bpHoverDecorationsRef.current.length > 0) {
+        bpHoverDecorationsRef.current = editor.deltaDecorations(bpHoverDecorationsRef.current, []);
+      }
+
       if ((e.event.ctrlKey || e.event.metaKey) && e.target.position) {
         const pos = e.target.position;
         const w = model.getWordAtPosition(pos);
@@ -428,12 +575,67 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
       if (ctrlLinkDecorationsRef.current.length > 0) {
         ctrlLinkDecorationsRef.current = editor.deltaDecorations(ctrlLinkDecorationsRef.current, []);
       }
+
+      // Live variable hover tooltip when debugger is paused
+      if (
+        languageRef.current === 'bsl' &&
+        isDebugPausedRef.current &&
+        onHoverDebugVarRef.current &&
+        e.target.type === monaco.editor.MouseTargetType.CONTENT_TEXT &&
+        e.target.position
+      ) {
+        const pos = e.target.position;
+        const w = model.getWordAtPosition(pos);
+        if (w?.word && !/^\d+$/.test(w.word)) {
+          const line = model.getLineContent(pos.lineNumber);
+          const before = line.slice(0, w.startColumn - 1);
+          const chainMatch = before.match(/((?:[А-Яа-яЁёA-Za-z_][А-Яа-яЁёA-Za-z0-9_]*\s*\.\s*)+)$/);
+          const expr = chainMatch ? `${chainMatch[1].replace(/\s+/g, '')}${w.word}` : w.word;
+          if (expr !== lastHoverExprRef.current) {
+            lastHoverExprRef.current = expr;
+            if (debugHoverTimerRef.current) clearTimeout(debugHoverTimerRef.current);
+            const cx = e.event.posx;
+            const cy = e.event.posy;
+            debugHoverTimerRef.current = setTimeout(async () => {
+              if (!isDebugPausedRef.current || lastHoverExprRef.current !== expr) return;
+              const res = await onHoverDebugVarRef.current?.(expr);
+              if (res && lastHoverExprRef.current === expr) {
+                setDebugHoverTip({
+                  x: Math.min(cx + 12, window.innerWidth - 360),
+                  y: Math.max(12, cy - 56),
+                  expr,
+                  typeName: res.typeName,
+                  value: res.value,
+                });
+              }
+            }, 380);
+          }
+          return;
+        }
+      }
+      if (debugHoverTimerRef.current) {
+        clearTimeout(debugHoverTimerRef.current);
+        debugHoverTimerRef.current = null;
+      }
+      if (lastHoverExprRef.current) {
+        lastHoverExprRef.current = '';
+        setDebugHoverTip(null);
+      }
     });
 
     editor.onMouseLeave(() => {
       if (ctrlLinkDecorationsRef.current.length > 0) {
         ctrlLinkDecorationsRef.current = editor.deltaDecorations(ctrlLinkDecorationsRef.current, []);
       }
+      if (bpHoverDecorationsRef.current.length > 0) {
+        bpHoverDecorationsRef.current = editor.deltaDecorations(bpHoverDecorationsRef.current, []);
+      }
+      if (debugHoverTimerRef.current) {
+        clearTimeout(debugHoverTimerRef.current);
+        debugHoverTimerRef.current = null;
+      }
+      lastHoverExprRef.current = '';
+      setDebugHoverTip(null);
     });
 
     if (scrollToLine && scrollToLine >= 1) {
@@ -589,6 +791,95 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
     diffDecorationsRef.current = editor.deltaDecorations(diffDecorationsRef.current, decos);
   }, [lineDiff, editorMountedSeq]);
 
+  // Breakpoint glyph decorations
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const model = editor.getModel();
+    if (!model || language !== 'bsl') {
+      bpDecorationsRef.current = editor.deltaDecorations(bpDecorationsRef.current, []);
+      return;
+    }
+    const maxLine = model.getLineCount();
+    const decos: monaco.editor.IModelDeltaDecoration[] = [];
+    for (const bp of breakpoints) {
+      if (bp.line < 1 || bp.line > maxLine) continue;
+      const hasCondition = Boolean(bp.condition?.trim() || (bp.hitCount && bp.hitCount > 0));
+      const overlapsDebugLine = Boolean(activeDebugLine && bp.line === activeDebugLine);
+      const glyphClass = overlapsDebugLine
+        ? undefined
+        : !bp.enabled
+          ? 'bsl-bp-glyph-disabled'
+          : hasCondition
+            ? 'bsl-bp-glyph-cond'
+            : 'bsl-bp-glyph-active';
+      const tipParts = [`Точка останова • стр. ${bp.line}${bp.enabled ? '' : ' (отключена)'}`];
+      if (bp.condition?.trim()) tipParts.push(`Условие: \`${bp.condition.trim()}\``);
+      if (bp.hitCount && bp.hitCount > 0) tipParts.push(`Проходов: ${bp.hitCount}`);
+      decos.push({
+        range: new monaco.Range(bp.line, 1, bp.line, 1),
+        options: {
+          isWholeLine: true,
+          ...(glyphClass ? { glyphMarginClassName: glyphClass } : {}),
+          glyphMarginHoverMessage: { value: tipParts.join('  \n') },
+          overviewRuler: {
+            color: !bp.enabled ? '#94a3b8' : hasCondition ? '#f59e0b' : '#e53935',
+            position: monaco.editor.OverviewRulerLane.Right,
+          },
+        },
+      });
+    }
+    bpDecorationsRef.current = editor.deltaDecorations(bpDecorationsRef.current, decos);
+  }, [breakpoints, activeDebugLine, language, editorMountedSeq, value]);
+
+  // Active execution line highlight when debugger is paused
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const model = editor.getModel();
+    if (!model || language !== 'bsl' || !activeDebugLine || activeDebugLine < 1 || activeDebugLine > model.getLineCount()) {
+      debugLineDecorationsRef.current = editor.deltaDecorations(debugLineDecorationsRef.current, []);
+      return;
+    }
+    const bpHere = breakpoints.find((b) => b.line === activeDebugLine);
+    let glyphClass = isTopDebugFrame ? 'bsl-debug-arrow-active' : 'bsl-debug-arrow-caller';
+    if (isTopDebugFrame && bpHere) {
+      const hasCond = Boolean(bpHere.condition?.trim() || (bpHere.hitCount && bpHere.hitCount > 0));
+      glyphClass = !bpHere.enabled
+        ? 'bsl-debug-arrow-on-bp-off'
+        : hasCond
+          ? 'bsl-debug-arrow-on-bp-cond'
+          : 'bsl-debug-arrow-on-bp';
+    }
+    debugLineDecorationsRef.current = editor.deltaDecorations(debugLineDecorationsRef.current, [
+      {
+        range: new monaco.Range(activeDebugLine, 1, activeDebugLine, 1),
+        options: {
+          isWholeLine: true,
+          className: isTopDebugFrame ? 'bsl-debug-line-active' : 'bsl-debug-line-caller',
+          glyphMarginClassName: glyphClass,
+          overviewRuler: {
+            color: isTopDebugFrame ? '#eab308' : '#38bdf8',
+            position: monaco.editor.OverviewRulerLane.Full,
+          },
+        },
+      },
+    ]);
+  }, [activeDebugLine, isTopDebugFrame, breakpoints, language, editorMountedSeq]);
+
+  // Scroll to active debug line ONLY when the stopped line/frame actually changes (not on breakpoint/UI re-renders)
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor || language !== 'bsl' || !activeDebugLine || activeDebugLine < 1) return;
+    const model = editor.getModel();
+    if (!model || activeDebugLine > model.getLineCount()) return;
+    editor.revealLineInCenterIfOutsideViewport(activeDebugLine);
+  }, [activeDebugLine, isTopDebugFrame, language, editorMountedSeq]);
+
+  useEffect(() => {
+    if (!isDebugPaused) setDebugHoverTip(null);
+  }, [isDebugPaused]);
+
   return (
     <div ref={containerRef} className="monaco-wrapper" onContextMenu={handleContextMenu}>
       {externalConflict && (
@@ -651,8 +942,9 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
         options={{
           readOnly,
           contextmenu: false,
+          glyphMargin: language === 'bsl',
           padding: { top: 8, bottom: 16 },
-          lineDecorationsWidth: 18,
+          lineDecorationsWidth: 14,
           lineNumbersMinChars: 4,
           fontSize: 13.5,
           lineHeight: 20,
@@ -675,12 +967,169 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
         }}
       />
       </div>
+      {debugHoverTip && (
+        <div
+          className="debug-hover-tooltip"
+          style={{ left: debugHoverTip.x, top: debugHoverTip.y }}
+          onMouseEnter={() => {
+            if (debugHoverTimerRef.current) clearTimeout(debugHoverTimerRef.current);
+          }}
+          onMouseLeave={() => {
+            lastHoverExprRef.current = '';
+            setDebugHoverTip(null);
+          }}
+        >
+          <div className="debug-hover-head">
+            <span className="debug-hover-expr">{debugHoverTip.expr}</span>
+            <span className="debug-hover-type">{debugHoverTip.typeName}</span>
+          </div>
+          <div className="debug-hover-val">{debugHoverTip.value}</div>
+        </div>
+      )}
       {ctxMenu && (
         <div
           className="onec-ctx-menu"
           style={{ left: ctxMenu.x, top: ctxMenu.y }}
           onMouseDown={(e) => e.stopPropagation()}
         >
+          {language === 'bsl' && ctxMenu.isGutter && (() => {
+            const existingBp = breakpoints.find((b) => b.line === ctxMenu.cursorLine);
+            return (
+              <>
+                <div
+                  className="onec-ctx-item"
+                  onClick={() => {
+                    const { cursorLine, lineText } = ctxMenu;
+                    setCtxMenu(null);
+                    onToggleBreakpoint?.(cursorLine, lineText);
+                  }}
+                >
+                  <span>{existingBp ? 'Удалить точку останова' : 'Поставить точку останова'}</span>
+                  <span className="onec-ctx-key">F9</span>
+                </div>
+                {existingBp && onToggleBreakpointEnabled && (
+                  <div
+                    className="onec-ctx-item"
+                    onClick={() => {
+                      const { cursorLine } = ctxMenu;
+                      setCtxMenu(null);
+                      onToggleBreakpointEnabled(cursorLine);
+                    }}
+                  >
+                    <span>{existingBp.enabled ? 'Отключить точку останова' : 'Включить точку останова'}</span>
+                    <span className="onec-ctx-key">Ctrl+Shift+F9</span>
+                  </div>
+                )}
+                {onEditBreakpoint && (
+                  <div
+                    className="onec-ctx-item"
+                    onClick={() => {
+                      const { cursorLine, lineText } = ctxMenu;
+                      setCtxMenu(null);
+                      onEditBreakpoint(cursorLine, lineText);
+                    }}
+                  >
+                    <span>{existingBp ? 'Изменить условие / параметры...' : 'Точка останова с условием...'}</span>
+                    <span className="onec-ctx-key">Ctrl+F9</span>
+                  </div>
+                )}
+                {existingBp && onRemoveBreakpoint && (
+                  <>
+                    <div className="onec-ctx-sep" />
+                    <div
+                      className="onec-ctx-item danger"
+                      onClick={() => {
+                        const { cursorLine } = ctxMenu;
+                        setCtxMenu(null);
+                        onRemoveBreakpoint(cursorLine);
+                      }}
+                    >
+                      <span>Удалить точку останова</span>
+                    </div>
+                  </>
+                )}
+              </>
+            );
+          })()}
+          {!ctxMenu.isGutter && (
+          <>
+          {language === 'bsl' && (onToggleBreakpoint || onEvaluateExpression) && (
+            <>
+              {isDebugPaused && onEvaluateExpression && (
+                <div
+                  className="onec-ctx-item"
+                  onClick={() => {
+                    const expr =
+                      ctxMenu.selectedText ||
+                      (ctxMenu.word ? (ctxMenu.owner ? `${ctxMenu.owner}.${ctxMenu.word}` : ctxMenu.word) : '');
+                    setCtxMenu(null);
+                    onEvaluateExpression(expr);
+                  }}
+                >
+                  <span>Вычислить выражение...</span>
+                  <span className="onec-ctx-key">Shift+F9</span>
+                </div>
+              )}
+              {isDebugPaused && onAddWatch && (ctxMenu.selectedText || ctxMenu.word) && (
+                <div
+                  className="onec-ctx-item"
+                  onClick={() => {
+                    const expr =
+                      ctxMenu.selectedText ||
+                      (ctxMenu.owner ? `${ctxMenu.owner}.${ctxMenu.word}` : ctxMenu.word);
+                    setCtxMenu(null);
+                    onAddWatch(expr);
+                  }}
+                >
+                  <span>Добавить в Табло: «{(ctxMenu.selectedText || ctxMenu.word).slice(0, 24)}»</span>
+                </div>
+              )}
+              {isDebugPaused && onRunToCursor && (
+                <div
+                  className="onec-ctx-item"
+                  onClick={() => {
+                    const { cursorLine } = ctxMenu;
+                    setCtxMenu(null);
+                    onRunToCursor(cursorLine);
+                  }}
+                >
+                  <span>Идти до курсора (стр. {ctxMenu.cursorLine})</span>
+                  <span className="onec-ctx-key">Shift+F10</span>
+                </div>
+              )}
+              {onToggleBreakpoint && (
+                <div
+                  className="onec-ctx-item"
+                  onClick={() => {
+                    const { cursorLine, lineText } = ctxMenu;
+                    setCtxMenu(null);
+                    onToggleBreakpoint(cursorLine, lineText);
+                  }}
+                >
+                  <span>
+                    {breakpoints.some((b) => b.line === ctxMenu.cursorLine)
+                      ? 'Убрать точку останова'
+                      : 'Поставить точку останова'}
+                  </span>
+                  <span className="onec-ctx-key">F9</span>
+                </div>
+              )}
+              {onEditBreakpoint && (
+                <div
+                  className="onec-ctx-item"
+                  onClick={() => {
+                    const { cursorLine, lineText } = ctxMenu;
+                    setCtxMenu(null);
+                    onEditBreakpoint(cursorLine, lineText);
+                  }}
+                >
+                  <span>Точка останова с условием...</span>
+                  <span className="onec-ctx-key">Ctrl+F9</span>
+                </div>
+              )}
+              <div className="onec-ctx-sep" />
+            </>
+          )}
           {language === 'bsl' && ctxMenu.word && onGoToDefinition && (
             <div
               className="onec-ctx-item"
@@ -965,6 +1414,8 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
             <span>Палитра команд</span>
             <span className="onec-ctx-key">Ctrl+Shift+P</span>
           </div>
+          </>
+          )}
         </div>
       )}
     </div>

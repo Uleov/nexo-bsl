@@ -31,6 +31,7 @@ import {
 import { IconAttributePill } from './MetaIcons';
 import {
   BslProblem,
+  DebugBreakpoint,
   FormAttributeNode,
   FormCommandNode,
   FormItemNode,
@@ -82,6 +83,19 @@ interface FormEditorProps {
     bindEvent?: (finalHandler: string) => void
   ) => void;
   onOpenPropertiesPanel?: () => void;
+  // Debugger pass-through for form module
+  breakpoints?: DebugBreakpoint[];
+  activeDebugLine?: number | null;
+  isTopDebugFrame?: boolean;
+  isDebugPaused?: boolean;
+  onToggleBreakpoint?: (line: number, codePreview?: string) => void;
+  onToggleBreakpointEnabled?: (line: number) => void;
+  onEditBreakpoint?: (line: number, codePreview?: string) => void;
+  onRemoveBreakpoint?: (line: number) => void;
+  onRunToCursor?: (line: number) => void;
+  onEvaluateExpression?: (expr: string) => void;
+  onAddWatch?: (expr: string) => void;
+  onHoverDebugVariable?: (expr: string) => Promise<{ typeName: string; value: string } | null>;
 }
 
 const ELEMENT_PICKER_OPTIONS: {
@@ -462,6 +476,18 @@ export const FormEditor: React.FC<FormEditorProps> = ({
   onInterceptMethod,
   onJumpEventHandler,
   onOpenPropertiesPanel,
+  breakpoints,
+  activeDebugLine,
+  isTopDebugFrame,
+  isDebugPaused,
+  onToggleBreakpoint,
+  onToggleBreakpointEnabled,
+  onEditBreakpoint,
+  onRemoveBreakpoint,
+  onRunToCursor,
+  onEvaluateExpression,
+  onAddWatch,
+  onHoverDebugVariable,
 }) => {
   const [leftPaneTab, setLeftPaneTab] = useState<'elements' | 'cmdInterface'>('elements');
   const [rightPaneTab, setRightPaneTab] = useState<'attrs' | 'cmds' | 'params'>('attrs');
@@ -1370,6 +1396,18 @@ export const FormEditor: React.FC<FormEditorProps> = ({
             onOpenQueryBuilder={onOpenQueryBuilder}
             interceptExtensions={interceptExtensions}
             onInterceptMethod={onInterceptMethod}
+            breakpoints={breakpoints}
+            activeDebugLine={activeDebugLine}
+            isTopDebugFrame={isTopDebugFrame}
+            isDebugPaused={isDebugPaused}
+            onToggleBreakpoint={onToggleBreakpoint}
+            onToggleBreakpointEnabled={onToggleBreakpointEnabled}
+            onEditBreakpoint={onEditBreakpoint}
+            onRemoveBreakpoint={onRemoveBreakpoint}
+            onRunToCursor={onRunToCursor}
+            onEvaluateExpression={onEvaluateExpression}
+            onAddWatch={onAddWatch}
+            onHoverDebugVariable={onHoverDebugVariable}
           />
         </div>
       )}
