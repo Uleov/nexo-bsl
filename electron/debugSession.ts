@@ -261,6 +261,8 @@ export class DebugSessionManager {
   private pollInFlight = false;
   private targetSyncCounter = 0;
   private stopping = false;
+  private stepTransitionTimer: NodeJS.Timeout | null = null;
+  private pendingStepTargetId: string | null = null;
   private reusedDbgs = false;
   private startedAtMs = 0;
   private waitingHintChecked = false;
@@ -625,6 +627,7 @@ export class DebugSessionManager {
       clearTimeout(this.pollTimer);
       this.pollTimer = null;
     }
+    this.clearStepTransition();
     for (const [, p] of this.pendingEvals) {
       clearTimeout(p.timer);
       p.resolve(null);
@@ -808,39 +811,68 @@ export class DebugSessionManager {
     }
   }
 
+  private clearStepTransition(): void {
+    if (this.stepTransitionTimer) {
+      clearTimeout(this.stepTransitionTimer);
+      this.stepTransitionTimer = null;
+    }
+    this.pendingStepTargetId = null;
+  }
+
+  private commitTargetRunning(tid: string): void {
+    const target = this.state.targets.find((t) => t.id === tid);
+    if (target) {
+      target.state = 'running';
+      target.callStack = [];
+    }
+    this.state.activeFrameLevel = 0;
+    this.state.lastExceptionText = undefined;
+    const anyStillStopped = this.state.targets.some((t) => t.state === 'stopped');
+    this.state.status = anyStillStopped ? 'paused' : 'running';
+    if (!anyStillStopped) {
+      this.state.lastStopReason = null;
+    }
+    this.emitState();
+  }
+
   async step(action: RdbgStepAction, targetId?: string): Promise<void> {
     if (!this.client) return;
     const tid = targetId || this.state.activeTargetId || this.state.targets.find((t) => t.state === 'stopped')?.id;
     if (!tid) return;
 
     try {
+      this.clearStepTransition();
+
       // Clear temporary Run-to-Cursor breakpoint once we resume
       if (this.tempBreakpoint) {
         this.tempBreakpoint = null;
         await this.syncBreakpointsToServer();
       }
 
-      const target = this.state.targets.find((t) => t.id === tid);
-      if (target) {
-        target.state = 'running';
-        target.callStack = [];
+      if (action === 'Continue') {
+        this.commitTargetRunning(tid);
+      } else {
+        // Keep previous Variables/CallStack visible for a short grace period during F10/F11/Shift+F11
+        // so the sidebar doesn't collapse and flash on fast single steps.
+        this.pendingStepTargetId = tid;
+        this.stepTransitionTimer = setTimeout(() => {
+          this.stepTransitionTimer = null;
+          if (this.pendingStepTargetId === tid && !this.stopping) {
+            this.pendingStepTargetId = null;
+            this.commitTargetRunning(tid);
+          }
+        }, 350);
       }
-      this.state.activeFrameLevel = 0;
-      this.state.lastExceptionText = undefined;
-      const anyStillStopped = this.state.targets.some((t) => t.state === 'stopped');
-      this.state.status = anyStillStopped ? 'paused' : 'running';
-      if (!anyStillStopped) {
-        this.state.lastStopReason = null;
-      }
-      this.emitState();
 
       // Clear any pending global BreakOnNextStatement before stepping a specific target
       // so newly spawned background/other sessions don't unexpectedly pause in МодульСеанса.
       await this.client.clearBreakOnNextStatement(this.alias, this.uiId).catch(() => {});
       await this.client.step(this.alias, this.uiId, tid, action);
-      // Poll quickly after step so next line highlights almost instantaneously
-      this.schedulePoll(60);
+      // Poll immediately after step so the next line highlights without delay
+      this.schedulePoll(0);
     } catch (err) {
+      this.clearStepTransition();
+      this.commitTargetRunning(tid);
       this.emitLog('error', `Ошибка выполнения шага (${action}): ${String(err)}`);
     }
   }
@@ -1258,6 +1290,9 @@ export class DebugSessionManager {
     // 4. Target quit
     if (ev.cmdId === 'targetQuit' || ev.kind === 'DBGUIExtCmdInfoQuit') {
       const resolvedId = ev.targetId || (ev.targetIDStr ? this.targetIdStrToId.get(ev.targetIDStr) : undefined);
+      if (resolvedId && resolvedId === this.pendingStepTargetId) {
+        this.clearStepTransition();
+      }
       if (resolvedId) {
         this.state.targets = this.state.targets.filter((t) => t.id !== resolvedId);
         if (this.state.activeTargetId === resolvedId) {
@@ -1275,6 +1310,7 @@ export class DebugSessionManager {
 
     // 5. Execution stopped (breakpoint / step / exception / pause)
     if ((ev.cmdId === 'callStackFormed' || ev.kind === 'DBGUIExtCmdInfoCallStackFormed') && ev.callStack) {
+      this.clearStepTransition();
       // Ensure we know the target UUID
       let targetId = ev.targetId || (ev.targetIDStr ? this.targetIdStrToId.get(ev.targetIDStr) : undefined);
       if (!targetId) {
