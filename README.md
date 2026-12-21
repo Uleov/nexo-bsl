@@ -19,7 +19,7 @@
 <h2 align="center">❤️ Поддержать Nexo BSL ❤️</h2>
 
 <p align="center">
-  Ваша поддержка помогает развивать Nexo BSL и создавать собственный <strong>маркетплейс расширений</strong>.
+  Ваша поддержка помогает развивать Nexo BSL.
 </p>
 
 <p align="center">
