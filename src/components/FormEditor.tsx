@@ -29,6 +29,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { IconAttributePill } from './MetaIcons';
+import { FormPreviewFrame } from './FormPreviewFrame';
 import {
   BslProblem,
   DebugBreakpoint,
@@ -1022,7 +1023,41 @@ export const FormEditor: React.FC<FormEditorProps> = ({
     );
   };
 
-  const renderPreviewItem = (node: FormItemNode): React.ReactNode => {
+  const mapFlexAlign = (val?: string | boolean): React.CSSProperties['alignItems'] | undefined => {
+    const s = String(val ?? '');
+    if (s === 'Left' || s === 'Top') return 'flex-start';
+    if (s === 'Center') return 'center';
+    if (s === 'Right' || s === 'Bottom') return 'flex-end';
+    if (s === 'SpaceBetween') return 'space-between';
+    return undefined;
+  };
+
+  const buildItemPlacementStyle = (node: FormItemNode, parentHoriz = false): React.CSSProperties => {
+    const st: React.CSSProperties = {};
+    const hAlign = String(node.rawProps?.HorizontalAlignInGroup ?? node.rawProps?.HorizontalAlign ?? '');
+    const vAlign = String(node.rawProps?.VerticalAlignInGroup ?? '');
+    const hStretch = String(node.rawProps?.HorizontalStretch ?? '');
+    const vStretch = String(node.rawProps?.VerticalStretch ?? '');
+
+    if (parentHoriz) {
+      if (hAlign === 'Right') st.marginLeft = 'auto';
+      else if (hAlign === 'Center') {
+        st.marginLeft = 'auto';
+        st.marginRight = 'auto';
+      }
+      const va = mapFlexAlign(vAlign);
+      if (va) st.alignSelf = va;
+      if (hStretch === 'true') st.flexGrow = 1;
+    } else {
+      const ha = mapFlexAlign(hAlign);
+      if (ha) st.alignSelf = ha;
+      if (hStretch === 'true') st.width = '100%';
+    }
+    if (vStretch === 'true') st.flexGrow = 1;
+    return st;
+  };
+
+  const renderPreviewItem = (node: FormItemNode, parentHoriz = false): React.ReactNode => {
     if (node.visible === false) return null;
     if (
       node.tag === 'SearchStringAddition' ||
@@ -1065,10 +1100,24 @@ export const FormEditor: React.FC<FormEditorProps> = ({
       const hasVisibleBox =
         node.showTitle !== false && node.representation !== 'None' && Boolean(node.title);
 
+      const groupPlacement = buildItemPlacementStyle(node, parentHoriz);
+      const gHAlign = mapFlexAlign(node.rawProps?.GroupHorizontalAlign);
+      const gVAlign = mapFlexAlign(node.rawProps?.GroupVerticalAlign);
+      const bodyStyle: React.CSSProperties = isHoriz
+        ? {
+            ...(gHAlign ? { justifyContent: gHAlign } : {}),
+            ...(gVAlign ? { alignItems: gVAlign } : {}),
+          }
+        : {
+            ...(gHAlign ? { alignItems: gHAlign } : {}),
+            ...(gVAlign ? { justifyContent: gVAlign } : {}),
+          };
+
       return (
         <div
           key={node.uid}
           className={`taxi-group ${hasVisibleBox ? 'taxi-group-boxed' : ''} ${selClass}`}
+          style={groupPlacement}
           onClick={onPick}
         >
           {(hasVisibleBox || isCollapsible) && (
@@ -1077,8 +1126,8 @@ export const FormEditor: React.FC<FormEditorProps> = ({
               {hasVisibleBox && <span className="taxi-group-title">{node.title}</span>}
             </div>
           )}
-          <div className={isHoriz ? 'taxi-row-flex' : 'taxi-col-flex'}>
-            {node.children.map(renderPreviewItem)}
+          <div className={isHoriz ? 'taxi-row-flex' : 'taxi-col-flex'} style={bodyStyle}>
+            {node.children.map((ch) => renderPreviewItem(ch, isHoriz))}
           </div>
         </div>
       );
@@ -1111,7 +1160,7 @@ export const FormEditor: React.FC<FormEditorProps> = ({
           )}
           {activePage && (
             <div className={`taxi-page-body ${hideTabs ? 'no-border' : ''}`}>
-              {activePage.children.map(renderPreviewItem)}
+              {activePage.children.map((ch) => renderPreviewItem(ch, false))}
             </div>
           )}
         </div>
@@ -1121,7 +1170,7 @@ export const FormEditor: React.FC<FormEditorProps> = ({
     if (node.tag === 'Page') {
       return (
         <div key={node.uid} className={`taxi-col-flex ${selClass}`} onClick={onPick}>
-          {node.children.map(renderPreviewItem)}
+          {node.children.map((ch) => renderPreviewItem(ch, false))}
         </div>
       );
     }
@@ -1283,8 +1332,25 @@ export const FormEditor: React.FC<FormEditorProps> = ({
     }
 
     if (node.tag === 'RadioButtonField') {
+      const placement = buildItemPlacementStyle(node, parentHoriz);
+      const choices = node.choiceList ?? [];
+      if (choices.length > 0) {
+        return (
+          <div key={node.uid} className={`taxi-field ${selClass}`} style={placement} onClick={onPick}>
+            {node.titleLocation !== 'None' && <span className="taxi-caption">{resolveCaption(node)}:</span>}
+            <div style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+              {choices.map((cl, idx) => (
+                <label key={idx} className="taxi-radio" style={{ pointerEvents: 'none' }}>
+                  <input type="radio" readOnly checked={idx === 0} />
+                  <span>{cl.presentation || cl.value}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+        );
+      }
       return (
-        <div key={node.uid} className={`taxi-radio ${selClass}`} onClick={onPick}>
+        <div key={node.uid} className={`taxi-radio ${selClass}`} style={placement} onClick={onPick}>
           <input type="radio" readOnly checked={false} />
           <span>{resolveCaption(node)}</span>
         </div>
@@ -1292,8 +1358,9 @@ export const FormEditor: React.FC<FormEditorProps> = ({
     }
 
     if (node.tag === 'CheckBoxField') {
+      const placement = buildItemPlacementStyle(node, parentHoriz);
       return (
-        <div key={node.uid} className={`taxi-checkbox ${selClass}`} onClick={onPick}>
+        <div key={node.uid} className={`taxi-checkbox ${selClass}`} style={placement} onClick={onPick}>
           <input type="checkbox" readOnly checked={false} />
           <span>{resolveCaption(node)}</span>
         </div>
@@ -1302,8 +1369,9 @@ export const FormEditor: React.FC<FormEditorProps> = ({
 
     if (node.tag === 'LabelField') {
       if (!node.title && node.name.startsWith('Надпись')) return null;
+      const placement = buildItemPlacementStyle(node, parentHoriz);
       return (
-        <div key={node.uid} className={`taxi-field ${selClass}`} onClick={onPick}>
+        <div key={node.uid} className={`taxi-field ${selClass}`} style={placement} onClick={onPick}>
           {node.titleLocation !== 'None' && (
             <span className="taxi-caption">{resolveCaption(node)}:</span>
           )}
@@ -1315,32 +1383,78 @@ export const FormEditor: React.FC<FormEditorProps> = ({
     // Authentic 1C InputField by data type
     const caption = resolveCaption(node);
     const kind = resolveFieldKind(node);
-    const widthCh = node.maxWidth ? Math.min(Math.max(Number(node.maxWidth), 6), 40) : kind === 'number' ? 10 : 22;
+    const hasChoiceList = Boolean(node.choiceList && node.choiceList.length > 0);
+    const widthCh = node.width && Number(node.width) > 0
+      ? Math.min(Math.max(Number(node.width), 6), 50)
+      : node.maxWidth
+        ? Math.min(Math.max(Number(node.maxWidth), 6), 40)
+        : kind === 'number'
+          ? 10
+          : 22;
     const isRequired = Boolean(
       node.autoMarkIncomplete ||
         node.name === 'Наименование' ||
         node.name === 'ОсновноеИзделиеВидНоменклатуры' ||
         node.name === 'ОсновноеИзделиеНоменклатура'
     );
+    const fieldPlacement = buildItemPlacementStyle(node, parentHoriz);
+    const titleLocStyle: React.CSSProperties =
+      node.titleLocation === 'Top'
+        ? { flexDirection: 'column', alignItems: 'flex-start' }
+        : node.titleLocation === 'Right'
+          ? { flexDirection: 'row-reverse' }
+          : node.titleLocation === 'Bottom'
+            ? { flexDirection: 'column-reverse', alignItems: 'flex-start' }
+            : {};
 
     return (
-      <div key={node.uid} className={`taxi-field ${selClass}`} onClick={onPick}>
+      <div
+        key={node.uid}
+        className={`taxi-field ${selClass}`}
+        style={{ ...fieldPlacement, ...titleLocStyle }}
+        onClick={onPick}
+        title={
+          hasChoiceList
+            ? `Список выбора (${node.choiceList!.length}): ${node.choiceList!.map((c) => c.presentation || c.value).join(', ')}`
+            : undefined
+        }
+      >
         {node.titleLocation !== 'None' && <span className="taxi-caption">{caption}:</span>}
         <div className="taxi-input-wrap">
           <div
             className={`taxi-input ${isRequired ? 'taxi-required' : ''} ${kind === 'number' ? 'taxi-num' : ''}`}
             style={{ width: `${widthCh}ch` }}
           >
-            {kind === 'date' && <span className="taxi-date-mask">. &nbsp; .</span>}
-            {kind === 'number' && <span className="taxi-num-val">0</span>}
+            {hasChoiceList ? (
+              <span
+                style={{
+                  fontSize: 11.5,
+                  color: '#555',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {node.choiceList![0].presentation || node.choiceList![0].value}
+                {node.choiceList!.length > 1 ? ` (+${node.choiceList!.length - 1})` : ''}
+              </span>
+            ) : (
+              <>
+                {kind === 'date' && <span className="taxi-date-mask">. &nbsp; .</span>}
+                {kind === 'number' && <span className="taxi-num-val">0</span>}
+              </>
+            )}
           </div>
-          {kind === 'ref' && (
+          {hasChoiceList && (
+            <button className="taxi-field-btn" tabIndex={-1} title="Список выбора">▾</button>
+          )}
+          {!hasChoiceList && kind === 'ref' && (
             <>
               <button className="taxi-field-btn" tabIndex={-1}>▾</button>
               <button className="taxi-field-btn" tabIndex={-1}>❐</button>
             </>
           )}
-          {kind === 'date' && (
+          {!hasChoiceList && kind === 'date' && (
             <>
               <button className="taxi-field-btn" tabIndex={-1}>
                 <Calendar size={11} />
@@ -1348,7 +1462,7 @@ export const FormEditor: React.FC<FormEditorProps> = ({
               <button className="taxi-field-btn" tabIndex={-1}>×</button>
             </>
           )}
-          {kind === 'number' && node.spinButton !== false && (
+          {!hasChoiceList && kind === 'number' && node.spinButton !== false && (
             <button className="taxi-field-btn" tabIndex={-1}>
               <Calculator size={11} />
             </button>
@@ -1908,26 +2022,13 @@ export const FormEditor: React.FC<FormEditorProps> = ({
             </div>
           </div>
 
-          {/* BOTTOM HALF: Authentic 1C Configurator Form Preview */}
-          <div className="onec-form-preview-half">
-            <div className="taxi-canvas">
-              <div className="taxi-window">
-                <div className="taxi-win-titlebar" onClick={() => onSelect({ kind: 'form' })}>
-                  <span>{formTitle}</span>
-                </div>
-                {model.autoCommandBar && (
-                  <div
-                    className={`taxi-cmdbar ${selection?.kind === 'item' && selection.uid === model.autoCommandBar.uid ? 'taxi-selected' : ''}`}
-                    onClick={() => onSelect({ kind: 'item', uid: model.autoCommandBar!.uid })}
-                  >
-                    {renderCommandBarItems(model.autoCommandBar.children, true)}
-                  </div>
-                )}
-                <div className="taxi-body">
-                  {model.childItems.map(renderPreviewItem)}
-                </div>
-              </div>
-            </div>
+          {/* BOTTOM HALF: Authentic 1C Configurator Form Preview (BslEdit 1c-preview-core, MIT) */}
+          <div className="onec-form-preview-half" style={{ padding: 0, overflow: 'hidden' }}>
+            <FormPreviewFrame
+              model={model}
+              selection={selection}
+              onSelect={onSelect}
+            />
           </div>
         </div>
       )}

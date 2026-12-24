@@ -152,6 +152,7 @@ const LEGACY_SETTINGS_KEY = '1c_studio_settings_v1';
 const LAST_PROJECT_STORAGE_KEY = 'nexo_bsl_last_project';
 const RECENT_PROJECTS_STORAGE_KEY = 'nexo_bsl_recent_projects_v1';
 const STARTUP_AUTO_OPEN_KEY = 'nexo_bsl_startup_auto_open_v1';
+const EXT_TOGGLES_STORAGE_KEY = 'nexo_bsl_ext_toggles_v1';
 
 function extractFolderName(p: string): string {
   const cleaned = p.replace(/[\\/]+$/, '');
@@ -273,7 +274,25 @@ function saveWatchesList(watches: DebugWatchItem[]): void {
   }
 }
 
-type DirtyExtensionsMap = Record<string, { name: string; sourcePath: string }>;
+type DirtyExtensionsMap = Record<string, { name: string; sourcePath: string; files?: string[] }>;
+
+function compareVersionStrings(a?: string, b?: string): number {
+  const pa = String(a || '')
+    .trim()
+    .split('.')
+    .map((x) => Number.parseInt(x, 10));
+  const pb = String(b || '')
+    .trim()
+    .split('.')
+    .map((x) => Number.parseInt(x, 10));
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const na = Number.isFinite(pa[i]) ? pa[i] : 0;
+    const nb = Number.isFinite(pb[i]) ? pb[i] : 0;
+    if (na !== nb) return na - nb;
+  }
+  return 0;
+}
 
 function normExtKey(p: string): string {
   return p.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
@@ -333,6 +352,56 @@ function saveDirtyExtensionsForProject(rootPath: string, map: DirtyExtensionsMap
   } catch {
     // ignore
   }
+}
+
+type ExtToggleState = { active?: boolean; safeMode?: boolean };
+type ExtTogglesMap = Record<string, ExtToggleState>;
+
+function extToggleKey(ext: { name: string; xmlPath?: string }): string {
+  return (ext.xmlPath || ext.name).replace(/\\/g, '/').toLowerCase();
+}
+
+function loadSavedExtToggles(rootPath: string): ExtTogglesMap {
+  try {
+    const raw = localStorage.getItem(EXT_TOGGLES_STORAGE_KEY);
+    if (!raw) return {};
+    const all = JSON.parse(raw) as Record<string, ExtTogglesMap>;
+    const key = rootPath.replace(/\\/g, '/').toLowerCase();
+    return all[key] && typeof all[key] === 'object' ? all[key] : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveExtTogglesForProject(rootPath: string, map: ExtTogglesMap): void {
+  try {
+    const raw = localStorage.getItem(EXT_TOGGLES_STORAGE_KEY);
+    const all: Record<string, ExtTogglesMap> = raw ? JSON.parse(raw) : {};
+    const key = rootPath.replace(/\\/g, '/').toLowerCase();
+    if (Object.keys(map).length === 0) {
+      delete all[key];
+    } else {
+      all[key] = map;
+    }
+    localStorage.setItem(EXT_TOGGLES_STORAGE_KEY, JSON.stringify(all));
+  } catch {
+    // ignore
+  }
+}
+
+function applySavedExtToggles(rootPath: string | null | undefined, list: ExtensionListEntry[]): ExtensionListEntry[] {
+  if (!rootPath) return list;
+  const saved = loadSavedExtToggles(rootPath);
+  if (Object.keys(saved).length === 0) return list;
+  return list.map((ext) => {
+    const ov = saved[extToggleKey(ext)];
+    if (!ov) return ext;
+    return {
+      ...ext,
+      active: typeof ov.active === 'boolean' ? ov.active : ext.active,
+      safeMode: typeof ov.safeMode === 'boolean' ? ov.safeMode : ext.safeMode,
+    };
+  });
 }
 
 const DEFAULT_SETTINGS: OneCSettings = {
@@ -454,8 +523,16 @@ export const App: React.FC = () => {
       }
     };
     clampPanels();
-    window.addEventListener('resize', clampPanels);
-    return () => window.removeEventListener('resize', clampPanels);
+    let timer = 0;
+    const scheduleClamp = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(clampPanels, 100);
+    };
+    window.addEventListener('resize', scheduleClamp);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('resize', scheduleClamp);
+    };
   }, [rightPanelCollapsed]);
   const toggleRightPanel = useCallback((next?: boolean) => {
     setRightPanelCollapsed((prev) => {
@@ -480,11 +557,18 @@ export const App: React.FC = () => {
     if (!bottomOpen) return;
     const el = bottomTabsBarRef.current;
     if (!el) return;
-    const update = () => setBottomTabsWidth(el.clientWidth);
-    update();
-    const ro = new ResizeObserver(update);
+    // The tab overflow menu only needs the settled width, not every drag pixel.
+    let timer = 0;
+    setBottomTabsWidth(el.clientWidth);
+    const ro = new ResizeObserver(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setBottomTabsWidth(el.clientWidth), 100);
+    });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      window.clearTimeout(timer);
+    };
   }, [bottomOpen]);
 
   useEffect(() => {
@@ -577,9 +661,8 @@ export const App: React.FC = () => {
 
   const [folderDiagnostics, setFolderDiagnostics] = useState<SyntaxDiagnostic[]>([]);
   const [extensionsList, setExtensionsList] = useState<ExtensionListEntry[]>([]);
-  const [dirtyExtensions, setDirtyExtensions] = useState<
-    Record<string, { name: string; sourcePath: string }>
-  >({});
+  const [dirtyExtensions, setDirtyExtensions] = useState<DirtyExtensionsMap>({});
+  const trackedSavedFilesRef = useRef<Record<string, string[]>>({});
   const extensionsListRef = useRef<ExtensionListEntry[]>(extensionsList);
   extensionsListRef.current = extensionsList;
   const dirtyExtensionsRef = useRef(dirtyExtensions);
@@ -903,8 +986,28 @@ export const App: React.FC = () => {
   const gitRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const markExtensionDirtyByPath = useCallback((filePath?: string) => {
-    if (!filePath) return;
+    if (!filePath || /(?:^|[\\/])ConfigDumpInfo\.xml$/i.test(filePath)) return;
     const norm = filePath.replace(/\//g, '\\').toLowerCase();
+    // Track saved relative file path per sourceSet (supports both main config and extensions for partial load)
+    const allSets = [...(projectRef.current?.sourceSets ?? [])].sort(
+      (a, b) => b.absPath.length - a.absPath.length
+    );
+    for (const ss of allSets) {
+      if ((ss.type !== 'CONFIGURATION' && ss.type !== 'EXTENSION') || !ss.absPath) continue;
+      const ssBase = ss.absPath.replace(/\//g, '\\').replace(/\\+$/, '');
+      const ssBaseLow = ssBase.toLowerCase();
+      if (norm.startsWith(`${ssBaseLow}\\`)) {
+        const rel = filePath.replace(/\//g, '\\').slice(ssBase.length + 1).replace(/\\/g, '/');
+        if (rel) {
+          const cur = trackedSavedFilesRef.current[ss.absPath] ?? [];
+          if (!cur.includes(rel)) {
+            trackedSavedFilesRef.current[ss.absPath] = [...cur, rel];
+          }
+        }
+        break;
+      }
+    }
+
     const candidates: { name: string; sourcePath: string }[] = [];
     for (const ss of projectRef.current?.sourceSets ?? []) {
       if (ss.type === 'EXTENSION' && ss.absPath) {
@@ -917,9 +1020,18 @@ export const App: React.FC = () => {
       }
     }
     for (const c of candidates) {
-      const base = c.sourcePath.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+      const cleanBase = c.sourcePath.replace(/\//g, '\\').replace(/\\+$/, '');
+      const base = cleanBase.toLowerCase();
       if (norm === base || norm.startsWith(`${base}\\`)) {
-        setDirtyExtensions((prev) => (prev[base] ? prev : { ...prev, [base]: c }));
+        const rel = norm.startsWith(`${base}\\`)
+          ? filePath.replace(/\//g, '\\').slice(cleanBase.length + 1).replace(/\\/g, '/')
+          : '';
+        setDirtyExtensions((prev) => {
+          const existing = prev[base];
+          const prevFiles = existing?.files ?? [];
+          const nextFiles = rel && !prevFiles.includes(rel) ? [...prevFiles, rel] : prevFiles;
+          return { ...prev, [base]: { ...c, files: nextFiles.length > 0 ? nextFiles : undefined } };
+        });
         return;
       }
     }
@@ -966,12 +1078,27 @@ export const App: React.FC = () => {
     }
   }, []);
 
+function parseExcludedDirs(raw?: string): string[] {
+  if (!raw) return [];
+  return raw
+    .split(/[,;\r\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+  const excludedDirsRef = useRef<string | undefined>(oneCSettings.excludedDirs);
+  excludedDirsRef.current = oneCSettings.excludedDirs;
+
   const loadProjectPath = useCallback(
-    async (rootPath: string) => {
+    async (rootPath: string, overrideExcludedDirs?: string[]) => {
       setIndexing(true);
       addLog('info', `Открытие проекта: ${rootPath}`);
       try {
-        const info = await window.ideApi.openProject(rootPath);
+        const excludedDirs =
+          overrideExcludedDirs !== undefined
+            ? overrideExcludedDirs
+            : parseExcludedDirs(excludedDirsRef.current);
+        const info = await window.ideApi.openProject(rootPath, excludedDirs);
         const savedQueue = loadSavedDirtyExtensions(info.rootPath);
         for (const key of await missingExtensionKeys(savedQueue).catch(() => [])) {
           addLog('warn', `Расширение «${savedQueue[key].name}» исключено из очереди загрузки. Нет Configuration.xml в ${savedQueue[key].sourcePath}`);
@@ -987,6 +1114,7 @@ export const App: React.FC = () => {
         }
         setRecentProjects((prev) => upsertRecentProject(prev, rootPath));
         setDetailsCache({});
+        trackedSavedFilesRef.current = {};
         setDirtyExtensions(savedQueue);
 
         // Auto-populate extension name & source path in settings if not yet set
@@ -1007,16 +1135,21 @@ export const App: React.FC = () => {
           });
         }
 
+        setCategoriesBySet({});
         const map: Record<string, CategorySummary[]> = {};
         let total = 0;
-        for (const ss of info.sourceSets) {
-          const cats = await window.ideApi.indexSourceSet(ss);
-          map[ss.name] = cats;
-          total += cats.reduce((acc, c) => acc + c.objects.length, 0);
-        }
-        setCategoriesBySet(map);
-        const discoveredExts = await window.ideApi.discoverLocalExtensions(rootPath);
-        setExtensionsList(discoveredExts);
+        const [discoveredExts] = await Promise.all([
+          window.ideApi.discoverLocalExtensions(rootPath, excludedDirs),
+          Promise.all(
+            info.sourceSets.map(async (ss) => {
+              const cats = await window.ideApi.indexSourceSet(ss);
+              map[ss.name] = cats;
+              total += cats.reduce((acc, c) => acc + c.objects.length, 0);
+              setCategoriesBySet((prev) => ({ ...prev, [ss.name]: cats }));
+            })
+          ),
+        ]);
+        setExtensionsList(applySavedExtToggles(rootPath, discoveredExts));
 
         // Detect extensions modified offline (e.g. by AI agents while Nexo BSL was closed)
         const lastLoadedMap = loadExtLastLoadedMap();
@@ -1888,6 +2021,10 @@ export const App: React.FC = () => {
     'list-ext': 5000,
   };
 
+  useEffect(() => window.ideApi.onLoadProgress((label) => {
+    setTaskProgress((task) => task && !task.done ? { ...task, label } : task);
+  }), []);
+
   const beginTask = useCallback((key: string, label: string) => {
     if (taskClearTimerRef.current) {
       clearTimeout(taskClearTimerRef.current);
@@ -1966,6 +2103,158 @@ export const App: React.FC = () => {
     }
   }, [oneCSettings, addLog, beginTask, endTask]);
 
+  const confirmExtensionVersionConflicts = useCallback(
+    (targets: { name: string; sourcePath: string; localVersion?: string }[]): boolean => {
+      const conflicts: string[] = [];
+      for (const t of targets) {
+        const ext = extensionsListRef.current.find(
+          (e) =>
+            e.name.toLowerCase() === t.name.toLowerCase() ||
+            (e.xmlPath && normExtKey(e.xmlPath) === normExtKey(t.sourcePath))
+        );
+        if (ext?.inDatabase && ext.dbVersion) {
+          const localVer = t.localVersion || ext.version;
+          if (localVer && compareVersionStrings(ext.dbVersion, localVer) > 0) {
+            conflicts.push(`• ${t.name}: в базе версия ${ext.dbVersion}, на диске — ${localVer}`);
+          }
+        }
+      }
+      if (conflicts.length === 0) return true;
+      return window.confirm(
+        `Обнаружен конфликт версий расширений (в базе версия новее, чем на диске):\n\n${conflicts.join('\n')}\n\nПродолжить загрузку файлов с диска в базу?`
+      );
+    },
+    []
+  );
+
+  const enrichTargetsForPartialLoad = useCallback(
+    async (
+      targets: { name: string; sourcePath: string; files?: string[] }[]
+    ): Promise<{ name: string; sourcePath: string; isExtension: boolean; files?: string[] }[]> => {
+      const root = projectRef.current?.rootPath;
+      const sets = projectRef.current?.sourceSets ?? [];
+      if (oneCSettings.loadFilesMode === 'full' || !root || sets.length === 0) {
+        return targets.map((t) => ({ ...t, isExtension: true }));
+      }
+      try {
+        const plan = await window.ideApi.collectPartialLoadPlan(
+          root,
+          sets,
+          trackedSavedFilesRef.current
+        );
+        return targets.map((t) => {
+          const match = plan.find((p) => normExtKey(p.sourcePath) === normExtKey(t.sourcePath));
+          const mergedFiles = Array.from(new Set([...(t.files ?? []), ...(match?.files ?? [])]));
+          return {
+            name: t.name,
+            sourcePath: t.sourcePath,
+            isExtension: true,
+            files: mergedFiles.length > 0 ? mergedFiles : undefined,
+          };
+        });
+      } catch {
+        return targets.map((t) => ({ ...t, isExtension: true }));
+      }
+    },
+    [oneCSettings.loadFilesMode]
+  );
+
+  const handlePartialLoadChangedFiles = useCallback(async () => {
+    const proj = projectRef.current;
+    if (!proj) {
+      addLog('warn', 'Сначала откройте папку проекта.');
+      return;
+    }
+    if (!oneCSettings.platformExePath) {
+      setSettingsOpen(true);
+      addLog('warn', 'Сначала укажите путь к 1cv8.exe и информационной базе в настройках 1С.');
+      return;
+    }
+    const plan = await window.ideApi.collectPartialLoadPlan(
+      proj.rootPath,
+      proj.sourceSets,
+      trackedSavedFilesRef.current
+    );
+    if (plan.length === 0) {
+      addLog('info', 'Нет изменённых файлов конфигурации или расширений для частичной загрузки.');
+      return;
+    }
+
+    if (!confirmExtensionVersionConflicts(plan.filter((p) => p.isExtension))) {
+      addLog('info', 'Частичная загрузка отменена из-за конфликта версий.');
+      return;
+    }
+
+    const summaryLines = plan.map((p) => {
+      const kind = p.isExtension ? `Расширение «${p.name}»` : `Конфигурация (${p.name})`;
+      const preview = p.files.slice(0, 5).map((f) => `    - ${f}`).join('\n');
+      const more = p.files.length > 5 ? `\n    ... и ещё ${p.files.length - 5}` : '';
+      const dumpWarn = p.hasConfigDumpInfo ? '' : ' [нет ConfigDumpInfo.xml!]';
+      return `${kind}: ${p.files.length} ф.${dumpWarn}\n${preview}${more}`;
+    });
+    const okConfirm = window.confirm(
+      `Загрузить изменённые файлы в базу и обновить её? Расширения, которых ещё нет в базе, будут загружены целиком.\n\n${summaryLines.join('\n\n')}`
+    );
+    if (!okConfirm) return;
+
+    const totalFiles = plan.reduce((acc, p) => acc + p.files.length, 0);
+    beginTask('partial-load', `Подготовка загрузки в базу 1С (${totalFiles} ф.)…`);
+    setBottomOpen(true);
+    setBottomTab('logs');
+    let ok = false;
+    let msg = 'Частичная загрузка завершена';
+    try {
+      const res = await window.ideApi.loadPartialFilesToDb(
+        oneCSettings,
+        plan.map((p) => ({
+          name: p.name,
+          sourcePath: p.sourcePath,
+          isExtension: p.isExtension,
+          files: p.files,
+        }))
+      );
+      ok = res.ok;
+      msg = res.message;
+      addLog(
+        res.ok ? 'info' : 'error',
+        `${res.message}${res.durationMs ? ` (${res.durationMs} мс)` : ''}${res.log ? `\n${res.log}` : ''}`
+      );
+      if (res.ok) {
+        recordExtLoadedNow(plan.filter((p) => p.isExtension).map((p) => p.sourcePath));
+        for (const p of plan) {
+          delete trackedSavedFilesRef.current[p.sourcePath];
+        }
+        setDirtyExtensions((prev) => {
+          const next = { ...prev };
+          for (const p of plan) {
+            if (p.isExtension) delete next[normExtKey(p.sourcePath)];
+          }
+          return next;
+        });
+      }
+    } finally {
+      endTask('partial-load', ok, msg);
+    }
+  }, [oneCSettings, confirmExtensionVersionConflicts, addLog, beginTask, endTask]);
+
+  // A save during the load replaces the queue entry. Keep that newer revision.
+  const finishExtensionLoad = useCallback((toLoad: DirtyExtensionsMap[string][]) => {
+    recordExtLoadedNow(toLoad.map((e) => e.sourcePath));
+    for (const e of toLoad) {
+      if (dirtyExtensionsRef.current[normExtKey(e.sourcePath)] === e) {
+        delete trackedSavedFilesRef.current[e.sourcePath];
+      }
+    }
+    setDirtyExtensions((prev) => {
+      const copy = { ...prev };
+      for (const e of toLoad) {
+        const key = normExtKey(e.sourcePath);
+        if (copy[key] === e) delete copy[key];
+      }
+      return copy;
+    });
+  }, []);
+
   const handleLaunchOneC = useCallback(
     async (mode: 'enterprise' | 'debug' | 'designer') => {
       if (!oneCSettings.platformExePath) {
@@ -2004,22 +2293,20 @@ export const App: React.FC = () => {
             });
             toLoad = toLoad.filter(ext => !missing.some(key => queue[key] === ext));
           }
+          if (toLoad.length && !confirmExtensionVersionConflicts(toLoad)) {
+            msg = 'Запуск отменён из-за конфликта версий';
+            return;
+          }
         }
-        const res = await window.ideApi.launchOneC(oneCSettings, mode, toLoad);
+        const preparedTargets = toLoad.length > 0 ? await enrichTargetsForPartialLoad(toLoad) : [];
+        const res = await window.ideApi.launchOneC(oneCSettings, mode, preparedTargets);
         ok = res.ok;
         msg = res.message;
         if (res.ok) {
           if (toLoad.length > 0) {
-            recordExtLoadedNow(toLoad.map((e) => e.sourcePath));
-            setDirtyExtensions((prev) => {
-              const copy = { ...prev };
-              for (const e of toLoad) {
-                delete copy[e.sourcePath.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()];
-              }
-              return copy;
-            });
+            finishExtensionLoad(toLoad);
           }
-          addLog('info', res.message);
+          addLog('info', res.log ? `${res.message}\n${res.log}` : res.message);
         } else {
           setBottomOpen(true);
           setBottomTab('logs');
@@ -2032,7 +2319,7 @@ export const App: React.FC = () => {
         endTask(key, ok, msg);
       }
     },
-    [oneCSettings, addLog, beginTask, endTask]
+    [oneCSettings, confirmExtensionVersionConflicts, enrichTargetsForPartialLoad, finishExtensionLoad, addLog, beginTask, endTask]
   );
 
   // ---------------- Debugger Engine Integration ----------------
@@ -2376,31 +2663,29 @@ export const App: React.FC = () => {
           if (missing.length) {
             toLoad = toLoad.filter((ext) => !missing.some((k) => queue[k] === ext));
           }
+          if (toLoad.length && !confirmExtensionVersionConflicts(toLoad)) {
+            msg = 'Запуск отладки отменён из-за конфликта версий';
+            return;
+          }
         }
         if (projectRef.current?.sourceSets) {
           await window.ideApi.debugSetSourceSets(projectRef.current.sourceSets);
         }
+        const preparedTargets = toLoad.length > 0 ? await enrichTargetsForPartialLoad(toLoad) : [];
         const res = await window.ideApi.debugStart({
           settings: oneCSettings,
           breakpoints: breakpointsRef.current,
           launchClient,
           breakOnError: debugSessionRef.current.breakOnError,
-          changedExtensions: toLoad,
+          changedExtensions: preparedTargets,
         });
         ok = res.ok;
         msg = res.message;
         if (res.ok) {
           if (res.loadedExtensions && res.loadedExtensions.length > 0 && toLoad.length > 0) {
-            recordExtLoadedNow(toLoad.map((e) => e.sourcePath));
-            setDirtyExtensions((prev) => {
-              const copy = { ...prev };
-              for (const e of toLoad) {
-                delete copy[normExtKey(e.sourcePath)];
-              }
-              return copy;
-            });
+            finishExtensionLoad(toLoad);
           }
-          addLog('info', res.message);
+          addLog('info', res.log ? `${res.message}\n${res.log}` : res.message);
         } else {
           setBottomOpen(true);
           setBottomTab('debug');
@@ -2413,7 +2698,7 @@ export const App: React.FC = () => {
         endTask(taskKey, ok, msg);
       }
     },
-    [oneCSettings, addLog, beginTask, endTask]
+    [oneCSettings, confirmExtensionVersionConflicts, enrichTargetsForPartialLoad, finishExtensionLoad, addLog, beginTask, endTask]
   );
 
   const handleStopDebug = useCallback(async () => {
@@ -2513,7 +2798,7 @@ export const App: React.FC = () => {
     return null;
   }, []);
 
-  const handleSyntaxCheck = useCallback(async () => {
+  const handleSyntaxCheckAll = useCallback(async () => {
     const targetDir =
       oneCSettings.extensionSourcePath.trim() ||
       project?.sourceSets.find((s) => s.type === 'EXTENSION')?.absPath ||
@@ -2523,7 +2808,7 @@ export const App: React.FC = () => {
       addLog('warn', 'Нет открытой папки конфигурации для проверки синтаксиса.');
       return;
     }
-    beginTask('lint', 'Проверка синтаксиса BSL модулей...');
+    beginTask('lint', 'Проверка синтаксиса всех модулей BSL...');
     setBottomOpen(true);
     setBottomTab('problems');
     let ok = false;
@@ -2550,12 +2835,44 @@ export const App: React.FC = () => {
       msg = `Проверено файлов: ${res.checkedFiles}, замечаний: ${merged.length}`;
       addLog(
         merged.length === 0 ? 'info' : 'warn',
-        `Проверка синтаксиса BSL (${res.checkedFiles} файлов): найдено замечаний — ${merged.length}`
+        `Проверка синтаксиса всех модулей BSL (${res.checkedFiles} файлов): найдено замечаний — ${merged.length}`
       );
     } finally {
       endTask('lint', ok, msg);
     }
   }, [oneCSettings.extensionSourcePath, project, tabs, addLog, beginTask, endTask]);
+
+  const handleSyntaxCheckCurrent = useCallback(async () => {
+    const fp = getTabBslFilePath(activeTab);
+    if (!activeTab || !fp) {
+      addLog('warn', 'Нет открытого BSL-модуля. Для проверки всех файлов используйте «Проверить все модули (BSL)».');
+      return;
+    }
+    beginTask('lint', `Проверка синтаксиса: ${activeTab.title}...`);
+    setBottomOpen(true);
+    setBottomTab('problems');
+    let ok = false;
+    let msg = 'Проверка завершена';
+    try {
+      const liveDiags = await window.ideApi.checkBslContent(fp, activeTab.title, activeTab.content, activeTab.hasBom);
+      const structureProblems = parseBslStructure(activeTab.content).problems;
+      const seen = new Set(structureProblems.map((p) => `${p.line}|${p.message}`));
+      const extraDiags = liveDiags.filter((d) => !seen.has(`${d.line}|${d.message}`));
+      setFolderDiagnostics(extraDiags);
+      const totalCount = structureProblems.length + extraDiags.length;
+      const errorCount =
+        structureProblems.filter((p) => p.severity === 'error').length +
+        extraDiags.filter((d) => d.severity === 'error').length;
+      ok = errorCount === 0;
+      msg = `${activeTab.title}: замечаний — ${totalCount}`;
+      addLog(
+        totalCount === 0 ? 'info' : 'warn',
+        `Проверка синтаксиса модуля «${activeTab.title}»: найдено замечаний — ${totalCount}`
+      );
+    } finally {
+      endTask('lint', ok, msg);
+    }
+  }, [activeTab, getTabBslFilePath, addLog, beginTask, endTask]);
 
   const maybeAutoExportCfe = useCallback(
     async (savedFilePath: string) => {
@@ -2579,6 +2896,9 @@ export const App: React.FC = () => {
           return;
         }
         if (tab.kind === 'bsl' || tab.kind === 'text') {
+          if (tab.content === tab.savedContent) {
+            return;
+          }
           markSelfWrite(tab.filePath);
           await window.ideApi.writeFile(tab.filePath, tab.content, tab.kind === 'bsl');
           setTabs((prev) =>
@@ -2587,13 +2907,21 @@ export const App: React.FC = () => {
           addLog('info', `Сохранено: ${tab.title}`);
           await maybeAutoExportCfe(tab.filePath);
         } else if (tab.kind === 'form' && tab.formModel) {
-          markSelfWrite(tab.filePath);
-          const updatedXml = await window.ideApi.saveForm(tab.formModel);
-          if (tab.modulePath && tab.content !== tab.savedContent) {
+          const formDirty = tab.savedFormJson ? JSON.stringify(tab.formModel) !== tab.savedFormJson : false;
+          const moduleDirty = Boolean(tab.modulePath && tab.content !== tab.savedContent);
+          if (!formDirty && !moduleDirty) {
+            return;
+          }
+          let nextModel: FormModel = tab.formModel;
+          if (formDirty) {
+            markSelfWrite(tab.filePath);
+            const updatedXml = await window.ideApi.saveForm(tab.formModel);
+            nextModel = { ...tab.formModel, rawXml: updatedXml };
+          }
+          if (moduleDirty && tab.modulePath) {
             markSelfWrite(tab.modulePath);
             await window.ideApi.writeFile(tab.modulePath, tab.content, true);
           }
-          const nextModel: FormModel = { ...tab.formModel, rawXml: updatedXml };
           setTabs((prev) =>
             prev.map((t) =>
               t.id === tab.id
@@ -2601,13 +2929,20 @@ export const App: React.FC = () => {
                     ...t,
                     savedContent: t.content,
                     formModel: nextModel,
-                    savedFormJson: JSON.stringify(nextModel),
+                    savedFormJson: formDirty ? JSON.stringify(nextModel) : t.savedFormJson,
                   }
                 : t
             )
           );
-          addLog('info', `Сохранена форма и модуль: ${tab.title}`);
-          await maybeAutoExportCfe(tab.filePath);
+          addLog(
+            'info',
+            formDirty && moduleDirty
+              ? `Сохранена форма и модуль: ${tab.title}`
+              : formDirty
+                ? `Сохранена форма: ${tab.title}`
+                : `Сохранён модуль формы: ${tab.title}`
+          );
+          await maybeAutoExportCfe(moduleDirty && !formDirty && tab.modulePath ? tab.modulePath : tab.filePath);
         }
       } catch (err) {
         addLog('error', `Ошибка сохранения ${tab.title}: ${String(err)}`);
@@ -3843,9 +4178,27 @@ export const App: React.FC = () => {
     setActiveTabId(tabId);
   }, [project?.rootPath]);
 
+  const handleToggleExtensionFlag = useCallback(
+    (ext: ExtensionListEntry, field: 'active' | 'safeMode', value: boolean) => {
+      setExtensionsList((prev) =>
+        prev.map((item) => (item.id === ext.id ? { ...item, [field]: value } : item))
+      );
+      if (project?.rootPath) {
+        const saved = loadSavedExtToggles(project.rootPath);
+        const k = extToggleKey(ext);
+        saved[k] = { ...saved[k], [field]: value };
+        saveExtTogglesForProject(project.rootPath, saved);
+      }
+    },
+    [project?.rootPath]
+  );
+
   const handleRefreshLocalExtensions = useCallback(async () => {
     if (!project) return;
-    const list = await window.ideApi.discoverLocalExtensions(project.rootPath);
+    const list = applySavedExtToggles(
+      project.rootPath,
+      await window.ideApi.discoverLocalExtensions(project.rootPath, parseExcludedDirs(excludedDirsRef.current))
+    );
     setExtensionsList((prev) => {
       const dbOnly = prev.filter((e) => e.inDatabase && !list.some((l) => l.name.toLowerCase() === e.name.toLowerCase()));
       const merged = list.map((l) => {
@@ -3888,13 +4241,14 @@ export const App: React.FC = () => {
             byName.set(k, {
               ...existing,
               inDatabase: true,
-              version: dbExt.version || existing.version,
+              version: existing.version || dbExt.version,
+              dbVersion: dbExt.version || existing.dbVersion,
               purpose: dbExt.purpose || existing.purpose,
               active: dbExt.active,
               safeMode: dbExt.safeMode,
             });
           } else {
-            byName.set(k, dbExt);
+            byName.set(k, { ...dbExt, dbVersion: dbExt.version });
           }
         }
         return Array.from(byName.values()).sort((a, b) => a.name.localeCompare(b.name, 'ru'));
@@ -3985,7 +4339,10 @@ export const App: React.FC = () => {
         `${res.message}${res.durationMs ? ` (${res.durationMs} мс)` : ''}${res.log ? `\n${res.log}` : ''}`
       );
       if (res.ok && res.targetDir) {
-        const discovered = await window.ideApi.discoverLocalExtensions(parentDir);
+        const discovered = applySavedExtToggles(
+          parentDir,
+          await window.ideApi.discoverLocalExtensions(parentDir)
+        );
         setExtensionsList(discovered);
         const imported = discovered.find(
           (e) => e.xmlPath.toLowerCase() === res.targetDir!.toLowerCase()
@@ -4246,9 +4603,9 @@ export const App: React.FC = () => {
       }
 
       const actionLabels: Record<ExtensionActionKind, string> = {
-        'load-xml': `Загрузка расширения «${ext.name}» в базу (из XML)...`,
+        'load-xml': `Полная загрузка расширения «${ext.name}» из XML…`,
         'dump-xml': `Выгрузка расширения «${ext.name}» из базы в XML...`,
-        'load-and-dump-cfe': `Загрузка XML в базу и сборка .cfe для «${ext.name}»...`,
+        'load-and-dump-cfe': `Полная загрузка XML и сборка .cfe для «${ext.name}»…`,
         'dump-cfe': `Сохранение «${ext.name}» в .cfe...`,
         'load-cfe': `Загрузка .cfe в расширение «${ext.name}»...`,
         'check-config': `Проверка конфигурации «${ext.name}» (1cv8)...`,
@@ -4563,6 +4920,12 @@ export const App: React.FC = () => {
         };
         const cats = await window.ideApi.indexSourceSet(extSet);
         if (project) {
+          const nextSets = [
+            ...project.sourceSets.filter(
+              (s) => s.absPath.toLowerCase() !== extSet.absPath.toLowerCase()
+            ),
+            extSet,
+          ];
           setProject((prev) => {
             if (!prev) return prev;
             const filtered = prev.sourceSets.filter(
@@ -4571,6 +4934,7 @@ export const App: React.FC = () => {
             return { ...prev, sourceSets: [...filtered, extSet] };
           });
           setCategoriesBySet((prev) => ({ ...prev, [extSet.name]: cats }));
+          void window.ideApi.debugSetSourceSets(nextSets).catch(() => {});
         } else {
           setProject({
             rootPath: res.targetDir,
@@ -4579,6 +4943,7 @@ export const App: React.FC = () => {
             rootFiles: [],
           });
           setCategoriesBySet({ [extSet.name]: cats });
+          void window.ideApi.debugSetSourceSets([extSet]).catch(() => {});
         }
         setLeftActivity('tree');
       }
@@ -4613,7 +4978,12 @@ export const App: React.FC = () => {
         );
         addLog(res.ok ? 'info' : 'error', res.log ? `${res.message}\n${res.log}` : res.message);
         if (res.ok) {
-          // Remember last saved binary path for next quick save
+          // Remember last saved binary path for next quick save and sync with debugger (<URL>file://...</URL>)
+          const nextSets = project
+            ? project.sourceSets.map((s) =>
+                s.name === ss.name ? { ...s, externalBinaryPath: outPath } : s
+              )
+            : [];
           setProject((prev) =>
             prev
               ? {
@@ -4624,6 +4994,9 @@ export const App: React.FC = () => {
                 }
               : prev
           );
+          if (nextSets.length > 0) {
+            void window.ideApi.debugSetSourceSets(nextSets).catch(() => {});
+          }
         }
       } catch (err) {
         addLog('error', err instanceof Error ? err.message : String(err));
@@ -5091,7 +5464,7 @@ export const App: React.FC = () => {
       if (!root) return;
       if (!window.confirm(`Откатить изменения в файле «${file.relPath}»?`)) return;
       setGitNotice(null);
-      const res = await window.ideApi.gitDiscardFile(root, file.relPath, file.status === 'U');
+      const res = await window.ideApi.gitDiscardFile(root, file.relPath, file.status === 'U', file.staged);
       if (res.ok) {
         setGitNotice({ ok: true, text: `Откачено: ${file.relPath}` });
         addLog('info', `Откачены изменения: ${file.relPath}`);
@@ -5104,6 +5477,26 @@ export const App: React.FC = () => {
     },
     [addLog, refreshGitStatus]
   );
+
+  const handleGitDiscardAll = useCallback(async () => {
+    const root = projectRef.current?.rootPath;
+    if (!root) return;
+    if (!window.confirm('Сбросить ВСЕ незафиксированные изменения и удалить неотслеживаемые файлы в репозитории?')) return;
+    setGitNotice(null);
+    const res = await window.ideApi.gitDiscardAll(root);
+    setGitNotice({ ok: res.ok, text: res.message });
+    addLog(res.ok ? 'info' : 'error', res.message);
+    await refreshGitStatus();
+  }, [addLog, refreshGitStatus]);
+
+  const handleOpenGitConsole = useCallback(async () => {
+    const root = projectRef.current?.rootPath;
+    if (!root) return;
+    const res = await window.ideApi.openTerminalInFolder(root);
+    if (!res.ok && res.message) {
+      addLog('error', `Не удалось открыть консоль: ${res.message}`);
+    }
+  }, [addLog]);
 
   const handleGitCommit = useCallback(
     async (message: string, stageAll?: boolean): Promise<boolean> => {
@@ -5713,17 +6106,39 @@ export const App: React.FC = () => {
                   <FolderUp size={13} />
                   <span>Загрузить конфигурацию из XML в базу 1С</span>
                 </div>
+                <div
+                  className={`onec-ctx-item ${busyTask || !project ? 'disabled' : ''}`}
+                  onClick={() => {
+                    if (busyTask || !project) return;
+                    setConfigMenuOpen(false);
+                    void handlePartialLoadChangedFiles();
+                  }}
+                >
+                  <FolderUp size={13} color="#16a34a" />
+                  <span>Загрузить изменённые файлы в базу (-listFile)...</span>
+                </div>
                 <div className="onec-ctx-sep" />
                 <div
                   className={`onec-ctx-item ${busyTask ? 'disabled' : ''}`}
                   onClick={() => {
                     if (busyTask) return;
                     setConfigMenuOpen(false);
-                    handleSyntaxCheck();
+                    handleSyntaxCheckCurrent();
                   }}
                 >
                   <CheckCircle2 size={13} color="#16a34a" />
-                  <span>Проверка модулей (BSL)</span>
+                  <span>Проверить текущий модуль (BSL)</span>
+                </div>
+                <div
+                  className={`onec-ctx-item ${busyTask ? 'disabled' : ''}`}
+                  onClick={() => {
+                    if (busyTask) return;
+                    setConfigMenuOpen(false);
+                    handleSyntaxCheckAll();
+                  }}
+                >
+                  <CheckCircle2 size={13} color="#3b82f6" />
+                  <span>Проверить все модули (BSL)</span>
                 </div>
                 <div
                   className={`onec-ctx-item ${busyTask ? 'disabled' : ''}`}
@@ -6103,9 +6518,9 @@ export const App: React.FC = () => {
           <button
             className="tb-btn"
             disabled={Boolean(busyTask)}
-            onClick={handleSyntaxCheck}
-            data-tip="Проверить синтаксис BSL"
-            aria-label="Проверить синтаксис"
+            onClick={handleSyntaxCheckCurrent}
+            data-tip="Проверить синтаксис текущего модуля BSL"
+            aria-label="Проверить синтаксис текущего модуля"
           >
             <CheckCircle2 size={15} strokeWidth={1.75} className="ij-check-icon" />
           </button>
@@ -6316,6 +6731,9 @@ export const App: React.FC = () => {
               onStageFile={handleGitStage}
               onUnstageFile={handleGitUnstage}
               onDiscardFile={handleGitDiscard}
+              onDiscardAll={handleGitDiscardAll}
+              onOpenConsole={handleOpenGitConsole}
+              onPartialLoadToDb={() => void handlePartialLoadChangedFiles()}
               onCommit={handleGitCommit}
               onOpenWorkingDiff={handleOpenWorkingDiff}
               onOpenCommitFileDiff={handleOpenCommitFileDiff}
@@ -6703,6 +7121,7 @@ export const App: React.FC = () => {
                 onCreateExtension={handleCreateExtension}
                 onCheckModules={handleCheckExtensionModules}
                 onRunExtensionAction={handleRunExtensionAction}
+                onToggleExtensionFlag={handleToggleExtensionFlag}
               />
             ) : activeTab.kind === 'doc' && activeTab.docPayload ? (
               <SymbolDocTab
@@ -7737,7 +8156,14 @@ export const App: React.FC = () => {
         settings={oneCSettings}
         extensions={extensionsList}
         onClose={() => setSettingsOpen(false)}
-        onSave={saveSettings}
+        onSave={(next) => {
+          const prevExcluded = (oneCSettings.excludedDirs ?? '').trim();
+          const nextExcluded = (next.excludedDirs ?? '').trim();
+          saveSettings(next);
+          if (prevExcluded !== nextExcluded && project?.rootPath) {
+            void loadProjectPath(project.rootPath, parseExcludedDirs(next.excludedDirs));
+          }
+        }}
       />
 
       <DebugSettingsModal

@@ -3194,6 +3194,7 @@ export async function createExtension(params: CreateExtensionParams): Promise<Cr
   // Detect XML version, compatibility mode, and Russian language UUID from main configuration
   let xmlVersion = '2.18';
   let compatMode = 'Version8_3_24';
+  let interfaceMode = 'TaxiEnableVersion8_2';
   let mainRuLangUuid = '';
 
   if (params.mainConfigAbsPath) {
@@ -3203,8 +3204,11 @@ export async function createExtension(params: CreateExtensionParams): Promise<Cr
         const mainRaw = await fsp.readFile(mainCfgPath, 'utf8');
         const vm = mainRaw.match(/<MetaDataObject[^>]*\bversion="([^"]+)"/);
         if (vm?.[1]) xmlVersion = vm[1];
-        const cm = mainRaw.match(/<CompatibilityMode>([^<]+)<\/CompatibilityMode>/);
+        const cm = mainRaw.match(/<ConfigurationExtensionCompatibilityMode>([^<]+)<\/ConfigurationExtensionCompatibilityMode>/)
+          ?? mainRaw.match(/<CompatibilityMode>([^<]+)<\/CompatibilityMode>/);
         if (cm?.[1]) compatMode = cm[1].trim();
+        const im = mainRaw.match(/<InterfaceCompatibilityMode>([^<]+)<\/InterfaceCompatibilityMode>/);
+        if (im?.[1]) interfaceMode = im[1].trim();
       } catch {
         // use defaults
       }
@@ -3263,7 +3267,7 @@ export async function createExtension(params: CreateExtensionParams): Promise<Cr
     `\t\t\t<Copyright/>\r\n` +
     `\t\t\t<VendorInformationAddress/>\r\n` +
     `\t\t\t<ConfigurationInformationAddress/>\r\n` +
-    `\t\t\t<InterfaceCompatibilityMode>TaxiEnableVersion8_2</InterfaceCompatibilityMode>\r\n` +
+    `\t\t\t<InterfaceCompatibilityMode>${escXml(interfaceMode)}</InterfaceCompatibilityMode>\r\n` +
     `\t\t</Properties>\r\n` +
     `\t\t<ChildObjects>\r\n` +
     `\t\t\t<Language>Русский</Language>\r\n` +

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, screen, shell } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import {
@@ -30,14 +30,17 @@ import {
   saveMetadataObjectModel,
   saveMetadataTabularSectionProps,
 } from './metadataEditor';
-import { loadFormModel, saveFormModel } from './formXml';
+import { loadFormModel, saveFormModel, serializeFormModel } from './formXml';
+import { resolveFormPreviewContext } from './formPreviewContext';
 import {
+  collectPartialLoadPlan,
   exportExtensionToCfe,
   ExtensionActionKind,
   importCfeToProject,
   launchOneCEnterprise,
   listInfobaseExtensions,
   loadDirtyExtensionsBeforeDebug,
+  loadPartialFilesToDb,
   MainConfigActionKind,
   packExternalEpfErf,
   runExtensionAction,
@@ -57,6 +60,7 @@ import {
 } from './updater';
 import {
   gitCommitChanges,
+  gitDiscardAll,
   gitDiscardFile,
   gitGetCommitFileDiff,
   gitGetCommitFiles,
@@ -67,11 +71,13 @@ import {
   gitRestoreFileFromCommit,
   gitStageFile,
   gitUnstageFile,
+  openGitConsole,
 } from './gitService';
 import {
   DebugBreakOnErrorSettings,
   DebugBreakpoint,
   DebugCalcPathStep,
+  DirtyLoadTarget,
   FormModel,
   IndexedObject,
   MetadataAttributeProps,
@@ -294,6 +300,12 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
+function loadProgressFor({ sender }: Electron.IpcMainInvokeEvent) {
+  return (label: string) => {
+    if (!sender.isDestroyed()) sender.send('ide:loadProgress', label);
+  };
+}
+
 function registerIpc(): void {
   // Wrap ipcMain.handle so every backend exception is captured with full stack trace in nexo-bsl.log
   const origHandle = ipcMain.handle.bind(ipcMain);
@@ -326,8 +338,8 @@ function registerIpc(): void {
     return cliDir ?? null;
   });
 
-  ipcMain.handle('ide:openProject', async (_e, rootPath: string) => {
-    const info = await openProject(rootPath);
+  ipcMain.handle('ide:openProject', async (_e, rootPath: string, excludedDirs?: string[]) => {
+    const info = await openProject(rootPath, excludedDirs);
     debugSession.setSourceSets(info.sourceSets);
     startProjectWatcher(rootPath);
     // Warm up BSL symbol index in background so Ctrl+T opens instantly
@@ -375,6 +387,17 @@ function registerIpc(): void {
   ipcMain.handle('ide:saveForm', async (_e, model: FormModel) => {
     return saveFormModel(model);
   });
+
+  ipcMain.handle('ide:serializeForm', async (_e, model: FormModel) => {
+    return serializeFormModel(model);
+  });
+
+  ipcMain.handle(
+    'ide:loadFormPreviewContext',
+    async (_e, formXmlPath: string, baseSourcePath?: string) => {
+      return resolveFormPreviewContext(formXmlPath, baseSourcePath);
+    }
+  );
 
   ipcMain.handle('ide:saveMetadataAttribute', async (_e, attr: MetadataAttributeProps) => {
     await saveMetadataAttributePropsFull(attr);
@@ -499,6 +522,7 @@ function registerIpc(): void {
       }
       for (const ent of entries) {
         if (ent.name === '.git' || ent.name === 'node_modules') continue;
+        if (ent.name.toLowerCase() === 'configdumpinfo.xml') continue;
         const full = path.join(cur, ent.name);
         if (ent.isDirectory()) {
           await walk(full);
@@ -552,9 +576,28 @@ function registerIpc(): void {
       _e,
       settings: OneCSettings,
       mode: 'enterprise' | 'debug' | 'designer',
-      changedExtensions?: { name: string; sourcePath: string }[]
+      changedExtensions?: DirtyLoadTarget[]
     ) => {
-      return launchOneCEnterprise(settings, mode, changedExtensions);
+      return launchOneCEnterprise(settings, mode, changedExtensions, loadProgressFor(_e));
+    }
+  );
+
+  ipcMain.handle(
+    'ide:collectPartialLoadPlan',
+    async (
+      _e,
+      rootPath: string,
+      sourceSets: SourceSetInfo[],
+      trackedFilesBySource?: Record<string, string[]>
+    ) => {
+      return collectPartialLoadPlan(rootPath, sourceSets, trackedFilesBySource);
+    }
+  );
+
+  ipcMain.handle(
+    'ide:loadPartialFilesToDb',
+    async (_e, settings: OneCSettings, targets: DirtyLoadTarget[]) => {
+      return loadPartialFilesToDb(settings, targets, loadProgressFor(_e));
     }
   );
 
@@ -566,8 +609,8 @@ function registerIpc(): void {
     return checkBslContent(filePath, relativePath, content, hasBom);
   });
 
-  ipcMain.handle('ide:discoverLocalExtensions', async (_e, rootPath: string) => {
-    return discoverLocalExtensions(rootPath);
+  ipcMain.handle('ide:discoverLocalExtensions', async (_e, rootPath: string, excludedDirs?: string[]) => {
+    return discoverLocalExtensions(rootPath, excludedDirs);
   });
 
   ipcMain.handle('ide:listInfobaseExtensions', async (_e, settings: OneCSettings) => {
@@ -746,12 +789,47 @@ function registerIpc(): void {
     }
   });
 
-  ipcMain.handle('ide:setWindowSize', async (_e, width: number, height: number) => {
-    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMaximized()) return;
-    const [minW, minH] = mainWindow.getMinimumSize();
-    const w = Math.max(minW || 560, Math.round(width));
-    const h = Math.max(minH || 380, Math.round(height));
-    mainWindow.setSize(w, h);
+  // Keep the grip responsive even when the renderer is busy laying out a form.
+  let finishResize: ((commit: boolean) => void) | undefined;
+  ipcMain.on('ide:beginWindowResize', (event) => {
+    const win = mainWindow;
+    if (!win || win.isDestroyed() || win.webContents !== event.sender || win.isMaximized()) return;
+    finishResize?.(false);
+    const start = screen.getCursorScreenPoint();
+    const [width, height] = win.getSize();
+    const [minWidth, minHeight] = win.getMinimumSize();
+    let lastWidth = width;
+    let lastHeight = height;
+    const update = () => {
+      if (win.isDestroyed() || win.isMaximized()) return cancel();
+      const point = screen.getCursorScreenPoint();
+      const w = Math.max(minWidth, width + point.x - start.x);
+      const h = Math.max(minHeight, height + point.y - start.y);
+      if (w === lastWidth && h === lastHeight) return;
+      lastWidth = w;
+      lastHeight = h;
+      win.setSize(w, h);
+    };
+    const timer = setInterval(update, 8);
+    const cancel = () => finishResize?.(false);
+    finishResize = (commit) => {
+      finishResize = undefined;
+      clearInterval(timer);
+      win.off('blur', cancel);
+      win.off('closed', cancel);
+      event.sender.off('did-start-loading', cancel);
+      event.sender.off('render-process-gone', cancel);
+      if (commit) update();
+    };
+    win.once('blur', cancel);
+    win.once('closed', cancel);
+    event.sender.once('did-start-loading', cancel);
+    event.sender.once('render-process-gone', cancel);
+  });
+  ipcMain.on('ide:endWindowResize', (event) => {
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents === event.sender) {
+      finishResize?.(true);
+    }
   });
 
   ipcMain.handle('ide:gitSwitchBranch', async (_e, root: string, name: string, create: boolean) => {
@@ -763,9 +841,13 @@ function registerIpc(): void {
   ipcMain.handle('ide:gitInit', async (_e, rootPath: string) => gitInitRepo(rootPath));
   ipcMain.handle('ide:gitStageFile', async (_e, rootPath: string, relPath: string) => gitStageFile(rootPath, relPath));
   ipcMain.handle('ide:gitUnstageFile', async (_e, rootPath: string, relPath: string) => gitUnstageFile(rootPath, relPath));
-  ipcMain.handle('ide:gitDiscardFile', async (_e, rootPath: string, relPath: string, isUntracked: boolean) =>
-    gitDiscardFile(rootPath, relPath, isUntracked)
+  ipcMain.handle(
+    'ide:gitDiscardFile',
+    async (_e, rootPath: string, relPath: string, isUntracked: boolean, isStaged?: boolean) =>
+      gitDiscardFile(rootPath, relPath, isUntracked, Boolean(isStaged))
   );
+  ipcMain.handle('ide:gitDiscardAll', async (_e, rootPath: string) => gitDiscardAll(rootPath));
+  ipcMain.handle('ide:openTerminalInFolder', async (_e, folderPath: string) => openGitConsole(folderPath));
   ipcMain.handle('ide:gitCommit', async (_e, rootPath: string, message: string, stageAll?: boolean) =>
     gitCommitChanges(rootPath, message, Boolean(stageAll))
   );
@@ -797,18 +879,19 @@ function registerIpc(): void {
         breakpoints: DebugBreakpoint[];
         launchClient: boolean;
         breakOnError?: DebugBreakOnErrorSettings;
-        changedExtensions?: { name: string; sourcePath: string }[];
+        changedExtensions?: DirtyLoadTarget[];
       }
     ) => {
       let loadedExtensions: string[] = [];
       let extLog: string | undefined;
       if (payload.launchClient && payload.settings.autoLoadToDbBeforeRun) {
-        const loadRes = await loadDirtyExtensionsBeforeDebug(payload.settings, payload.changedExtensions);
+        const loadRes = await loadDirtyExtensionsBeforeDebug(payload.settings, payload.changedExtensions, loadProgressFor(_e));
         if (!loadRes.ok) {
           return { ok: false, message: loadRes.message, log: loadRes.log };
         }
         loadedExtensions = loadRes.loadedNames;
         extLog = loadRes.log;
+        if (loadedExtensions.length) loadProgressFor(_e)('Запуск отладки…');
       }
       const res = await debugSession.startSession({
         settings: payload.settings,

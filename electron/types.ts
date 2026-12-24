@@ -448,6 +448,12 @@ export interface ProjectSymbolEntry {
   ownerTitle: string;
 }
 
+export interface FormChoiceListItem {
+  presentation: string;
+  value: string;
+  valueType?: string;
+}
+
 export interface FormItemNode {
   uid: string;
   tag: string;
@@ -474,6 +480,7 @@ export interface FormItemNode {
   visible?: boolean;
   enabled?: boolean;
   titleLocation?: string;
+  choiceList?: FormChoiceListItem[];
   rawProps?: Record<string, string | boolean>;
   inheritedProps?: { title?: string; dataPath?: string; commandName?: string };
   events: { name: string; handler: string; callType?: string }[];
@@ -536,7 +543,20 @@ export interface FormModel {
   parameters: FormParameterNode[];
   objectSynonyms: Record<string, string>;
   objectTypes: Record<string, string[]>;
+  objectMetaXml?: string;
+  baseFormXml?: string;
   rawXml: string;
+}
+
+export interface FormPreviewContextData {
+  objectMetaXml?: string;
+  baseFormXml?: string;
+  interfaceMode?: string;
+  configInterfaceMode?: string;
+  styleItems?: Record<string, string>;
+  commonCommands?: Record<string, string>;
+  commonPictures?: Record<string, { mime: string; data: string }>;
+  refMeta?: Record<string, string>;
 }
 
 export interface OneCSettings {
@@ -554,6 +574,13 @@ export interface OneCSettings {
   autoBuildCfeOnSave: boolean;
   autoLoadToDbBeforeRun: boolean;
   extraArgs: string;
+  excludedDirs?: string;
+  // Partial loading & 1C 8.5.5+ LoadConfigFromFiles options
+  loadFilesMode?: 'full' | 'partial';
+  loadUpdateConfigDumpInfo?: boolean;
+  loadNoCheck?: boolean;
+  loadFormat?: '' | 'Hierarchical' | 'Plain';
+  loadJobsCount?: number;
   // HTTP Debugger (dbgs / RDBG)
   debugMode?: 'auto' | 'external';
   debuggerUrl?: string;
@@ -609,6 +636,8 @@ export interface DebugStackFrame {
   propertyId: string;
   extensionName?: string;
   moduleType?: string;
+  url?: string;
+  extId?: string;
   version?: string;
   filePath?: string;
 }
@@ -676,6 +705,7 @@ export interface ExtensionListEntry {
   name: string;
   synonym: string;
   version: string;
+  dbVersion?: string;
   purpose: string;
   namePrefix: string;
   xmlPath: string;
@@ -685,6 +715,22 @@ export interface ExtensionListEntry {
   safeMode: boolean;
   unsafeActionProtection: boolean;
   scope: string;
+}
+
+export interface DirtyLoadTarget {
+  name: string;
+  sourcePath: string;
+  isExtension?: boolean;
+  files?: string[];
+}
+
+export interface PartialLoadPlanItem {
+  name: string;
+  sourcePath: string;
+  isExtension: boolean;
+  files: string[];
+  hasConfigDumpInfo: boolean;
+  localVersion?: string;
 }
 
 export interface RunnerResult {

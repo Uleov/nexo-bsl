@@ -24,8 +24,10 @@ export interface ResolvedModuleInfo {
   filePath: string;
   objectId: string;
   propertyId: string;
-  moduleType: 'ConfigModule' | 'ExtensionModule';
+  moduleType: 'ConfigModule' | 'ExtensionModule' | 'ExtMDModule';
   extensionName: string;
+  url?: string;
+  extId?: string;
   version: string;
   displayName: string;
 }
@@ -107,6 +109,8 @@ export class DebugModuleResolver {
   private byFile = new Map<string, ResolvedModuleInfo>();
   private byKey = new Map<string, ResolvedModuleInfo>();
   private liveVersions = new Map<string, string>();
+  private liveUrls = new Map<string, string>();
+  private liveExtIds = new Map<string, string>();
   private dumpInfoCache = new Map<string, Map<string, DumpInfoEntry>>();
 
   setSourceSets(sourceSets: SourceSetInfo[]): void {
@@ -120,12 +124,29 @@ export class DebugModuleResolver {
     return `${objectId.toLowerCase()}|${propertyId.toLowerCase()}|${(extensionName || '').toLowerCase()}`;
   }
 
-  recordLiveVersion(objectId: string, propertyId: string, extensionName: string, version: string): void {
-    if (!objectId || !propertyId || !version || /^0+$/.test(version)) return;
+  recordLiveVersion(
+    objectId: string,
+    propertyId: string,
+    extensionName: string,
+    version: string,
+    url?: string,
+    extId?: string
+  ): void {
+    if (!objectId || !propertyId) return;
     const key = this.makeKey(objectId, propertyId, extensionName);
-    this.liveVersions.set(key, version);
     const cached = this.byKey.get(key);
-    if (cached) cached.version = version;
+    if (version && !/^0+$/.test(version)) {
+      this.liveVersions.set(key, version);
+      if (cached) cached.version = version;
+    }
+    if (url && url.trim()) {
+      this.liveUrls.set(key, url.trim());
+      if (cached) cached.url = url.trim();
+    }
+    if (extId && extId.trim()) {
+      this.liveExtIds.set(key, extId.trim());
+      if (cached) cached.extId = extId.trim();
+    }
   }
 
   private async getDumpInfo(ssAbsPath: string): Promise<Map<string, DumpInfoEntry>> {
@@ -151,16 +172,158 @@ export class DebugModuleResolver {
   private findSourceSetForFile(filePath: string): SourceSetInfo | null {
     const norm = normPath(filePath);
     let best: SourceSetInfo | null = null;
-    let bestLen = -1;
+    let bestScore = -1;
     for (const ss of this.sourceSets) {
       if (!ss.absPath) continue;
       const base = normPath(ss.absPath);
-      if ((norm === base || norm.startsWith(`${base}\\`)) && base.length > bestLen) {
-        best = ss;
-        bestLen = base.length;
+      if (norm === base || norm.startsWith(`${base}\\`)) {
+        let score = base.length;
+        // When multiple EXTERNAL processors share the same folder, prefer the one whose object folder matches
+        if (ss.type === 'EXTERNAL' && ss.configName) {
+          const rel = path.relative(ss.absPath, filePath).replace(/\\/g, '/');
+          const firstSeg = rel.split('/')[0] || '';
+          if (firstSeg.toLowerCase() === ss.configName.toLowerCase()) {
+            score += 10000;
+          }
+        }
+        if (score > bestScore) {
+          best = ss;
+          bestScore = score;
+        }
       }
     }
     return best;
+  }
+
+  private to1CFileUrl(filePath: string): string {
+    return 'file://' + path.resolve(filePath).replace(/\\/g, '/');
+  }
+
+  private findExternalBinaryUrl(
+    baseDir: string,
+    objName: string,
+    kindHint?: 'epf' | 'erf',
+    explicitBinaryPath?: string
+  ): string | undefined {
+    if (explicitBinaryPath && fs.existsSync(explicitBinaryPath)) {
+      return this.to1CFileUrl(explicitBinaryPath);
+    }
+    const ext = kindHint === 'erf' ? 'erf' : 'epf';
+    const candidates = [
+      path.join(baseDir, `${objName}.${ext}`),
+      path.join(path.dirname(baseDir), `${objName}.${ext}`),
+      path.join(path.dirname(path.dirname(baseDir)), `${objName}.${ext}`),
+    ];
+    for (const c of candidates) {
+      if (fs.existsSync(c)) return this.to1CFileUrl(c);
+    }
+    return undefined;
+  }
+
+  private async resolveExternalModuleFromDir(
+    baseDir: string,
+    filePath: string,
+    kindHint?: 'epf' | 'erf',
+    explicitRootXml?: string,
+    explicitBinaryPath?: string
+  ): Promise<ResolvedModuleInfo | null> {
+    const rel = path.relative(baseDir, filePath).replace(/\\/g, '/');
+    const parts = rel.split('/');
+    let objectId: string | null = null;
+    let propertyId: string | null = null;
+    let displayName = path.basename(filePath, '.bsl');
+    const kindLabel = kindHint === 'erf' ? 'ERF' : 'EPF';
+    const objName = parts[0] || '';
+
+    // <ObjName>/Ext/ObjectModule.bsl
+    if (parts.length === 3 && parts[1].toLowerCase() === 'ext' && parts[2].toLowerCase() === 'objectmodule.bsl') {
+      const rootXml =
+        explicitRootXml && fs.existsSync(explicitRootXml)
+          ? explicitRootXml
+          : path.join(baseDir, `${objName}.xml`);
+      objectId = await readUuidFromXml(rootXml);
+      propertyId = MODULE_PROPERTY_IDS.OBJECT_MODULE;
+      displayName = `[${kindLabel}] ${objName} · Модуль объекта`;
+    }
+    // <ObjName>/Forms/<FormName>/Ext/Form/Module.bsl
+    else if (
+      parts.length === 6 &&
+      parts[1] === 'Forms' &&
+      parts[3].toLowerCase() === 'ext' &&
+      parts[4].toLowerCase() === 'form' &&
+      parts[5].toLowerCase() === 'module.bsl'
+    ) {
+      const [, , formName] = parts;
+      objectId = await readUuidFromXml(path.join(baseDir, objName, 'Forms', `${formName}.xml`));
+      propertyId = MODULE_PROPERTY_IDS.FORM_MODULE;
+      displayName = `[${kindLabel}] ${objName} · Форма ${formName}`;
+    }
+    // <ObjName>/Commands/<CmdName>/Ext/CommandModule.bsl
+    else if (
+      parts.length === 5 &&
+      parts[1] === 'Commands' &&
+      parts[3].toLowerCase() === 'ext' &&
+      parts[4].toLowerCase() === 'commandmodule.bsl'
+    ) {
+      const [, , cmdName] = parts;
+      objectId = await readUuidFromXml(path.join(baseDir, objName, 'Commands', `${cmdName}.xml`));
+      propertyId = MODULE_PROPERTY_IDS.COMMAND_MODULE;
+      displayName = `[${kindLabel}] ${objName} · Команда ${cmdName}`;
+    }
+
+    if (!objectId || !propertyId) return null;
+
+    const key = this.makeKey(objectId, propertyId, '');
+    const liveVer = this.liveVersions.get(key);
+    const liveUrl = this.liveUrls.get(key);
+    const liveExtId = this.liveExtIds.get(key);
+    const resolvedUrl = liveUrl || this.findExternalBinaryUrl(baseDir, objName, kindHint, explicitBinaryPath);
+    const resolvedExtId = liveExtId || (propertyId === MODULE_PROPERTY_IDS.FORM_MODULE ? '1' : undefined);
+    const resolved: ResolvedModuleInfo = {
+      filePath: path.resolve(filePath),
+      objectId: objectId.toLowerCase(),
+      propertyId: propertyId.toLowerCase(),
+      moduleType: 'ExtMDModule',
+      extensionName: '',
+      url: resolvedUrl,
+      extId: resolvedExtId,
+      version: liveVer || ZERO_VERSION,
+      displayName,
+    };
+    this.byFile.set(normPath(filePath), resolved);
+    this.byKey.set(key, resolved);
+    return resolved;
+  }
+
+  private async tryResolveStandaloneExternalFile(filePath: string): Promise<ResolvedModuleInfo | null> {
+    let cur = path.dirname(path.resolve(filePath));
+    for (let depth = 0; depth < 6; depth++) {
+      const parent = path.dirname(cur);
+      if (!parent || parent === cur) break;
+      const dirName = path.basename(cur);
+      const siblingXml = path.join(parent, `${dirName}.xml`);
+      if (fs.existsSync(siblingXml)) {
+        try {
+          const fh = await fsp.open(siblingXml, 'r');
+          try {
+            const buf = Buffer.alloc(2048);
+            const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+            const head = buf.subarray(0, bytesRead).toString('utf8');
+            const isEpf = /<ExternalDataProcessor\b/i.test(head);
+            const isErf = /<ExternalReport\b/i.test(head);
+            if (isEpf || isErf) {
+              return this.resolveExternalModuleFromDir(parent, filePath, isErf ? 'erf' : 'epf', siblingXml);
+            }
+          } finally {
+            await fh.close();
+          }
+        } catch {
+          // ignore
+        }
+      }
+      cur = parent;
+    }
+    return null;
   }
 
   async resolveFromFile(filePath: string): Promise<ResolvedModuleInfo | null> {
@@ -170,11 +333,27 @@ export class DebugModuleResolver {
       const key = this.makeKey(existing.objectId, existing.propertyId, existing.extensionName);
       const liveVer = this.liveVersions.get(key);
       if (liveVer) existing.version = liveVer;
+      const liveUrl = this.liveUrls.get(key);
+      if (liveUrl) existing.url = liveUrl;
+      const liveExtId = this.liveExtIds.get(key);
+      if (liveExtId) existing.extId = liveExtId;
       return existing;
     }
 
     const ss = this.findSourceSetForFile(filePath);
-    if (!ss) return null;
+    if (!ss) {
+      return this.tryResolveStandaloneExternalFile(filePath);
+    }
+
+    if (ss.type === 'EXTERNAL') {
+      return this.resolveExternalModuleFromDir(
+        ss.absPath,
+        filePath,
+        ss.externalKind,
+        ss.externalXmlPath,
+        ss.externalBinaryPath
+      );
+    }
 
     const rel = path.relative(ss.absPath, filePath).replace(/\\/g, '/');
     const parts = rel.split('/');
@@ -344,7 +523,8 @@ export class DebugModuleResolver {
     objectId: string,
     propertyId: string,
     extensionName: string,
-    presentation: string
+    presentation: string,
+    moduleType?: string
   ): Promise<string | undefined> {
     if (objectId && propertyId) {
       const key = this.makeKey(objectId, propertyId, extensionName);
@@ -352,12 +532,118 @@ export class DebugModuleResolver {
       if (cached && fs.existsSync(cached.filePath)) return cached.filePath;
     }
 
+    const cleanPres = (presentation || '').split('(')[0].trim();
+    const isExtMd =
+      moduleType === 'ExtMDModule' ||
+      /^(?:ВнешняяОбработка|ВнешнийОтчет|ExternalDataProcessor|ExternalReport)\./i.test(cleanPres);
+
+    // 1. Handle ExternalDataProcessor / ExternalReport (.epf / .erf)
+    if (isExtMd) {
+      const externalSets = this.sourceSets.filter((s) => s.type === 'EXTERNAL' && s.absPath);
+      const segs = cleanPres ? cleanPres.split('.') : [];
+      const presObjName = segs.length >= 2 ? segs[1] : '';
+
+      // 1a. Match by presentation segments inside EXTERNAL sourceSets
+      if (segs.length >= 2) {
+        for (const ss of externalSets) {
+          const objName = ss.configName || presObjName;
+          if (presObjName && objName.toLowerCase() !== presObjName.toLowerCase()) continue;
+          let candidate: string | undefined;
+          if (segs.length >= 4 && (segs[2].toLowerCase() === 'форма' || segs[2].toLowerCase() === 'form')) {
+            candidate = path.join(ss.absPath, objName, 'Forms', segs[3], 'Ext', 'Form', 'Module.bsl');
+          } else if (segs.length >= 4 && (segs[2].toLowerCase() === 'команда' || segs[2].toLowerCase() === 'command')) {
+            candidate = path.join(ss.absPath, objName, 'Commands', segs[3], 'Ext', 'CommandModule.bsl');
+          } else {
+            candidate = path.join(ss.absPath, objName, 'Ext', 'ObjectModule.bsl');
+          }
+          if (candidate && fs.existsSync(candidate)) {
+            if (objectId && propertyId) {
+              const key = this.makeKey(objectId, propertyId, '');
+              const info: ResolvedModuleInfo = {
+                filePath: path.resolve(candidate),
+                objectId: objectId.toLowerCase(),
+                propertyId: propertyId.toLowerCase(),
+                moduleType: 'ExtMDModule',
+                extensionName: '',
+                url: this.liveUrls.get(key),
+                version: this.liveVersions.get(key) || ZERO_VERSION,
+                displayName: segs.slice(0, -1).join('.'),
+              };
+              this.byKey.set(key, info);
+              this.byFile.set(normPath(candidate), info);
+            }
+            return candidate;
+          }
+        }
+      }
+
+      // 1b. UUID scan fallback across all EXTERNAL sourceSets (works even if renamed at runtime / loaded via БСП)
+      if (objectId) {
+        const targetId = objectId.toLowerCase();
+        const pid = (propertyId || '').toLowerCase();
+        for (const ss of externalSets) {
+          const objName = ss.configName || (ss.externalXmlPath ? path.basename(ss.externalXmlPath, '.xml') : '');
+          if (!objName) continue;
+          if (pid === MODULE_PROPERTY_IDS.OBJECT_MODULE || !pid) {
+            const rootXml = ss.externalXmlPath || path.join(ss.absPath, `${objName}.xml`);
+            const id = await readUuidFromXml(rootXml);
+            if (id === targetId) {
+              const bsl = path.join(ss.absPath, objName, 'Ext', 'ObjectModule.bsl');
+              if (fs.existsSync(bsl)) {
+                await this.resolveExternalModuleFromDir(ss.absPath, bsl, ss.externalKind, rootXml);
+                return bsl;
+              }
+            }
+          }
+          if (pid === MODULE_PROPERTY_IDS.FORM_MODULE || !pid) {
+            const formsDir = path.join(ss.absPath, objName, 'Forms');
+            try {
+              const entries = await fsp.readdir(formsDir, { withFileTypes: true });
+              for (const ent of entries) {
+                if (!ent.isFile() || !ent.name.endsWith('.xml')) continue;
+                const id = await readUuidFromXml(path.join(formsDir, ent.name));
+                if (id === targetId) {
+                  const formName = ent.name.slice(0, -4);
+                  const bsl = path.join(formsDir, formName, 'Ext', 'Form', 'Module.bsl');
+                  if (fs.existsSync(bsl)) {
+                    await this.resolveExternalModuleFromDir(ss.absPath, bsl, ss.externalKind, ss.externalXmlPath);
+                    return bsl;
+                  }
+                }
+              }
+            } catch {
+              // no Forms dir
+            }
+          }
+          if (pid === MODULE_PROPERTY_IDS.COMMAND_MODULE || !pid) {
+            const cmdsDir = path.join(ss.absPath, objName, 'Commands');
+            try {
+              const entries = await fsp.readdir(cmdsDir, { withFileTypes: true });
+              for (const ent of entries) {
+                if (!ent.isFile() || !ent.name.endsWith('.xml')) continue;
+                const id = await readUuidFromXml(path.join(cmdsDir, ent.name));
+                if (id === targetId) {
+                  const cmdName = ent.name.slice(0, -4);
+                  const bsl = path.join(cmdsDir, cmdName, 'Ext', 'CommandModule.bsl');
+                  if (fs.existsSync(bsl)) {
+                    await this.resolveExternalModuleFromDir(ss.absPath, bsl, ss.externalKind, ss.externalXmlPath);
+                    return bsl;
+                  }
+                }
+              }
+            } catch {
+              // no Commands dir
+            }
+          }
+        }
+      }
+    }
+
     // Parse presentation string, e.g.:
     // "ОбщийМодуль.ТестОтладки.Модуль.ВыполнитьРасчет(...)"
     // "МоеРасширение Документ.ЗаказКлиента.МодульОбъекта.ПриЗаписи(...)"
     // "Обработка.Тест.Форма.Форма.ПриСозданииНаСервере(...)"
     // "МодульУправляемогоПриложения.ПриНачалеРаботыСистемы(...)"
-    const cleanPres = (presentation || '').split('(')[0].trim();
     if (cleanPres) {
       const candidateSets = extensionName
         ? this.sourceSets.filter(

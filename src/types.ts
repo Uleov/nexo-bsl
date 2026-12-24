@@ -433,6 +433,12 @@ export interface ProjectSymbolEntry {
   ownerTitle: string;
 }
 
+export interface FormChoiceListItem {
+  presentation: string;
+  value: string;
+  valueType?: string;
+}
+
 export interface FormItemNode {
   uid: string;
   tag: string;
@@ -459,6 +465,7 @@ export interface FormItemNode {
   visible?: boolean;
   enabled?: boolean;
   titleLocation?: string;
+  choiceList?: FormChoiceListItem[];
   rawProps?: Record<string, string | boolean>;
   inheritedProps?: { title?: string; dataPath?: string; commandName?: string };
   events: { name: string; handler: string; callType?: string }[];
@@ -521,7 +528,20 @@ export interface FormModel {
   parameters: FormParameterNode[];
   objectSynonyms: Record<string, string>;
   objectTypes: Record<string, string[]>;
+  objectMetaXml?: string;
+  baseFormXml?: string;
   rawXml: string;
+}
+
+export interface FormPreviewContextData {
+  objectMetaXml?: string;
+  baseFormXml?: string;
+  interfaceMode?: string;
+  configInterfaceMode?: string;
+  styleItems?: Record<string, string>;
+  commonCommands?: Record<string, string>;
+  commonPictures?: Record<string, { mime: string; data: string }>;
+  refMeta?: Record<string, string>;
 }
 
 export type FormSelection =
@@ -688,6 +708,12 @@ export interface OneCSettings {
   autoBuildCfeOnSave: boolean;
   autoLoadToDbBeforeRun: boolean;
   extraArgs: string;
+  excludedDirs?: string;
+  loadFilesMode?: 'full' | 'partial';
+  loadUpdateConfigDumpInfo?: boolean;
+  loadNoCheck?: boolean;
+  loadFormat?: '' | 'Hierarchical' | 'Plain';
+  loadJobsCount?: number;
   debugMode?: 'auto' | 'external';
   debuggerUrl?: string;
   debugPort?: number;
@@ -742,6 +768,8 @@ export interface DebugStackFrame {
   propertyId: string;
   extensionName?: string;
   moduleType?: string;
+  url?: string;
+  extId?: string;
   version?: string;
   filePath?: string;
 }
@@ -818,6 +846,7 @@ export interface ExtensionListEntry {
   name: string;
   synonym: string;
   version: string;
+  dbVersion?: string;
   purpose: string;
   namePrefix: string;
   xmlPath: string;
@@ -827,6 +856,22 @@ export interface ExtensionListEntry {
   safeMode: boolean;
   unsafeActionProtection: boolean;
   scope: string;
+}
+
+export interface DirtyLoadTarget {
+  name: string;
+  sourcePath: string;
+  isExtension?: boolean;
+  files?: string[];
+}
+
+export interface PartialLoadPlanItem {
+  name: string;
+  sourcePath: string;
+  isExtension: boolean;
+  files: string[];
+  hasConfigDumpInfo: boolean;
+  localVersion?: string;
 }
 
 export interface RunnerResult {
@@ -886,7 +931,7 @@ declare global {
     ideApi: {
       pickProjectFolder: () => Promise<string | null>;
       getDefaultProjectPath: () => Promise<string | null>;
-      openProject: (rootPath: string) => Promise<ProjectInfo>;
+      openProject: (rootPath: string, excludedDirs?: string[]) => Promise<ProjectInfo>;
       indexSourceSet: (sourceSet: SourceSetInfo) => Promise<CategorySummary[]>;
       loadObjectDetails: (obj: IndexedObject) => Promise<ObjectDetails>;
       readFile: (filePath: string) => Promise<{ content: string; hasBom: boolean }>;
@@ -898,6 +943,8 @@ declare global {
       ) => Promise<{ totalIndexed: number; items: ProjectSymbolEntry[] }>;
       loadForm: (formXmlPath: string, modulePath: string, baseSourcePath?: string) => Promise<FormModel>;
       saveForm: (model: FormModel) => Promise<string>;
+      serializeForm: (model: FormModel) => Promise<string>;
+      loadFormPreviewContext: (formXmlPath: string, baseSourcePath?: string) => Promise<FormPreviewContextData>;
       saveMetadataAttribute: (attr: MetadataAttributeProps) => Promise<boolean>;
       saveMetadataTabularSection: (ts: MetadataTabularSectionProps) => Promise<boolean>;
       loadMetadataFormProps: (
@@ -957,12 +1004,23 @@ declare global {
       pickDirectory: (title?: string) => Promise<string | null>;
       setTitleBarTheme: (mode: 'light' | 'dark') => Promise<void>;
       setWindowMode: (mode: 'launcher' | 'editor') => Promise<void>;
-      setWindowSize: (width: number, height: number) => Promise<void>;
+      beginWindowResize: () => void;
+      endWindowResize: () => void;
+
       exportCfe: (settings: OneCSettings) => Promise<RunnerResult>;
       launchOneC: (
         settings: OneCSettings,
         mode: 'enterprise' | 'debug' | 'designer',
-        changedExtensions?: { name: string; sourcePath: string }[]
+        changedExtensions?: DirtyLoadTarget[]
+      ) => Promise<RunnerResult>;
+      collectPartialLoadPlan: (
+        rootPath: string,
+        sourceSets: SourceSetInfo[],
+        trackedFilesBySource?: Record<string, string[]>
+      ) => Promise<PartialLoadPlanItem[]>;
+      loadPartialFilesToDb: (
+        settings: OneCSettings,
+        targets: DirtyLoadTarget[]
       ) => Promise<RunnerResult>;
       lintBslFolder: (folderPath: string) => Promise<{ checkedFiles: number; diagnostics: SyntaxDiagnostic[] }>;
       checkBslContent: (
@@ -971,7 +1029,7 @@ declare global {
         content: string,
         hasBom: boolean
       ) => Promise<SyntaxDiagnostic[]>;
-      discoverLocalExtensions: (rootPath: string) => Promise<ExtensionListEntry[]>;
+      discoverLocalExtensions: (rootPath: string, excludedDirs?: string[]) => Promise<ExtensionListEntry[]>;
       hasExtensionXml: (dir: string) => Promise<boolean>;
       getLatestMtimeMs: (dirPath: string) => Promise<number>;
       createExtension: (params: {
@@ -1065,8 +1123,11 @@ declare global {
       gitDiscardFile: (
         rootPath: string,
         relPath: string,
-        isUntracked: boolean
+        isUntracked: boolean,
+        isStaged?: boolean
       ) => Promise<{ ok: boolean; message?: string }>;
+      gitDiscardAll: (rootPath: string) => Promise<{ ok: boolean; message: string }>;
+      openTerminalInFolder: (folderPath: string) => Promise<{ ok: boolean; message?: string }>;
       gitCommit: (rootPath: string, message: string, stageAll?: boolean) => Promise<{ ok: boolean; message: string }>;
       gitGetWorkingDiff: (rootPath: string, relPath: string) => Promise<GitDiffResult>;
       gitGetCommitFiles: (rootPath: string, hash: string) => Promise<{ relPath: string; status: string }[]>;
@@ -1102,7 +1163,7 @@ declare global {
         breakpoints: DebugBreakpoint[];
         launchClient: boolean;
         breakOnError?: DebugBreakOnErrorSettings;
-        changedExtensions?: { name: string; sourcePath: string }[];
+        changedExtensions?: DirtyLoadTarget[];
       }) => Promise<{
         ok: boolean;
         message: string;
@@ -1139,6 +1200,7 @@ declare global {
         stackLevel?: number;
       }) => Promise<{ ok: boolean; variable?: DebugVariable; error?: string }>;
       onDebugState: (cb: (state: DebugSessionState) => void) => () => void;
+      onLoadProgress: (cb: (label: string) => void) => () => void;
       onDebugLog: (cb: (entry: DebugLogEvent) => void) => () => void;
       onDebugStopped: (
         cb: (payload: {

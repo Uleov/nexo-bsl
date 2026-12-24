@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { DiffEditor } from '@monaco-editor/react';
+import React, { useEffect, useRef, useState } from 'react';
+import { DiffEditor, DiffOnMount } from '@monaco-editor/react';
+import type * as monacoEditor from 'monaco-editor';
 import { Check, Columns, FileDiff, RotateCcw, Rows } from 'lucide-react';
 import { ensureBslLanguageRegistered } from '../bsl/bslLanguage';
 import { GitDiffResult } from '../types';
@@ -32,7 +33,36 @@ export const DiffViewerPane: React.FC<DiffViewerPaneProps> = ({
   onRevertAgentChange,
 }) => {
   const [sideBySide, setSideBySide] = useState(true);
+  const diffEditorRef = useRef<monacoEditor.editor.IStandaloneDiffEditor | null>(null);
   const lang = detectDiffLang(diff.relPath);
+
+  const handleMount: DiffOnMount = (editor) => {
+    diffEditorRef.current = editor;
+  };
+
+  useEffect(() => {
+    return () => {
+      const editor = diffEditorRef.current;
+      diffEditorRef.current = null;
+      if (!editor) return;
+      const model = editor.getModel();
+      try {
+        editor.setModel(null);
+      } catch {
+        // already disposed
+      }
+      try {
+        model?.original?.dispose();
+      } catch {
+        // ignore
+      }
+      try {
+        model?.modified?.dispose();
+      } catch {
+        // ignore
+      }
+    };
+  }, []);
 
   return (
     <div className="diff-pane-root">
@@ -92,6 +122,9 @@ export const DiffViewerPane: React.FC<DiffViewerPaneProps> = ({
           theme={themeMode === 'dark' ? '1c-dark' : '1c-light'}
           original={diff.original}
           modified={diff.modified}
+          keepCurrentOriginalModel={true}
+          keepCurrentModifiedModel={true}
+          onMount={handleMount}
           options={{
             readOnly: true,
             renderSideBySide: sideBySide,

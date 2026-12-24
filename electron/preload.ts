@@ -21,7 +21,8 @@ import { ExtensionActionKind, MainConfigActionKind } from './oneCRunner';
 export const ideApi = {
   pickProjectFolder: (): Promise<string | null> => ipcRenderer.invoke('ide:pickProjectFolder'),
   getDefaultProjectPath: (): Promise<string | null> => ipcRenderer.invoke('ide:getDefaultProjectPath'),
-  openProject: (rootPath: string) => ipcRenderer.invoke('ide:openProject', rootPath),
+  openProject: (rootPath: string, excludedDirs?: string[]) =>
+    ipcRenderer.invoke('ide:openProject', rootPath, excludedDirs),
   indexSourceSet: (sourceSet: SourceSetInfo) => ipcRenderer.invoke('ide:indexSourceSet', sourceSet),
   loadObjectDetails: (obj: IndexedObject) => ipcRenderer.invoke('ide:loadObjectDetails', obj),
   readFile: (filePath: string) => ipcRenderer.invoke('ide:readFile', filePath),
@@ -33,6 +34,9 @@ export const ideApi = {
   loadForm: (formXmlPath: string, modulePath: string, baseSourcePath?: string) =>
     ipcRenderer.invoke('ide:loadForm', formXmlPath, modulePath, baseSourcePath),
   saveForm: (model: FormModel) => ipcRenderer.invoke('ide:saveForm', model),
+  serializeForm: (model: FormModel) => ipcRenderer.invoke('ide:serializeForm', model),
+  loadFormPreviewContext: (formXmlPath: string, baseSourcePath?: string) =>
+    ipcRenderer.invoke('ide:loadFormPreviewContext', formXmlPath, baseSourcePath),
   saveMetadataAttribute: (attr: MetadataAttributeProps) =>
     ipcRenderer.invoke('ide:saveMetadataAttribute', attr),
   saveMetadataTabularSection: (ts: MetadataTabularSectionProps) =>
@@ -96,18 +100,28 @@ export const ideApi = {
     ipcRenderer.invoke('ide:setTitleBarTheme', mode),
   setWindowMode: (mode: 'launcher' | 'editor'): Promise<void> =>
     ipcRenderer.invoke('ide:setWindowMode', mode),
-  setWindowSize: (width: number, height: number): Promise<void> =>
-    ipcRenderer.invoke('ide:setWindowSize', width, height),
+  beginWindowResize: () => ipcRenderer.send('ide:beginWindowResize'),
+  endWindowResize: () => ipcRenderer.send('ide:endWindowResize'),
   exportCfe: (settings: OneCSettings) => ipcRenderer.invoke('ide:exportCfe', settings),
   launchOneC: (
     settings: OneCSettings,
     mode: 'enterprise' | 'debug' | 'designer',
-    changedExtensions?: { name: string; sourcePath: string }[]
+    changedExtensions?: { name: string; sourcePath: string; isExtension?: boolean; files?: string[] }[]
   ) => ipcRenderer.invoke('ide:launchOneC', settings, mode, changedExtensions),
+  collectPartialLoadPlan: (
+    rootPath: string,
+    sourceSets: SourceSetInfo[],
+    trackedFilesBySource?: Record<string, string[]>
+  ) => ipcRenderer.invoke('ide:collectPartialLoadPlan', rootPath, sourceSets, trackedFilesBySource),
+  loadPartialFilesToDb: (
+    settings: OneCSettings,
+    targets: { name: string; sourcePath: string; isExtension?: boolean; files?: string[] }[]
+  ) => ipcRenderer.invoke('ide:loadPartialFilesToDb', settings, targets),
   lintBslFolder: (folderPath: string) => ipcRenderer.invoke('ide:lintBslFolder', folderPath),
   checkBslContent: (filePath: string, relativePath: string, content: string, hasBom: boolean) =>
     ipcRenderer.invoke('ide:checkBslContent', filePath, relativePath, content, hasBom),
-  discoverLocalExtensions: (rootPath: string) => ipcRenderer.invoke('ide:discoverLocalExtensions', rootPath),
+  discoverLocalExtensions: (rootPath: string, excludedDirs?: string[]) =>
+    ipcRenderer.invoke('ide:discoverLocalExtensions', rootPath, excludedDirs),
   hasExtensionXml: (dir: string) => ipcRenderer.invoke('ide:hasExtensionXml', dir),
   getLatestMtimeMs: (dirPath: string): Promise<number> => ipcRenderer.invoke('ide:getLatestMtimeMs', dirPath),
   createExtension: (params: {
@@ -165,8 +179,10 @@ export const ideApi = {
   gitInit: (rootPath: string) => ipcRenderer.invoke('ide:gitInit', rootPath),
   gitStageFile: (rootPath: string, relPath: string) => ipcRenderer.invoke('ide:gitStageFile', rootPath, relPath),
   gitUnstageFile: (rootPath: string, relPath: string) => ipcRenderer.invoke('ide:gitUnstageFile', rootPath, relPath),
-  gitDiscardFile: (rootPath: string, relPath: string, isUntracked: boolean) =>
-    ipcRenderer.invoke('ide:gitDiscardFile', rootPath, relPath, isUntracked),
+  gitDiscardFile: (rootPath: string, relPath: string, isUntracked: boolean, isStaged?: boolean) =>
+    ipcRenderer.invoke('ide:gitDiscardFile', rootPath, relPath, isUntracked, isStaged),
+  gitDiscardAll: (rootPath: string) => ipcRenderer.invoke('ide:gitDiscardAll', rootPath),
+  openTerminalInFolder: (folderPath: string) => ipcRenderer.invoke('ide:openTerminalInFolder', folderPath),
   gitCommit: (rootPath: string, message: string, stageAll?: boolean) =>
     ipcRenderer.invoke('ide:gitCommit', rootPath, message, stageAll),
   gitGetWorkingDiff: (rootPath: string, relPath: string) =>
@@ -253,6 +269,11 @@ export const ideApi = {
     return () => {
       ipcRenderer.removeListener('ide:debugState', listener);
     };
+  },
+  onLoadProgress: (cb: (label: string) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, label: string) => cb(label);
+    ipcRenderer.on('ide:loadProgress', listener);
+    return () => { ipcRenderer.removeListener('ide:loadProgress', listener); };
   },
   onDebugLog: (cb: (entry: DebugLogEvent) => void) => {
     const listener = (_e: Electron.IpcRendererEvent, entry: DebugLogEvent) => cb(entry);

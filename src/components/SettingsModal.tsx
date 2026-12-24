@@ -176,6 +176,75 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <span>Загружать XML расширения в базу перед запуском 1С:Предприятие / Отладки</span>
           </label>
 
+          <div className="settings-section">Загрузка конфигурации из файлов (/LoadConfigFromFiles, 1С 8.3 / 8.5.5+)</div>
+
+          <div className="settings-row">
+            <label>Режим автозагрузки перед запуском базы</label>
+            <select
+              value={draft.loadFilesMode ?? 'partial'}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  loadFilesMode: e.target.value as 'full' | 'partial',
+                })
+              }
+            >
+              <option value="full">Полная загрузка изменённых расширений</option>
+              <option value="partial">Частичная загрузка только изменённых файлов (-listFile)</option>
+            </select>
+            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              Новое расширение загружается целиком. Для существующего загружаются изменения по сохранениям в IDE и Git. Если список файлов пуст, загружается всё расширение. При ошибке частичной загрузки полная не запускается.
+            </span>
+          </div>
+
+          <div className="settings-two-col">
+            <div className="settings-row">
+              <label>Формат файлов (-Format)</label>
+              <select
+                value={draft.loadFormat ?? ''}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    loadFormat: e.target.value as '' | 'Hierarchical' | 'Plain',
+                  })
+                }
+              >
+                <option value="">По умолчанию</option>
+                <option value="Hierarchical">Иерархический (Hierarchical)</option>
+                <option value="Plain">Линейный (Plain)</option>
+              </select>
+            </div>
+            <div className="settings-row">
+              <label>Потоки загрузки 8.5.5+ (-JobsCount)</label>
+              <input
+                type="number"
+                min={0}
+                max={64}
+                value={draft.loadJobsCount ?? 0}
+                onChange={(e) => setDraft({ ...draft, loadJobsCount: Math.max(0, Number(e.target.value) || 0) })}
+                placeholder="0 (авто)"
+              />
+            </div>
+          </div>
+
+          <label className="settings-check">
+            <input
+              type="checkbox"
+              checked={draft.loadUpdateConfigDumpInfo !== false}
+              onChange={(e) => setDraft({ ...draft, loadUpdateConfigDumpInfo: e.target.checked })}
+            />
+            <span>Обновлять ConfigDumpInfo.xml (-updateConfigDumpInfo)</span>
+          </label>
+
+          <label className="settings-check">
+            <input
+              type="checkbox"
+              checked={Boolean(draft.loadNoCheck)}
+              onChange={(e) => setDraft({ ...draft, loadNoCheck: e.target.checked })}
+            />
+            <span>Пропускать проверку конфигурации при загрузке (-NoCheck)</span>
+          </label>
+
           <div className="settings-row">
             <label>Дополнительные параметры запуска 1С (опционально)</label>
             <input
@@ -313,6 +382,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 );
               })}
             </div>
+          </div>
+
+          <div className="settings-section">Поиск и сканирование проекта</div>
+          <div className="settings-row">
+            <label>Исключённые каталоги (через запятую)</label>
+            <input
+              type="text"
+              value={draft.excludedDirs ?? ''}
+              onChange={(e) => setDraft({ ...draft, excludedDirs: e.target.value })}
+              placeholder="Например: epf, erf, cf или src/epf, src/erf"
+            />
+            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              Указанные папки исключаются из дерева проекта, поиска по коду и индексации символов (например, чтобы оставить только расширения в <code>cfe</code>).
+            </span>
           </div>
         </div>
 

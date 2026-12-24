@@ -311,7 +311,59 @@ function sourceRoots(root: string): string[] {
   return [root, path.join(root, 'src')];
 }
 
-export async function openProject(rootPath: string): Promise<ProjectInfo> {
+const projectExcludedDirs = new Map<string, string[]>();
+
+function normalizeExcludedPatterns(excludedDirs?: string[]): string[] {
+  if (!excludedDirs || excludedDirs.length === 0) return [];
+  const out: string[] = [];
+  for (const raw of excludedDirs) {
+    const cleaned = String(raw || '')
+      .trim()
+      .replace(/\\/g, '/')
+      .replace(/^\/+|\/+$/g, '')
+      .toLowerCase();
+    if (cleaned && !out.includes(cleaned)) out.push(cleaned);
+  }
+  return out;
+}
+
+export function setProjectExcludedDirs(rootPath: string, excludedDirs?: string[]): void {
+  const key = rootPath.toLowerCase();
+  const next = normalizeExcludedPatterns(excludedDirs);
+  const prev = projectExcludedDirs.get(key) ?? [];
+  if (prev.join('|') !== next.join('|')) {
+    projectExcludedDirs.set(key, next);
+    invalidateSymbolCache(rootPath);
+  } else if (!projectExcludedDirs.has(key)) {
+    projectExcludedDirs.set(key, next);
+  }
+}
+
+function getEffectiveExcludedPatterns(rootPath: string, explicit?: string[]): string[] {
+  if (explicit !== undefined) return normalizeExcludedPatterns(explicit);
+  return projectExcludedDirs.get(rootPath.toLowerCase()) ?? [];
+}
+
+function isPathExcluded(rootPath: string, targetPath: string, patterns: string[]): boolean {
+  if (patterns.length === 0) return false;
+  const rel = path.relative(rootPath, targetPath).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+  if (!rel || rel === '.') return false;
+  const segments = rel.split('/');
+  for (const pat of patterns) {
+    if (pat.includes('/')) {
+      if (rel === pat || rel.startsWith(`${pat}/`)) return true;
+    } else {
+      if (segments.includes(pat)) return true;
+    }
+  }
+  return false;
+}
+
+export async function openProject(rootPath: string, excludedDirs?: string[]): Promise<ProjectInfo> {
+  if (excludedDirs !== undefined) {
+    setProjectExcludedDirs(rootPath, excludedDirs);
+  }
+  const excluded = getEffectiveExcludedPatterns(rootPath, excludedDirs);
   const gitBranch = await getGitBranch(rootPath);
   const yamlPath = path.join(rootPath, 'v8project.yaml');
   const sourceSets: SourceSetInfo[] = [];
@@ -325,6 +377,7 @@ export async function openProject(rootPath: string): Promise<ProjectInfo> {
       for (const entry of parsed['source-set']) {
         if (!entry.path) continue;
         const absPath = path.resolve(rootPath, entry.path);
+        if (isPathExcluded(rootPath, absPath, excluded)) continue;
         if (!(await exists(absPath))) continue;
         const { isExtension, ...header } = await parseConfigHeader(absPath);
         sourceSets.push({
@@ -342,6 +395,7 @@ export async function openProject(rootPath: string): Promise<ProjectInfo> {
     const roots = sourceRoots(rootPath);
     const candidates = [...roots, ...roots.map(dir => path.join(dir, 'cf'))];
     for (const c of candidates) {
+      if (isPathExcluded(rootPath, c, excluded)) continue;
       if (await exists(path.join(c, 'Configuration.xml'))) {
         const { isExtension, ...header } = await parseConfigHeader(c);
         sourceSets.push({
@@ -355,7 +409,10 @@ export async function openProject(rootPath: string): Promise<ProjectInfo> {
       }
     }
     for (const base of roots) {
-      for (const dir of await exportFolders(path.join(base, 'cfe'))) {
+      const cfeRoot = path.join(base, 'cfe');
+      if (isPathExcluded(rootPath, cfeRoot, excluded)) continue;
+      for (const dir of await exportFolders(cfeRoot)) {
+        if (isPathExcluded(rootPath, dir, excluded)) continue;
         if (!(await exists(path.join(dir, 'Configuration.xml')))) continue;
         const { isExtension, ...header } = await parseConfigHeader(dir);
         const relative = path.relative(rootPath, dir);
@@ -368,6 +425,7 @@ export async function openProject(rootPath: string): Promise<ProjectInfo> {
   // Detect unpacked ExternalDataProcessor (.epf) or ExternalReport (.erf) in rootPath and immediate subfolders
   const scanned = new Set<string>();
   const scanDirForExternalXml = async (dirPath: string, relLabel: string) => {
+    if (isPathExcluded(rootPath, dirPath, excluded)) return;
     if (scanned.has(dirPath)) return;
     scanned.add(dirPath);
     try {
@@ -424,7 +482,10 @@ export async function openProject(rootPath: string): Promise<ProjectInfo> {
 
   for (const base of sourceRoots(rootPath)) {
     for (const kind of ['epf', 'erf']) {
-      for (const dir of await exportFolders(path.join(base, kind))) {
+      const kindDir = path.join(base, kind);
+      if (isPathExcluded(rootPath, kindDir, excluded)) continue;
+      for (const dir of await exportFolders(kindDir)) {
+        if (isPathExcluded(rootPath, dir, excluded)) continue;
         await scanDirForExternalXml(dir, path.relative(rootPath, dir));
       }
     }
@@ -452,6 +513,113 @@ function humanizeCamelCase(name: string): string {
   return name.replace(/([а-яёa-z0-9])([А-ЯЁA-Z])/g, '$1 $2');
 }
 
+const CATEGORY_TO_SINGULAR: Record<MetadataCategoryKey, string> = {
+  Subsystems: 'Subsystem',
+  CommonModules: 'CommonModule',
+  SessionParameters: 'SessionParameter',
+  Roles: 'Role',
+  CommonAttributes: 'CommonAttribute',
+  ExchangePlans: 'ExchangePlan',
+  FilterCriteria: 'FilterCriterion',
+  EventSubscriptions: 'EventSubscription',
+  ScheduledJobs: 'ScheduledJob',
+  Bots: 'Bot',
+  FunctionalOptions: 'FunctionalOption',
+  FunctionalOptionsParameters: 'FunctionalOptionsParameter',
+  DefinedTypes: 'DefinedType',
+  SettingsStorages: 'SettingsStorage',
+  CommonCommands: 'CommonCommand',
+  CommandGroups: 'CommandGroup',
+  CommonForms: 'CommonForm',
+  CommonTemplates: 'CommonTemplate',
+  CommonPictures: 'CommonPicture',
+  XDTOPackages: 'XDTOPackage',
+  WebServices: 'WebService',
+  HTTPServices: 'HTTPService',
+  WSReferences: 'WSReference',
+  WebSocketClients: 'WebSocketClient',
+  IntegrationServices: 'IntegrationService',
+  PaletteColors: 'PaletteColor',
+  StyleItems: 'StyleItem',
+  Styles: 'Style',
+  Languages: 'Language',
+  Constants: 'Constant',
+  Catalogs: 'Catalog',
+  Documents: 'Document',
+  DocumentJournals: 'DocumentJournal',
+  Enums: 'Enum',
+  Reports: 'Report',
+  DataProcessors: 'DataProcessor',
+  ChartsOfCharacteristicTypes: 'ChartOfCharacteristicTypes',
+  ChartsOfAccounts: 'ChartOfAccounts',
+  ChartsOfCalculationTypes: 'ChartOfCalculationTypes',
+  InformationRegisters: 'InformationRegister',
+  AccumulationRegisters: 'AccumulationRegister',
+  AccountingRegisters: 'AccountingRegister',
+  CalculationRegisters: 'CalculationRegister',
+  BusinessProcesses: 'BusinessProcess',
+  Tasks: 'Task',
+  ExternalDataSources: 'ExternalDataSource',
+};
+
+const treeIndexMemCache = new Map<string, { stamp: string; categories: CategorySummary[] }>();
+
+function getTreeCacheFilePath(sourceSetKey: string): string | null {
+  if (!symbolCacheDir) return null;
+  const hash = crypto.createHash('sha1').update(sourceSetKey).digest('hex').slice(0, 16);
+  return path.join(symbolCacheDir, `tree_${hash}.json`);
+}
+
+async function statSig(p: string): Promise<string> {
+  try {
+    const st = await fsp.stat(p);
+    return `${Math.trunc(st.mtimeMs)}:${st.size}`;
+  } catch {
+    return '';
+  }
+}
+
+async function computeSourceSetStamp(sourceSet: SourceSetInfo): Promise<string> {
+  const keyFiles = [
+    path.join(sourceSet.absPath, 'Configuration.xml'),
+    path.join(sourceSet.absPath, 'ConfigDumpInfo.xml'),
+    path.join(sourceSet.absPath, 'Ext', 'ParentConfigurations.bin'),
+  ];
+  const catDirs = METADATA_CATEGORIES.map((c) => path.join(sourceSet.absPath, c.key));
+  const [fileSigs, dirSigs] = await Promise.all([
+    Promise.all(keyFiles.map(statSig)),
+    Promise.all(catDirs.map(statSig)),
+  ]);
+  return `${sourceSet.type}|${sourceSet.name}|${sourceSet.isSupportLocked ? 1 : 0}|${fileSigs.join(',')}|${dirSigs.join(',')}`;
+}
+
+async function loadConfigDumpUuids(absPath: string): Promise<Map<string, string> | null> {
+  try {
+    const raw = await fsp.readFile(path.join(absPath, 'ConfigDumpInfo.xml'), 'utf8');
+    const map = new Map<string, string>();
+    // Match top-level metadata items like: <Metadata name="Catalog.Номенклатура" id="uuid" .../>
+    // Attribute order can vary, so match both name-before-id and id-before-name.
+    const rx = /<Metadata\b([^>]+?)\/?>/g;
+    let m: RegExpExecArray | null;
+    while ((m = rx.exec(raw)) !== null) {
+      const attrs = m[1];
+      const nameMatch = attrs.match(/\bname="([^"]+)"/);
+      if (!nameMatch) continue;
+      const fullName = nameMatch[1];
+      const dotIdx = fullName.indexOf('.');
+      // Only top-level "Type.Name" entries (skip nested "Type.Name.Form.X" etc.)
+      if (dotIdx <= 0 || fullName.indexOf('.', dotIdx + 1) !== -1) continue;
+      const idMatch = attrs.match(/\bid="([0-9a-f-]{36})"/i);
+      if (idMatch) {
+        map.set(fullName.toLowerCase(), idMatch[1].toLowerCase());
+      }
+    }
+    return map.size > 0 ? map : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function indexSourceSet(sourceSet: SourceSetInfo): Promise<CategorySummary[]> {
   if (sourceSet.type === 'EXTERNAL' && sourceSet.externalXmlPath) {
     const isErf = sourceSet.externalKind === 'erf';
@@ -477,6 +645,30 @@ export async function indexSourceSet(sourceSet: SourceSetInfo): Promise<Category
         objects: [obj],
       },
     ];
+  }
+
+  const cacheKey = `${sourceSet.type}:${sourceSet.name}:${sourceSet.absPath.toLowerCase()}`;
+  const stamp = await computeSourceSetStamp(sourceSet);
+
+  // 1. In-memory cache hit
+  const memHit = treeIndexMemCache.get(cacheKey);
+  if (memHit && memHit.stamp === stamp) {
+    return memHit.categories;
+  }
+
+  // 2. Persistent disk cache hit (instant restart for large configs like KA 2 / ERP)
+  const cacheFile = getTreeCacheFilePath(cacheKey);
+  if (cacheFile) {
+    try {
+      const raw = await fsp.readFile(cacheFile, 'utf8');
+      const parsed = JSON.parse(raw) as { version?: number; stamp?: string; categories?: CategorySummary[] };
+      if (parsed?.version === 1 && parsed.stamp === stamp && Array.isArray(parsed.categories)) {
+        treeIndexMemCache.set(cacheKey, { stamp, categories: parsed.categories });
+        return parsed.categories;
+      }
+    } catch {
+      // cache miss
+    }
   }
 
   const results: CategorySummary[] = [];
@@ -520,27 +712,56 @@ export async function indexSourceSet(sourceSet: SourceSetInfo): Promise<Category
   );
 
   if (sourceSet.type === 'CONFIGURATION') {
-    const support = await loadSupport(sourceSet.absPath);
+    const [support, dumpUuids] = await Promise.all([
+      loadSupport(sourceSet.absPath),
+      loadConfigDumpUuids(sourceSet.absPath),
+    ]);
     const objects = results.flatMap(category => category.objects);
     if (support === null) {
       for (const obj of objects) obj.isLocked = true;
     } else if (support) {
-      // Limit open handles even when indexing a large configuration.
-      let next = 0;
-      const worker = async () => {
-        while (next < objects.length) {
-          const obj = objects[next++];
-          const head = await readHead(obj.xmlPath, 4096).catch(() => '');
-          const id = metadataId(head);
-          obj.isLocked = !id || support.has(id);
+      const fallbackObjs: IndexedObject[] = [];
+      for (const obj of objects) {
+        const singular = CATEGORY_TO_SINGULAR[obj.category];
+        const fastId = dumpUuids && singular ? dumpUuids.get(`${singular}.${obj.name}`.toLowerCase()) : undefined;
+        if (fastId) {
+          obj.isLocked = support.has(fastId);
+        } else {
+          fallbackObjs.push(obj);
         }
-      };
-      await Promise.all(Array.from({ length: Math.min(24, objects.length) }, worker));
+      }
+      // Only read individual XML headers for objects missing from ConfigDumpInfo.xml
+      if (fallbackObjs.length > 0) {
+        let next = 0;
+        const worker = async () => {
+          while (next < fallbackObjs.length) {
+            const obj = fallbackObjs[next++];
+            const head = await readHead(obj.xmlPath, 4096).catch(() => '');
+            const id = metadataId(head);
+            obj.isLocked = !id || support.has(id);
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(24, fallbackObjs.length) }, worker));
+      }
     }
   }
 
   const orderMap = new Map(METADATA_CATEGORIES.map((c, idx) => [c.key, idx]));
   results.sort((a, b) => (orderMap.get(a.key) ?? 999) - (orderMap.get(b.key) ?? 999));
+
+  treeIndexMemCache.set(cacheKey, { stamp, categories: results });
+  if (cacheFile && symbolCacheDir) {
+    void fsp
+      .mkdir(symbolCacheDir, { recursive: true })
+      .then(() =>
+        fsp.writeFile(
+          cacheFile,
+          JSON.stringify({ version: 1, stamp, updatedAt: Date.now(), categories: results }),
+          'utf8'
+        )
+      )
+      .catch(() => {});
+  }
 
   return results;
 }
@@ -947,6 +1168,7 @@ export async function searchCodeInFolder(
 
   const queue: string[] = [rootPath];
   const skipDirs = new Set(['.git', 'node_modules', 'build', '.build', 'dist']);
+  const excluded = getEffectiveExcludedPatterns(rootPath);
 
   while (queue.length > 0 && matches.length < maxResults) {
     const dir = queue.shift()!;
@@ -961,7 +1183,10 @@ export async function searchCodeInFolder(
     for (const entry of entries) {
       if (entry.isDirectory()) {
         if (!skipDirs.has(entry.name)) {
-          queue.push(path.join(dir, entry.name));
+          const nextDir = path.join(dir, entry.name);
+          if (!isPathExcluded(rootPath, nextDir, excluded)) {
+            queue.push(nextDir);
+          }
         }
       } else if (entry.isFile() && entry.name.endsWith('.bsl')) {
         bslFiles.push(path.join(dir, entry.name));
@@ -1023,9 +1248,10 @@ function schedulePersistSymbolCache(rootKey: string): void {
     if (!items || !symbolCacheDir) return;
     try {
       await fsp.mkdir(symbolCacheDir, { recursive: true });
+      const excludedKey = (projectExcludedDirs.get(rootKey) ?? []).join('|');
       await fsp.writeFile(
         file,
-        JSON.stringify({ version: 1, rootKey, updatedAt: Date.now(), items }),
+        JSON.stringify({ version: 1, rootKey, excludedKey, updatedAt: Date.now(), items }),
         'utf8'
       );
     } catch {
@@ -1157,11 +1383,15 @@ async function collectBslFilesFast(rootPath: string): Promise<string[]> {
           }
         })
       );
+      const excluded = getEffectiveExcludedPatterns(rootPath);
       for (const { dir, entries } of results) {
         for (const entry of entries) {
           if (entry.isDirectory()) {
             if (!skipDirs.has(entry.name)) {
-              nextLevel.push(path.join(dir, entry.name));
+              const nextDir = path.join(dir, entry.name);
+              if (!isPathExcluded(rootPath, nextDir, excluded)) {
+                nextLevel.push(nextDir);
+              }
             }
           } else if (entry.isFile() && entry.name.endsWith('.bsl')) {
             bslFiles.push(path.join(dir, entry.name));
@@ -1187,8 +1417,14 @@ async function buildSymbolIndex(rootPath: string): Promise<ProjectSymbolEntry[]>
     if (cacheFile) {
       try {
         const raw = await fsp.readFile(cacheFile, 'utf8');
-        const parsed = JSON.parse(raw) as { version?: number; items?: ProjectSymbolEntry[] };
-        if (parsed?.version === 1 && Array.isArray(parsed.items) && parsed.items.length > 0) {
+        const parsed = JSON.parse(raw) as { version?: number; excludedKey?: string; items?: ProjectSymbolEntry[] };
+        const currentExcludedKey = (projectExcludedDirs.get(key) ?? []).join('|');
+        if (
+          parsed?.version === 1 &&
+          (parsed.excludedKey || '') === currentExcludedKey &&
+          Array.isArray(parsed.items) &&
+          parsed.items.length > 0
+        ) {
           symbolIndexCache.set(key, parsed.items);
           symbolIndexInFlight.delete(key);
           return parsed.items;
@@ -1405,7 +1641,11 @@ const PURPOSE_LABELS: Record<string, string> = {
   Patch: 'Исправление',
 };
 
-export async function discoverLocalExtensions(rootPath: string): Promise<ExtensionListEntry[]> {
+export async function discoverLocalExtensions(
+  rootPath: string,
+  excludedDirs?: string[]
+): Promise<ExtensionListEntry[]> {
+  const excluded = getEffectiveExcludedPatterns(rootPath, excludedDirs);
   const results: ExtensionListEntry[] = [];
   const candidates: string[] = [];
 
@@ -1414,6 +1654,7 @@ export async function discoverLocalExtensions(rootPath: string): Promise<Extensi
     for (const e of topEntries) {
       if (!e.isDirectory() || e.name.startsWith('.') || e.name === 'node_modules' || e.name === 'build') continue;
       const dir1 = path.join(rootPath, e.name);
+      if (isPathExcluded(rootPath, dir1, excluded)) continue;
       if (await exists(path.join(dir1, 'Configuration.xml'))) {
         candidates.push(dir1);
       } else {
@@ -1423,6 +1664,7 @@ export async function discoverLocalExtensions(rootPath: string): Promise<Extensi
           for (const s of sub) {
             if (!s.isDirectory()) continue;
             const dir2 = path.join(dir1, s.name);
+            if (isPathExcluded(rootPath, dir2, excluded)) continue;
             if (await exists(path.join(dir2, 'Configuration.xml'))) {
               candidates.push(dir2);
             }
@@ -1436,8 +1678,12 @@ export async function discoverLocalExtensions(rootPath: string): Promise<Extensi
     return results;
   }
 
-  for (const dir of await exportFolders(path.join(rootPath, 'src', 'cfe'))) {
-    if (await exists(path.join(dir, 'Configuration.xml'))) candidates.push(dir);
+  const srcCfe = path.join(rootPath, 'src', 'cfe');
+  if (!isPathExcluded(rootPath, srcCfe, excluded)) {
+    for (const dir of await exportFolders(srcCfe)) {
+      if (isPathExcluded(rootPath, dir, excluded)) continue;
+      if (await exists(path.join(dir, 'Configuration.xml'))) candidates.push(dir);
+    }
   }
 
   for (const absDir of new Set(candidates)) {

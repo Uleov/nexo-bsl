@@ -167,22 +167,34 @@ function mapStatusChar(ch: string): GitChangedFile['status'] {
   return 'M';
 }
 
+async function resolveGitRoot(cwd: string): Promise<string> {
+  try {
+    const top = (await runGit(cwd, ['rev-parse', '--show-toplevel'])).trim();
+    if (top) return path.resolve(top);
+  } catch {
+    // fallback to cwd
+  }
+  return cwd;
+}
+
 export async function gitGetStatus(rootPath: string): Promise<GitStatusResult> {
+  let repoRoot: string;
   try {
     await runGit(rootPath, ['rev-parse', '--is-inside-work-tree']);
+    repoRoot = await resolveGitRoot(rootPath);
   } catch {
     return { isRepo: false, branch: '', changes: [], commits: [] };
   }
 
-  const branch = (await runGit(rootPath, ['symbolic-ref', '--quiet', '--short', 'HEAD'])
+  const branch = (await runGit(repoRoot, ['symbolic-ref', '--quiet', '--short', 'HEAD'])
     .catch(() => 'HEAD')).trim();
-  const branches = (await runGit(rootPath, ['for-each-ref', '--format=%(refname:strip=2)', 'refs/heads/']))
+  const branches = (await runGit(repoRoot, ['for-each-ref', '--format=%(refname:strip=2)', 'refs/heads/']))
     .split(/\r?\n/).filter(Boolean);
 
   const changes: GitChangedFile[] = [];
   const MAX_CHANGES = 300;
   try {
-    const porcelain = await runGit(rootPath, ['status', '--porcelain=v1', '-unormal']);
+    const porcelain = await runGit(repoRoot, ['status', '--porcelain=v1', '-unormal']);
     const lines = porcelain.split(/\r?\n/).filter(Boolean);
     for (const line of lines) {
       if (changes.length >= MAX_CHANGES) break;
@@ -196,7 +208,7 @@ export async function gitGetStatus(rootPath: string): Promise<GitStatusResult> {
       if (rel.includes(' -> ')) {
         rel = rel.split(' -> ').pop()!.trim();
       }
-      const absPath = path.resolve(rootPath, rel);
+      const absPath = path.resolve(repoRoot, rel);
 
       if (x === '?' && y === '?') {
         changes.push({ relPath: rel, absPath, status: 'U', staged: false });
@@ -254,8 +266,9 @@ export async function gitInitRepo(rootPath: string): Promise<{ ok: boolean; mess
 
 export async function gitStageFile(rootPath: string, relPath: string): Promise<{ ok: boolean; message?: string }> {
   try {
-    await clearStaleIndexLock(rootPath);
-    await runGit(rootPath, ['add', '--', relPath], 30000);
+    const repoRoot = await resolveGitRoot(rootPath);
+    await clearStaleIndexLock(repoRoot);
+    await runGit(repoRoot, ['add', '--', relPath], 30000);
     return { ok: true };
   } catch (err) {
     return { ok: false, message: formatGitErr(err) };
@@ -264,11 +277,12 @@ export async function gitStageFile(rootPath: string, relPath: string): Promise<{
 
 export async function gitUnstageFile(rootPath: string, relPath: string): Promise<{ ok: boolean; message?: string }> {
   try {
-    await clearStaleIndexLock(rootPath);
+    const repoRoot = await resolveGitRoot(rootPath);
+    await clearStaleIndexLock(repoRoot);
     try {
-      await runGit(rootPath, ['reset', 'HEAD', '--', relPath], 15000);
+      await runGit(repoRoot, ['reset', 'HEAD', '--', relPath], 15000);
     } catch {
-      await runGit(rootPath, ['rm', '--cached', '-r', '--', relPath], 15000);
+      await runGit(repoRoot, ['rm', '--cached', '-r', '--', relPath], 15000);
     }
     return { ok: true };
   } catch (err) {
@@ -279,18 +293,70 @@ export async function gitUnstageFile(rootPath: string, relPath: string): Promise
 export async function gitDiscardFile(
   rootPath: string,
   relPath: string,
-  isUntracked: boolean
+  isUntracked: boolean,
+  isStaged = false
 ): Promise<{ ok: boolean; message?: string }> {
   try {
+    const repoRoot = await resolveGitRoot(rootPath);
+    await clearStaleIndexLock(repoRoot);
     if (isUntracked) {
-      const abs = path.resolve(rootPath, relPath);
+      const abs = path.resolve(repoRoot, relPath);
       await fsp.rm(abs, { recursive: true, force: true });
+    } else if (isStaged) {
+      try {
+        await runGit(repoRoot, ['reset', 'HEAD', '--', relPath], 15000);
+      } catch {
+        await runGit(repoRoot, ['rm', '--cached', '-r', '--', relPath], 15000).catch(() => {});
+      }
+      try {
+        await runGit(repoRoot, ['checkout', '--', relPath], 15000);
+      } catch {
+        // Newly added file that doesn't exist in HEAD yet
+        const abs = path.resolve(repoRoot, relPath);
+        await fsp.rm(abs, { recursive: true, force: true });
+      }
     } else {
-      await runGit(rootPath, ['checkout', '--', relPath], 15000);
+      await runGit(repoRoot, ['checkout', '--', relPath], 15000);
     }
     return { ok: true };
   } catch (err) {
     return { ok: false, message: formatGitErr(err) };
+  }
+}
+
+export async function gitDiscardAll(rootPath: string): Promise<{ ok: boolean; message: string }> {
+  try {
+    const repoRoot = await resolveGitRoot(rootPath);
+    await clearStaleIndexLock(repoRoot);
+    await runGit(repoRoot, ['reset', 'HEAD'], 30000).catch(() => {});
+    await runGit(repoRoot, ['checkout', '--', '.'], 30000).catch(() => {});
+    await runGit(repoRoot, ['clean', '-fd'], 30000).catch(() => {});
+    return { ok: true, message: 'Все незафиксированные изменения сброшены.' };
+  } catch (err) {
+    return { ok: false, message: formatGitErr(err) };
+  }
+}
+
+export function openGitConsole(rootPath: string): { ok: boolean; message?: string } {
+  try {
+    if (process.platform === 'win32') {
+      const child = spawn('cmd.exe', ['/c', 'start', '""', '/D', rootPath, 'powershell.exe', '-NoExit'], {
+        cwd: rootPath,
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false,
+      });
+      child.unref();
+    } else if (process.platform === 'darwin') {
+      const child = spawn('open', ['-a', 'Terminal', rootPath], { detached: true, stdio: 'ignore' });
+      child.unref();
+    } else {
+      const child = spawn('x-terminal-emulator', [], { cwd: rootPath, detached: true, stdio: 'ignore' });
+      child.unref();
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : String(err) };
   }
 }
 
@@ -351,17 +417,18 @@ export async function gitCommitChanges(
 }
 
 export async function gitGetWorkingDiff(rootPath: string, relPath: string): Promise<GitDiffResult> {
+  const repoRoot = await resolveGitRoot(rootPath);
   const gitRel = relPath.replace(/\\/g, '/');
   let original = '';
   try {
-    original = await runGit(rootPath, ['show', `HEAD:${gitRel}`]);
+    original = await runGit(repoRoot, ['show', `HEAD:${gitRel}`]);
   } catch {
     original = '';
   }
 
   let modified = '';
   try {
-    const buf = await fsp.readFile(path.resolve(rootPath, relPath));
+    const buf = await fsp.readFile(path.resolve(repoRoot, relPath));
     const hasBom = buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
     modified = hasBom ? buf.subarray(3).toString('utf8') : buf.toString('utf8');
   } catch {
@@ -370,8 +437,8 @@ export async function gitGetWorkingDiff(rootPath: string, relPath: string): Prom
 
   return {
     relPath: gitRel,
-    original: original.replace(/^\uFEFF/, ''),
-    modified,
+    original: original.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'),
+    modified: modified.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'),
     originalLabel: `HEAD: ${gitRel}`,
     modifiedLabel: `Рабочая копия: ${gitRel}`,
   };
@@ -417,8 +484,8 @@ export async function gitGetCommitFileDiff(
   }
   return {
     relPath: gitRel,
-    original: original.replace(/^\uFEFF/, ''),
-    modified: modified.replace(/^\uFEFF/, ''),
+    original: original.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'),
+    modified: modified.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'),
     originalLabel: `${hash.slice(0, 7)}~1: ${gitRel}`,
     modifiedLabel: `${hash.slice(0, 7)}: ${gitRel}`,
     commitHash: hash,
@@ -431,8 +498,9 @@ export async function gitRestoreFileFromCommit(
   relPath: string
 ): Promise<{ ok: boolean; message: string }> {
   try {
+    const repoRoot = await resolveGitRoot(rootPath);
     const gitRel = relPath.replace(/\\/g, '/');
-    await runGit(rootPath, ['checkout', hash, '--', gitRel], 20000);
+    await runGit(repoRoot, ['checkout', hash, '--', gitRel], 20000);
     return { ok: true, message: `Восстановлен файл «${gitRel}» из коммита ${hash.slice(0, 7)}` };
   } catch (err) {
     return { ok: false, message: formatGitErr(err) };

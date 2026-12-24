@@ -23,8 +23,10 @@ export interface RdbgModuleBreakpoints {
   objectId: string;
   propertyId: string;
   version: string;
-  moduleType: 'ConfigModule' | 'ExtensionModule';
+  moduleType: 'ConfigModule' | 'ExtensionModule' | 'ExtMDModule';
   extensionName: string;
+  url?: string;
+  extId?: string;
   breakpoints: {
     line: number;
     isActive: boolean;
@@ -576,9 +578,17 @@ export class RdbgClient {
         let idXml = '<debugBreakpoints:id>';
         if (m.moduleType === 'ExtensionModule' && m.extensionName) {
           idXml += `<type>ExtensionModule</type><extensionName>${escXml(m.extensionName)}</extensionName>`;
+        } else if (m.moduleType === 'ExtMDModule') {
+          idXml += `<type>ExtMDModule</type>`;
+          if (m.url) {
+            idXml += `<URL>${escXml(m.url)}</URL>`;
+          }
         }
         idXml += `<objectID>${escXml(m.objectId)}</objectID>`;
         idXml += `<propertyID>${escXml(m.propertyId)}</propertyID>`;
+        if (m.extId) {
+          idXml += `<extId>${escXml(m.extId)}</extId>`;
+        }
         idXml += `<version>${escXml(m.version || '0000000000000000000000000000000000000000')}</version>`;
         idXml += '</debugBreakpoints:id>';
 
@@ -918,6 +928,8 @@ export class RdbgClient {
             propertyId: asStr(mid.propertyID).toLowerCase(),
             extensionName: asStr(mid.extensionName) || undefined,
             moduleType: asStr(mid.type) || undefined,
+            url: asStr(mid.URL ?? mid.url) || undefined,
+            extId: asStr(mid.extId) || undefined,
             version: asStr(mid.version) || undefined,
           };
         });

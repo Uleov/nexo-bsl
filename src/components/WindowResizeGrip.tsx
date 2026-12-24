@@ -1,58 +1,24 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 
 export const WindowResizeGrip: React.FC = () => {
-  const dragRef = useRef<{
-    startX: number;
-    startY: number;
-    startW: number;
-    startH: number;
-    rafId: number | null;
-    nextW: number;
-    nextH: number;
-  } | null>(null);
+  const pointer = useRef<number | null>(null);
+  const finish = () => {
+    if (pointer.current === null) return;
+    pointer.current = null;
+    window.ideApi.endWindowResize();
+  };
+  useEffect(() => finish, []);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || pointer.current !== null) return;
     e.preventDefault();
     e.stopPropagation();
-    const target = e.currentTarget;
-    target.setPointerCapture(e.pointerId);
-    dragRef.current = {
-      startX: e.screenX,
-      startY: e.screenY,
-      startW: window.outerWidth,
-      startH: window.outerHeight,
-      rafId: null,
-      nextW: window.outerWidth,
-      nextH: window.outerHeight,
-    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+    pointer.current = e.pointerId;
+    window.ideApi.beginWindowResize();
   };
-
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const st = dragRef.current;
-    if (!st) return;
-    st.nextW = st.startW + (e.screenX - st.startX);
-    st.nextH = st.startH + (e.screenY - st.startY);
-    if (st.rafId === null) {
-      st.rafId = requestAnimationFrame(() => {
-        const cur = dragRef.current;
-        if (!cur) return;
-        cur.rafId = null;
-        void window.ideApi.setWindowSize(cur.nextW, cur.nextH);
-      });
-    }
-  };
-
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    const st = dragRef.current;
-    if (!st) return;
-    if (st.rafId !== null) cancelAnimationFrame(st.rafId);
-    dragRef.current = null;
-    try {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    } catch {
-      // ignore
-    }
+    if (pointer.current === e.pointerId) finish();
   };
 
   return (
@@ -60,7 +26,7 @@ export const WindowResizeGrip: React.FC = () => {
       className="win-resize-grip"
       title="Изменить размер окна"
       onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
+      onLostPointerCapture={handlePointerUp}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
     >

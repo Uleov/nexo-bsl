@@ -4,12 +4,14 @@ import {
   ChevronDown,
   ChevronRight,
   FileCode2,
+  FolderUp,
   GitBranch,
   GitCommit,
   Minus,
   Plus,
   RefreshCw,
   RotateCcw,
+  Terminal,
 } from 'lucide-react';
 import { AgentFileChange, GitChangedFile, GitStatusResult } from '../types';
 
@@ -25,6 +27,9 @@ interface GitPanelProps {
   onStageFile: (relPath: string) => void;
   onUnstageFile: (relPath: string) => void;
   onDiscardFile: (file: GitChangedFile) => void;
+  onDiscardAll?: () => void;
+  onOpenConsole?: () => void;
+  onPartialLoadToDb?: () => void;
   onCommit: (message: string, stageAll?: boolean) => Promise<boolean>;
   onOpenWorkingDiff: (file: GitChangedFile) => void;
   onOpenCommitFileDiff: (hash: string, relPath: string) => void;
@@ -49,6 +54,9 @@ export const GitPanel: React.FC<GitPanelProps> = ({
   onStageFile,
   onUnstageFile,
   onDiscardFile,
+  onDiscardAll,
+  onOpenConsole,
+  onPartialLoadToDb,
   onCommit,
   onOpenWorkingDiff,
   onOpenCommitFileDiff,
@@ -241,9 +249,16 @@ export const GitPanel: React.FC<GitPanelProps> = ({
         <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
           <GitBranch size={14} /> ВЕТКИ
         </span>
-        <button className="icon-mini-btn" onClick={onRefresh} title="Обновить статус Git">
-          <RefreshCw size={12} className={loading ? 'spin' : ''} />
-        </button>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+          {onOpenConsole && (
+            <button className="icon-mini-btn" onClick={onOpenConsole} title="Открыть консоль в папке репозитория">
+              <Terminal size={12} />
+            </button>
+          )}
+          <button className="icon-mini-btn" onClick={onRefresh} title="Обновить статус Git">
+            <RefreshCw size={12} className={loading ? 'spin' : ''} />
+          </button>
+        </div>
       </div>
 
       {status?.isRepo && (
@@ -362,6 +377,16 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                 >
                   <Minus size={11} />
                 </button>
+                <button
+                  className="git-act-btn"
+                  title="Сбросить изменения файла"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDiscardFile(f);
+                  }}
+                >
+                  <RotateCcw size={11} />
+                </button>
               </div>
             ))}
           </div>
@@ -369,7 +394,29 @@ export const GitPanel: React.FC<GitPanelProps> = ({
 
         {/* Unstaged changes */}
         <div className="git-sec">
-          <div className="git-sec-head">ИЗМЕНЕНИЯ ({unstaged.length})</div>
+          <div className="git-sec-head" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <span>ИЗМЕНЕНИЯ ({unstaged.length})</span>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+              {onPartialLoadToDb && (unstaged.length > 0 || staged.length > 0) && (
+                <button
+                  className="git-act-btn"
+                  title="Частично загрузить изменённые файлы в базу 1С (-listFile)"
+                  onClick={onPartialLoadToDb}
+                >
+                  <FolderUp size={11} />
+                </button>
+              )}
+              {onDiscardAll && (unstaged.length > 0 || staged.length > 0) && (
+                <button
+                  className="git-act-btn"
+                  title="Сбросить все изменения в репозитории"
+                  onClick={onDiscardAll}
+                >
+                  <RotateCcw size={11} />
+                </button>
+              )}
+            </div>
+          </div>
           {unstaged.length === 0 && staged.length === 0 && (
             <div className="git-empty-note">Нет изменённых файлов</div>
           )}

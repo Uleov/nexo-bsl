@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="ru" class="theme-light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nexo BSL Form Preview</title>
+  <link rel="stylesheet" href="./viewer.css">
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #f2f2f2;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    #form-preview {
+      display: flex !important;
+      flex-direction: column;
+      flex: 1;
+      width: 100%;
+      height: 100%;
+      min-height: 0;
+      overflow: hidden;
+      box-sizing: border-box;
+    }
+    #err {
+      padding: 12px 16px;
+      color: #b91c1c;
+      font-size: 12px;
+      white-space: pre-wrap;
+      flex-shrink: 0;
+    }
+    /* Prevent top border clipping on segmented radio controls */
+    .fp-segmented {
+      top: 0;
+    }
+    /* Crisp square frame for PictureDecoration with authored Border (e.g. Single) */
+    .fp-picture-decoration.fp-picture-bordered {
+      box-sizing: border-box;
+      width: 18px;
+      height: 18px;
+      background: #ffffff;
+    }
+    .fp-picture-decoration img.fp-btn-icon {
+      image-rendering: -webkit-optimize-contrast;
+    }
+  </style>
+</head>
+<body>
+  <div id="sprite-host" style="display:none" aria-hidden="true"></div>
+  <div id="err" hidden></div>
+  <div id="form-preview"></div>
+
+  <script src="./xml-util.js"></script>
+  <script src="./form-preview.js"></script>
+  <script>
+    (function () {
+      'use strict';
+
+      var previewEl = document.getElementById('form-preview');
+      var errEl = document.getElementById('err');
+      var spriteHost = document.getElementById('sprite-host');
+      var currentFormKey = null;
+      var lastRenderSig = '';
+
+      // Load SVG sprite inline so <use href="#..."> icons work reliably under both http:// and file://
+      function loadIconsSprite() {
+        try {
+          var xhr = new XMLHttpRequest();
+          xhr.open('GET', './icons.svg', true);
+          xhr.onload = function () {
+            if ((xhr.status === 200 || xhr.status === 0) && xhr.responseText) {
+              spriteHost.innerHTML = xhr.responseText;
+            }
+          };
+          xhr.send();
+        } catch (_) {
+          fetch('./icons.svg')
+            .then(function (r) { return r.ok ? r.text() : ''; })
+            .then(function (svg) { if (svg) spriteHost.innerHTML = svg; })
+            .catch(function () {});
+        }
+      }
+      loadIconsSprite();
+
+      function showErr(text) {
+        errEl.textContent = text || '';
+        errEl.hidden = !text;
+      }
+
+      function renderPayload(msg) {
+        if (!window.FormPreview) {
+          showErr('Модуль FormPreview не загрузился.');
+          return;
+        }
+        var sig = String(msg.renderSig || '');
+        if (sig && sig === lastRenderSig) {
+          if (msg.selectedId) window.FormPreview.highlight(previewEl, String(msg.selectedId));
+          else if (msg.selectedName) window.FormPreview.highlight(previewEl, String(msg.selectedName));
+          return;
+        }
+        lastRenderSig = sig;
+        showErr('');
+        try {
+          if (msg.formKey && msg.formKey !== currentFormKey) {
+            if (typeof window.FormPreview.resetViewState === 'function') {
+              window.FormPreview.resetViewState();
+            }
+            currentFormKey = msg.formKey;
+          }
+          var parsed = window.FormPreview.parse(
+            msg.xml || '',
+            msg.objectMetaXml || '',
+            msg.styleItems || {},
+            msg.baseFormXml || '',
+            msg.commonCommands || {},
+            msg.commonPictures || {},
+            msg.refMeta || {},
+            'Taxi'
+          );
+          if (!parsed || parsed.error || !parsed.model) {
+            previewEl.innerHTML = '';
+            showErr((parsed && parsed.error) || 'Не удалось разобрать Form.xml');
+            return;
+          }
+          var renderOpts = {
+            renderProfile: 'taxi83',
+            interfaceMode: 'Taxi',
+            onSelect: function (item) {
+              window.parent.postMessage({
+                type: 'nexo-fp-select',
+                id: item && item.id != null ? String(item.id) : '',
+                name: item && item.name ? String(item.name) : '',
+                tag: item && item.tag ? String(item.tag) : ''
+              }, '*');
+            }
+          };
+          window.FormPreview.render(parsed.model, previewEl, renderOpts);
+          if (msg.selectedId) {
+            window.FormPreview.highlight(previewEl, String(msg.selectedId));
+          } else if (msg.selectedName) {
+            window.FormPreview.highlight(previewEl, String(msg.selectedName));
+          }
+        } catch (err) {
+          showErr(err instanceof Error ? (err.message + '\n' + (err.stack || '')) : String(err));
+        }
+      }
+
+      window.addEventListener('message', function (ev) {
+        var msg = ev.data;
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'nexo-fp-ping') {
+          window.parent.postMessage({ type: 'nexo-fp-ready' }, '*');
+        } else if (msg.type === 'nexo-fp-render') {
+          renderPayload(msg);
+        } else if (msg.type === 'nexo-fp-highlight') {
+          if (window.FormPreview && typeof window.FormPreview.highlight === 'function') {
+            var key = msg.id || msg.name || '';
+            if (key) {
+              try {
+                window.FormPreview.highlight(previewEl, String(key));
+              } catch (_) {}
+            }
+          }
+        }
+      });
+
+      window.parent.postMessage({ type: 'nexo-fp-ready' }, '*');
+    })();
+  </script>
+</body>
+</html>

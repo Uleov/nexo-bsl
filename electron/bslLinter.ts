@@ -51,6 +51,7 @@ export function checkBslContent(
   const loopStack: number[] = [];
   const tryStack: number[] = [];
   let currentDirective = '';
+  let parenDepth = 0;
 
   const tokenRx =
     /(?<![а-яА-ЯёЁa-zA-Z0-9_])(Процедура|Procedure|Функция|Function|КонецПроцедуры|EndProcedure|КонецФункции|EndFunction|Если|If|КонецЕсли|EndIf|Для|For|Пока|While|КонецЦикла|EndDo|Попытка|Try|КонецПопытки|EndTry)(?![а-яА-ЯёЁa-zA-Z0-9_])/gi;
@@ -60,6 +61,13 @@ export function checkBslContent(
     const raw = lines[i];
     const { code, trimmed } = stripCommentsAndStrings(raw);
     if (!trimmed) continue;
+
+    const lineStartsInParens = parenDepth > 0;
+    for (let k = 0; k < code.length; k++) {
+      const ch = code[k];
+      if (ch === '(') parenDepth++;
+      else if (ch === ')' && parenDepth > 0) parenDepth--;
+    }
 
     // Region checks
     const regMatch = trimmed.match(/^#(?:Область|Region)\s+(.+)$/i);
@@ -148,53 +156,56 @@ export function checkBslContent(
     }
 
     // Check bare standalone identifier / typo (e.g. "КонецПроцедурыЫ")
-    const bareId = trimmed.match(/^([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*)\s*;?$/);
-    if (bareId) {
-      const word = bareId[1];
-      const low = word.toLowerCase();
-      const validStandalone = new Set([
-        'возврат', 'return', 'иначе', 'else', 'исключение', 'except',
-        'продолжить', 'continue', 'прервать', 'break', 'попытка', 'try',
-        'конецесли', 'endif', 'конеццикла', 'enddo', 'конецпопытки', 'endtry',
-        'конецпроцедуры', 'endprocedure', 'конецфункции', 'endfunction',
-        'вызватьисключение', 'raise',
-      ]);
-      if (!validStandalone.has(low)) {
-        diags.push({
-          filePath,
-          relativePath,
-          line: lineNum,
-          column: Math.max(1, raw.indexOf(word) + 1),
-          severity: 'error',
-          message: `Синтаксическая ошибка: неизвестный оператор «${word}»`,
-        });
-        continue;
-      }
-    }
-
-    // Check typo in method header (e.g. "Процедувра Имя()")
-    if (!procHeader) {
-      const badHeader = trimmed.match(
-        /^([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*)\s+[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*\s*\(/
-      );
-      if (badHeader) {
-        const kw = badHeader[1].toLowerCase();
-        const validStarters = new Set([
-          'если', 'if', 'иначеесли', 'elsif', 'пока', 'while', 'возврат', 'return',
-          'вызватьисключение', 'raise', 'новый', 'new', 'ждать', 'await', 'не', 'not',
-          'выполнить', 'execute', 'добавитьобработчик', 'addhandler', 'удалитьобработчик', 'removehandler',
-          'перейти', 'goto',
+    if (!lineStartsInParens) {
+      const bareId = trimmed.match(/^([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*)\s*;?$/);
+      if (bareId) {
+        const word = bareId[1];
+        const low = word.toLowerCase();
+        const validStandalone = new Set([
+          'возврат', 'return', 'иначе', 'else', 'исключение', 'except',
+          'продолжить', 'continue', 'прервать', 'break', 'попытка', 'try',
+          'конецесли', 'endif', 'конеццикла', 'enddo', 'конецпопытки', 'endtry',
+          'конецпроцедуры', 'endprocedure', 'конецфункции', 'endfunction',
+          'вызватьисключение', 'raise',
         ]);
-        if (!validStarters.has(kw)) {
+        if (!validStandalone.has(low)) {
           diags.push({
             filePath,
             relativePath,
             line: lineNum,
-            column: Math.max(1, raw.indexOf(badHeader[1]) + 1),
+            column: Math.max(1, raw.indexOf(word) + 1),
             severity: 'error',
-            message: `Синтаксическая ошибка: неизвестное ключевое слово «${badHeader[1]}»`,
+            message: `Синтаксическая ошибка: неизвестный оператор «${word}»`,
           });
           continue;
+        }
+      }
+
+      // Check typo in method header (e.g. "Процедувра Имя()")
+      if (!procHeader) {
+        const badHeader = trimmed.match(
+          /^([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*)\s+[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*\s*\(/
+        );
+        if (badHeader) {
+          const kw = badHeader[1].toLowerCase();
+          const validStarters = new Set([
+            'если', 'if', 'иначеесли', 'elsif', 'пока', 'while', 'возврат', 'return',
+            'вызватьисключение', 'raise', 'новый', 'new', 'ждать', 'await', 'не', 'not',
+            'и', 'and', 'или', 'or', 'тогда', 'then', 'по', 'to', 'из', 'in',
+            'выполнить', 'execute', 'добавитьобработчик', 'addhandler', 'удалитьобработчик', 'removehandler',
+            'перейти', 'goto',
+          ]);
+          if (!validStarters.has(kw)) {
+            diags.push({
+              filePath,
+              relativePath,
+              line: lineNum,
+              column: Math.max(1, raw.indexOf(badHeader[1]) + 1),
+              severity: 'error',
+              message: `Синтаксическая ошибка: неизвестное ключевое слово «${badHeader[1]}»`,
+            });
+            continue;
+          }
         }
       }
     }

@@ -295,6 +295,9 @@ export class DebugSessionManager {
 
   setSourceSets(sourceSets: SourceSetInfo[]): void {
     this.resolver.setSourceSets(sourceSets);
+    if (this.client && (this.state.status === 'running' || this.state.status === 'paused')) {
+      void this.syncBreakpointsToServer().catch(() => {});
+    }
   }
 
   getState(): DebugSessionState {
@@ -734,6 +737,8 @@ export class DebugSessionManager {
           version: resolved.version,
           moduleType: resolved.moduleType,
           extensionName: resolved.extensionName,
+          url: resolved.url,
+          extId: resolved.extId,
           breakpoints: [],
         };
         grouped.set(key, mod);
@@ -1324,19 +1329,22 @@ export class DebugSessionManager {
       // Resolve file paths & cache live module versions for all stack frames
       const resolvedFrames: DebugStackFrame[] = [];
       for (const frame of ev.callStack) {
-        if (frame.objectId && frame.propertyId && frame.version) {
+        if (frame.objectId && frame.propertyId && (frame.version || frame.url || frame.extId)) {
           this.resolver.recordLiveVersion(
             frame.objectId,
             frame.propertyId,
             frame.extensionName || '',
-            frame.version
+            frame.version || '',
+            frame.url,
+            frame.extId
           );
         }
         const filePath = await this.resolver.resolveFromStackFrame(
           frame.objectId,
           frame.propertyId,
           frame.extensionName || '',
-          frame.presentation
+          frame.presentation,
+          frame.moduleType
         );
         resolvedFrames.push({ ...frame, filePath });
       }

@@ -3,8 +3,97 @@ import fsp from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { execFile, spawn } from 'child_process';
-import { ExtensionListEntry, OneCSettings, RunnerResult } from './types';
+import {
+  DirtyLoadTarget,
+  ExtensionListEntry,
+  OneCSettings,
+  PartialLoadPlanItem,
+  RunnerResult,
+  SourceSetInfo,
+} from './types';
+import { gitGetStatus } from './gitService';
 import { maskSensitiveArgs, writeAppLog } from './logger';
+
+export interface PlatformVersion {
+  major: number;
+  minor: number;
+  release: number;
+  build: number;
+}
+
+export function detectPlatformVersionFromPath(exePath: string): PlatformVersion | null {
+  const m = exePath.match(/(?:^|[\\/])(\d+)\.(\d+)\.(\d+)\.(\d+)(?:[\\/]|$)/);
+  if (!m) return null;
+  return {
+    major: Number(m[1]),
+    minor: Number(m[2]),
+    release: Number(m[3]),
+    build: Number(m[4]),
+  };
+}
+
+export function supportsJobsCount(exePath: string): boolean {
+  const ver = detectPlatformVersionFromPath(exePath);
+  if (!ver) return true;
+  if (ver.major !== 8) return ver.major > 8;
+  if (ver.minor !== 5) return ver.minor > 5;
+  return ver.release >= 5;
+}
+
+export function compare1CVersions(a: string, b: string): number {
+  const pa = String(a || '')
+    .trim()
+    .split('.')
+    .map((x) => Number.parseInt(x, 10));
+  const pb = String(b || '')
+    .trim()
+    .split('.')
+    .map((x) => Number.parseInt(x, 10));
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const na = Number.isFinite(pa[i]) ? pa[i] : 0;
+    const nb = Number.isFinite(pb[i]) ? pb[i] : 0;
+    if (na !== nb) return na - nb;
+  }
+  return 0;
+}
+
+export function buildLoadConfigFromFilesArgs(opts: {
+  exePath: string;
+  connArgs: string[];
+  dir: string;
+  extensionName?: string;
+  listFilePath?: string;
+  settings: OneCSettings;
+  updateDbCfg?: boolean;
+}): string[] {
+  const { exePath, connArgs, dir, extensionName, listFilePath, settings, updateDbCfg } = opts;
+  // -Extension applies to both /LoadConfigFromFiles and /UpdateDBCfg. Repeating it causes a CLI error.
+  const args: string[] = ['DESIGNER', ...connArgs, '/LoadConfigFromFiles', dir];
+  if (extensionName && extensionName.trim()) {
+    args.push('-Extension', extensionName.trim());
+  }
+  if (listFilePath) {
+    args.push('-listFile', listFilePath);
+  }
+  if (settings.loadFormat === 'Hierarchical' || settings.loadFormat === 'Plain') {
+    args.push('-Format', settings.loadFormat);
+  }
+  if (listFilePath ? settings.loadUpdateConfigDumpInfo !== false : Boolean(settings.loadUpdateConfigDumpInfo)) {
+    args.push('-updateConfigDumpInfo');
+  }
+  if (settings.loadNoCheck) {
+    args.push('-NoCheck');
+  }
+  const jobs = Number(settings.loadJobsCount ?? 0);
+  if (Number.isFinite(jobs) && jobs > 0 && supportsJobsCount(exePath)) {
+    args.push('-JobsCount', String(Math.floor(jobs)));
+  }
+  if (updateDbCfg) {
+    args.push('/UpdateDBCfg');
+  }
+  return args;
+}
 
 function buildConnectionArgs(settings: OneCSettings): string[] {
   const args: string[] = [];
@@ -184,14 +273,16 @@ export async function exportExtensionToCfe(settings: OneCSettings): Promise<Runn
     await fsp.mkdir(path.dirname(cfeOut), { recursive: true });
 
     // 1. Load extension XML files into infobase
-    const loadRes = await run1Cv8Batch(exe, [
-      'DESIGNER',
-      ...connArgs,
-      '/LoadConfigFromFiles',
-      extSrc,
-      '-Extension',
-      extName,
-    ]);
+    const loadRes = await run1Cv8Batch(
+      exe,
+      buildLoadConfigFromFilesArgs({
+        exePath: exe,
+        connArgs,
+        dir: extSrc,
+        extensionName: extName,
+        settings,
+      })
+    );
 
     if (loadRes.code !== 0) {
       return {
@@ -236,27 +327,269 @@ export async function exportExtensionToCfe(settings: OneCSettings): Promise<Runn
   }
 }
 
-// -Extension applies to both operations. Repeating it causes a command-line error.
-function loadAndUpdateExtension(exe: string, connArgs: string[], dir: string, name: string) {
-  return run1Cv8Batch(exe, [
-    'DESIGNER', ...connArgs, '/LoadConfigFromFiles', dir, '-Extension', name, '/UpdateDBCfg',
-  ]);
+async function readLocalConfigVersion(dir: string): Promise<string> {
+  try {
+    const cfgPath = path.join(dir, 'Configuration.xml');
+    const fd = await fsp.open(cfgPath, 'r');
+    try {
+      const buf = Buffer.alloc(8192);
+      const { bytesRead } = await fd.read(buf, 0, buf.length, 0);
+      const head = buf.subarray(0, bytesRead).toString('utf8');
+      const m = head.match(/<Version>([^<]*)<\/Version>/i);
+      return m ? m[1].trim() : '';
+    } finally {
+      await fd.close();
+    }
+  } catch {
+    return '';
+  }
+}
+
+export async function collectPartialLoadPlan(
+  rootPath: string,
+  sourceSets: SourceSetInfo[],
+  trackedFilesBySource?: Record<string, string[]>
+): Promise<PartialLoadPlanItem[]> {
+  const eligibleSets = sourceSets
+    .filter((s) => (s.type === 'CONFIGURATION' || s.type === 'EXTENSION') && s.absPath)
+    .sort((a, b) => b.absPath.length - a.absPath.length);
+
+  if (eligibleSets.length === 0) return [];
+
+  const normDir = (p: string) => path.resolve(p).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const filesBySet = new Map<string, { ss: SourceSetInfo; files: Set<string> }>();
+
+  const registerAbsFile = (absFile: string) => {
+    const resolved = path.resolve(absFile);
+    if (!fs.existsSync(resolved)) return;
+    try {
+      if (!fs.statSync(resolved).isFile()) return;
+    } catch {
+      return;
+    }
+    const baseName = path.basename(resolved).toLowerCase();
+    if (baseName === 'configdumpinfo.xml') return;
+
+    const normFile = resolved.replace(/\\/g, '/').toLowerCase();
+    for (const ss of eligibleSets) {
+      const base = normDir(ss.absPath);
+      if (normFile.startsWith(`${base}/`)) {
+        const rel = path.relative(ss.absPath, resolved).replace(/\\/g, '/');
+        if (!rel || rel.startsWith('..')) continue;
+        let bucket = filesBySet.get(base);
+        if (!bucket) {
+          bucket = { ss, files: new Set<string>() };
+          filesBySet.set(base, bucket);
+        }
+        bucket.files.add(rel);
+        break;
+      }
+    }
+  };
+
+  // 1. Collect from Git status (tracked/staged/new files inside repo)
+  try {
+    const gitStatus = await gitGetStatus(rootPath);
+    if (gitStatus.isRepo) {
+      for (const ch of gitStatus.changes) {
+        if (ch.status === 'D') continue;
+        registerAbsFile(ch.absPath || path.resolve(rootPath, ch.relPath));
+      }
+    }
+  } catch {
+    // non-git project or git unavailable
+  }
+
+  // 2. Merge files explicitly tracked by IDE saves (works even without Git)
+  if (trackedFilesBySource) {
+    for (const [srcDir, rels] of Object.entries(trackedFilesBySource)) {
+      if (!Array.isArray(rels)) continue;
+      for (const rel of rels) {
+        const abs = path.isAbsolute(rel) ? rel : path.resolve(srcDir, rel);
+        registerAbsFile(abs);
+      }
+    }
+  }
+
+  const plan: PartialLoadPlanItem[] = [];
+  for (const { ss, files } of filesBySet.values()) {
+    if (files.size === 0) continue;
+    const sortedFiles = Array.from(files).sort((a, b) => a.localeCompare(b, 'ru'));
+    const hasConfigDumpInfo = fs.existsSync(path.join(ss.absPath, 'ConfigDumpInfo.xml'));
+    const localVersion = await readLocalConfigVersion(ss.absPath);
+    plan.push({
+      name: ss.configName || ss.name,
+      sourcePath: ss.absPath,
+      isExtension: ss.type === 'EXTENSION',
+      files: sortedFiles,
+      hasConfigDumpInfo,
+      localVersion: localVersion || undefined,
+    });
+  }
+
+  plan.sort((a, b) => Number(a.isExtension) - Number(b.isExtension) || a.name.localeCompare(b.name, 'ru'));
+  return plan;
+}
+
+// Use Designer with the exact same connection as the load (including /S and
+// /IBConnectionString). ibcmd is optional and its DB credentials can differ.
+async function extensionExists(exe: string, connArgs: string[], name: string): Promise<boolean> {
+  const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'nexo-ext-check-'));
+  const snapshot = path.join(tempDir, 'check.cfe');
+  try {
+    const result = await run1Cv8Batch(exe, ['DESIGNER', ...connArgs, '/DumpCfg', snapshot, '-Extension', name]);
+    if (result.code === 0 && (await fsp.stat(snapshot)).size > 0) return true;
+    // Only this specific Designer diagnostic means a first installation.
+    const missing = result.logText.match(
+      /^(?:Операция не может быть выполнена, так как расширение конфигурации с указанным именем не найдено|Cannot perform the operation because the following configuration extension is not found):[ \t]*(.+)$/im
+    );
+    if (result.code === 1 && missing?.[1].trim().toLowerCase() === name.toLowerCase()) return false;
+    throw new Error(`Не удалось проверить наличие расширения «${name}» в базе. Загрузка остановлена.\n${result.logText}`);
+  } finally {
+    await fsp.rm(tempDir, { recursive: true, force: true });
+  }
+}
+
+type LoadProgress = (label: string) => void;
+
+async function loadTargetFromFiles(
+  exe: string,
+  connArgs: string[],
+  settings: OneCSettings,
+  target: DirtyLoadTarget,
+  position: string,
+  report?: LoadProgress,
+  forcePartial = false
+): Promise<{ code: number; logText: string; usedPartial: boolean; fileCount: number }> {
+  const dir = target.sourcePath.trim();
+  const isExt = target.isExtension !== false;
+  const extName = isExt ? target.name.trim() : undefined;
+  const cleanFiles = (target.files ?? [])
+    .map((f) => f.replace(/\\/g, '/').replace(/^\/+/, '').trim())
+    .filter((f) => Boolean(f) && f.toLowerCase() !== 'configdumpinfo.xml' && fs.existsSync(path.join(dir, f)));
+  const wantsPartial = (forcePartial || settings.loadFilesMode !== 'full') && cleanFiles.length > 0;
+  if (isExt && !extName) throw new Error('Не указано имя расширения.');
+  const subject = extName ? `расширения «${extName}»` : `конфигурации «${target.name}»`;
+  if (wantsPartial && extName) report?.(`${position} Проверка наличия ${subject} в базе…`);
+  const usePartial = wantsPartial && (!extName || await extensionExists(exe, connArgs, extName));
+
+  let listFilePath: string | undefined;
+  try {
+    if (usePartial) {
+      listFilePath = path.join(
+        os.tmpdir(),
+        `nexo_listfile_${Date.now()}_${Math.random().toString(36).slice(2)}.txt`
+      );
+      // UTF-8 BOM guarantees 1C Designer reads Cyrillic paths reliably on Windows
+      await fsp.writeFile(listFilePath, '\uFEFF' + cleanFiles.join('\r\n') + '\r\n', 'utf8');
+    }
+    const args = buildLoadConfigFromFilesArgs({
+      exePath: exe,
+      connArgs,
+      dir,
+      extensionName: extName,
+      listFilePath,
+      settings,
+      updateDbCfg: true,
+    });
+    report?.(usePartial
+      ? `${position} Частичная загрузка ${subject} (${cleanFiles.length} ф.)…`
+      : `${position} Полная загрузка ${subject}…`);
+    const res = await run1Cv8Batch(exe, args, 0);
+    return { ...res, usedPartial: usePartial, fileCount: cleanFiles.length };
+  } finally {
+    if (listFilePath) {
+      await fsp.unlink(listFilePath).catch(() => {});
+    }
+  }
+}
+
+export async function loadPartialFilesToDb(
+  settings: OneCSettings,
+  targets: DirtyLoadTarget[],
+  report?: LoadProgress
+): Promise<RunnerResult> {
+  const t0 = Date.now();
+  try {
+    const exe = validatePlatformExe(settings);
+    const connArgs = buildConnectionArgs(settings);
+    const validTargets = targets.filter(
+      (t) => t.sourcePath.trim() && fs.existsSync(t.sourcePath.trim()) && Array.isArray(t.files) && t.files.length > 0
+    );
+    if (validTargets.length === 0) {
+      return { ok: false, message: 'Нет изменённых файлов для частичной загрузки.', durationMs: Date.now() - t0 };
+    }
+
+    const loadedLabels: string[] = [];
+    const logs: string[] = [];
+    for (const [index, target] of validTargets.entries()) {
+      const label = target.isExtension === false ? `Конфигурация (${target.name})` : `Расширение «${target.name}»`;
+      const res = await loadTargetFromFiles(exe, connArgs, settings, target, `${index + 1}/${validTargets.length}`, report, true);
+      const mode = res.usedPartial ? `частичная загрузка (${res.fileCount} ф.)` : 'полная загрузка XML';
+      logs.push(`[${label} — ${mode} и /UpdateDBCfg]\n${res.logText}`);
+      if (res.code !== 0) {
+        return {
+          ok: false,
+          message: res.usedPartial
+            ? `Ошибка частичной загрузки для ${label} (полная загрузка не выполнялась)`
+            : `Ошибка полной загрузки для ${label}`,
+          log: logs.join('\n\n'),
+          durationMs: Date.now() - t0,
+        };
+      }
+      loadedLabels.push(`${label} — ${mode}`);
+    }
+
+    return {
+      ok: true,
+      message: `Загрузка завершена (${loadedLabels.join('; ')})`,
+      log: logs.join('\n\n') || undefined,
+      durationMs: Date.now() - t0,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : String(err),
+      durationMs: Date.now() - t0,
+    };
+  }
+}
+
+function loadAndUpdateExtension(
+  exe: string,
+  connArgs: string[],
+  dir: string,
+  name: string,
+  settings: OneCSettings
+) {
+  return run1Cv8Batch(
+    exe,
+    buildLoadConfigFromFilesArgs({
+      exePath: exe,
+      connArgs,
+      dir,
+      extensionName: name,
+      settings,
+      updateDbCfg: true,
+    })
+  );
 }
 
 export async function loadDirtyExtensionsBeforeDebug(
   settings: OneCSettings,
-  changedExtensions?: { name: string; sourcePath: string }[]
+  changedExtensions?: DirtyLoadTarget[],
+  report?: LoadProgress
 ): Promise<{ ok: boolean; loadedNames: string[]; message: string; log?: string }> {
   if (!settings.autoLoadToDbBeforeRun) {
     return { ok: true, loadedNames: [], message: '' };
   }
-  const targets =
+  const targets: DirtyLoadTarget[] =
     changedExtensions !== undefined
       ? changedExtensions.filter((e) => e.name.trim() && e.sourcePath.trim() && fs.existsSync(e.sourcePath.trim()))
       : settings.extensionName.trim() &&
           settings.extensionSourcePath.trim() &&
           fs.existsSync(settings.extensionSourcePath.trim())
-        ? [{ name: settings.extensionName.trim(), sourcePath: settings.extensionSourcePath.trim() }]
+        ? [{ name: settings.extensionName.trim(), sourcePath: settings.extensionSourcePath.trim(), isExtension: true }]
         : [];
   if (targets.length === 0) {
     return { ok: true, loadedNames: [], message: '' };
@@ -266,15 +599,18 @@ export async function loadDirtyExtensionsBeforeDebug(
     const connArgs = buildConnectionArgs(settings);
     const loadedNames: string[] = [];
     const logs: string[] = [];
-    for (const ext of targets) {
+    for (const [index, ext] of targets.entries()) {
       const extName = ext.name.trim();
-      const res = await loadAndUpdateExtension(exe, connArgs, ext.sourcePath.trim(), extName);
-      if (res.logText) logs.push(`[${extName} — загрузка XML и обновление БД]\n${res.logText}`);
+      const res = await loadTargetFromFiles(exe, connArgs, settings, ext, `${index + 1}/${targets.length}`, report);
+      const modeTag = res.usedPartial ? `частичная загрузка ${res.fileCount} ф.` : 'полная загрузка XML';
+      logs.push(`[${extName} — ${modeTag} и обновление БД]\n${res.logText}`.trim());
       if (res.code !== 0) {
         return {
           ok: false,
           loadedNames,
-          message: `Ошибка загрузки XML или обновления БД для расширения «${extName}»`,
+          message: res.usedPartial
+            ? `Ошибка частичной загрузки для «${extName}» (полная загрузка не выполнялась, чтобы не перезаписать базу)`
+            : `Ошибка загрузки XML или обновления БД для расширения «${extName}»`,
           log: logs.join('\n\n'),
         };
       }
@@ -298,40 +634,22 @@ export async function loadDirtyExtensionsBeforeDebug(
 export async function launchOneCEnterprise(
   settings: OneCSettings,
   mode: 'enterprise' | 'debug' | 'designer',
-  changedExtensions?: { name: string; sourcePath: string }[]
+  changedExtensions?: DirtyLoadTarget[],
+  report?: LoadProgress
 ): Promise<RunnerResult> {
   const t0 = Date.now();
   try {
     const exe = validatePlatformExe(settings);
     const connArgs = buildConnectionArgs(settings);
 
-    const loadedNames: string[] = [];
-    const logs: string[] = [];
-    if ((mode === 'enterprise' || mode === 'debug') && settings.autoLoadToDbBeforeRun) {
-      const targets =
-        changedExtensions !== undefined
-          ? changedExtensions.filter((e) => e.name.trim() && e.sourcePath.trim() && fs.existsSync(e.sourcePath.trim()))
-          : settings.extensionName.trim() &&
-              settings.extensionSourcePath.trim() &&
-              fs.existsSync(settings.extensionSourcePath.trim())
-            ? [{ name: settings.extensionName.trim(), sourcePath: settings.extensionSourcePath.trim() }]
-            : [];
-
-      for (const ext of targets) {
-        const extName = ext.name.trim();
-        const res = await loadAndUpdateExtension(exe, connArgs, ext.sourcePath.trim(), extName);
-        if (res.logText) logs.push(`[${extName} — загрузка XML и обновление БД]\n${res.logText}`);
-        if (res.code !== 0) {
-          return {
-            ok: false,
-            message: `Ошибка загрузки XML или обновления БД для расширения «${extName}»`,
-            log: logs.join('\n\n'),
-            durationMs: Date.now() - t0,
-          };
-        }
-        loadedNames.push(extName);
-      }
+    const load = mode === 'designer'
+      ? { ok: true, loadedNames: [], message: '', log: undefined }
+      : await loadDirtyExtensionsBeforeDebug(settings, changedExtensions, report);
+    if (!load.ok) {
+      return { ok: false, message: load.message, log: load.log, durationMs: Date.now() - t0 };
     }
+    const { loadedNames } = load;
+    if (loadedNames.length) report?.(mode === 'debug' ? 'Запуск отладки…' : 'Запуск 1С:Предприятия…');
 
     const launchMode = mode === 'designer' ? 'DESIGNER' : 'ENTERPRISE';
     const launchArgs = [launchMode, ...connArgs];
@@ -360,7 +678,7 @@ export async function launchOneCEnterprise(
     return {
       ok: true,
       message: `${modeLabel} запущено${extSuffix}`,
-      log: logs.join('\n\n') || undefined,
+      log: load.log,
       durationMs: Date.now() - t0,
     };
   } catch (err) {
@@ -519,7 +837,16 @@ export async function runMainConfigAction(
 
     if (action === 'load-xml') {
       if (!dirPath || !fs.existsSync(dirPath)) throw new Error('Папка с XML-файлами конфигурации не найдена.');
-      const res = await run1Cv8Batch(exe, ['DESIGNER', ...connArgs, '/LoadConfigFromFiles', dirPath], 0);
+      const res = await run1Cv8Batch(
+        exe,
+        buildLoadConfigFromFilesArgs({
+          exePath: exe,
+          connArgs,
+          dir: dirPath,
+          settings,
+        }),
+        0
+      );
       return {
         ok: res.code === 0,
         message:
@@ -585,14 +912,16 @@ export async function runExtensionAction(
       }
       if (!payload.filePath) throw new Error('Не указан выходной файл .cfe.');
       await fsp.mkdir(path.dirname(payload.filePath), { recursive: true });
-      const loadRes = await run1Cv8Batch(exe, [
-        'DESIGNER',
-        ...connArgs,
-        '/LoadConfigFromFiles',
-        payload.dirPath,
-        '-Extension',
-        extName,
-      ]);
+      const loadRes = await run1Cv8Batch(
+        exe,
+        buildLoadConfigFromFilesArgs({
+          exePath: exe,
+          connArgs,
+          dir: payload.dirPath,
+          extensionName: extName,
+          settings,
+        })
+      );
       if (loadRes.code !== 0) {
         return { ok: false, message: `Ошибка загрузки XML для «${extName}»`, log: loadRes.logText, durationMs: Date.now() - t0 };
       }
@@ -649,7 +978,7 @@ export async function runExtensionAction(
 
     if (action === 'load-xml') {
       if (!payload.dirPath || !fs.existsSync(payload.dirPath)) throw new Error('Папка XML исходников не найдена.');
-      const res = await loadAndUpdateExtension(exe, connArgs, payload.dirPath, extName);
+      const res = await loadAndUpdateExtension(exe, connArgs, payload.dirPath, extName, settings);
       return {
         ok: res.code === 0,
         message: res.code === 0

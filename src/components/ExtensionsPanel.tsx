@@ -42,6 +42,7 @@ interface ExtensionsPanelProps {
     action: ExtensionActionKind,
     forcePickDir?: boolean
   ) => void;
+  onToggleExtensionFlag: (ext: ExtensionListEntry, field: 'active' | 'safeMode', value: boolean) => void;
 }
 
 export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
@@ -56,11 +57,9 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
   onCreateExtension,
   onCheckModules,
   onRunExtensionAction,
+  onToggleExtensionFlag,
 }) => {
   const [selectedId, setSelectedId] = useState<string | null>(extensions[0]?.id ?? null);
-  const [toggleOverrides, setToggleOverrides] = useState<
-    Record<string, { active?: boolean; safeMode?: boolean }>
-  >({});
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
@@ -277,7 +276,7 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                   </td>
                   <td className="center-cell">
                     {(() => {
-                      const isOn = toggleOverrides[ext.id]?.active ?? ext.active;
+                      const isOn = ext.active;
                       return (
                         <button
                           type="button"
@@ -287,10 +286,7 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                           title={isOn ? 'Активно (нажмите, чтобы переключить)' : 'Неактивно (нажмите, чтобы переключить)'}
                           onClick={(e) => {
                             e.stopPropagation();
-                            setToggleOverrides((prev) => ({
-                              ...prev,
-                              [ext.id]: { ...prev[ext.id], active: !isOn },
-                            }));
+                            onToggleExtensionFlag(ext, 'active', !isOn);
                           }}
                         >
                           <span className="ext-toggle-thumb" />
@@ -300,7 +296,7 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                   </td>
                   <td className="center-cell">
                     {(() => {
-                      const isOn = toggleOverrides[ext.id]?.safeMode ?? ext.safeMode;
+                      const isOn = ext.safeMode;
                       return (
                         <button
                           type="button"
@@ -310,10 +306,7 @@ export const ExtensionsPanel: React.FC<ExtensionsPanelProps> = ({
                           title={isOn ? 'Безопасный режим включён' : 'Безопасный режим выключен'}
                           onClick={(e) => {
                             e.stopPropagation();
-                            setToggleOverrides((prev) => ({
-                              ...prev,
-                              [ext.id]: { ...prev[ext.id], safeMode: !isOn },
-                            }));
+                            onToggleExtensionFlag(ext, 'safeMode', !isOn);
                           }}
                         >
                           <span className="ext-toggle-thumb" />

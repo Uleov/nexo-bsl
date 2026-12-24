@@ -3,6 +3,7 @@ import path from 'path';
 import { XMLBuilder, XMLParser } from 'fast-xml-parser';
 import {
   FormAttributeNode,
+  FormChoiceListItem,
   FormCommandNode,
   FormItemNode,
   FormModel,
@@ -216,6 +217,7 @@ const ITEM_SIMPLE_PROPS: string[] = [
   'WarningOnEditRepresentation',
   'Shortcut',
   'DropListButton',
+  'ChoiceListButton',
   'ChoiceButton',
   'ClearButton',
   'SpinButton',
@@ -311,6 +313,94 @@ function syncFormItemRawProps(ch: OrderedNode[], rawProps: Record<string, string
   }
 }
 
+function parseChoiceList(choiceListNode: OrderedNode | undefined): FormChoiceListItem[] | undefined {
+  if (!choiceListNode) return undefined;
+  const items: FormChoiceListItem[] = [];
+  for (const child of getChildren(choiceListNode, 'ChoiceList')) {
+    const cTag = getTagName(child);
+    if (cTag !== 'xr:Item' && cTag !== 'Item') continue;
+    const itemCh = getChildren(child, cTag);
+    const xrValNode = findChild(itemCh, 'xr:Value') || findChild(itemCh, 'Value');
+    const xrPresNode = findChild(itemCh, 'xr:Presentation') || findChild(itemCh, 'Presentation');
+    let presentation = extractV8RuText(xrPresNode) || getText(xrPresNode).trim();
+    let value = '';
+    let valueType: string | undefined;
+
+    if (xrValNode) {
+      const xrValTag = getTagName(xrValNode) || 'xr:Value';
+      const xsiType = xrValNode[':@']?.['@_xsi:type'];
+      const valChildren = getChildren(xrValNode, xrValTag);
+      const innerPres = findChild(valChildren, 'Presentation');
+      const innerVal = findChild(valChildren, 'Value');
+      if (xsiType === 'FormChoiceListDesTimeValue' || innerPres || innerVal) {
+        const innerPresText = extractV8RuText(innerPres) || getText(innerPres).trim();
+        if (innerPresText) presentation = innerPresText;
+        if (innerVal) {
+          value = getText(innerVal).trim();
+          valueType = innerVal[':@']?.['@_xsi:type'] || undefined;
+        }
+      } else {
+        value = getText(xrValNode).trim();
+        valueType = xsiType || undefined;
+      }
+    }
+
+    if (presentation || value) {
+      items.push({
+        presentation: presentation || value,
+        value: value || presentation,
+        valueType,
+      });
+    }
+  }
+  return items.length > 0 ? items : undefined;
+}
+
+function syncChoiceList(ch: OrderedNode[], choiceList: FormChoiceListItem[] | undefined): void {
+  if (choiceList === undefined) return;
+  const idx = ch.findIndex((c) => getTagName(c) === 'ChoiceList');
+  if (choiceList.length === 0) {
+    if (idx >= 0) ch.splice(idx, 1);
+    return;
+  }
+  const builtItems: OrderedNode[] = choiceList.map((entry) => {
+    const valType = entry.valueType || 'xs:string';
+    const desTimeChildren: OrderedNode[] = [];
+    if (entry.presentation) {
+      desTimeChildren.push({
+        Presentation: [
+          {
+            'v8:item': [
+              { 'v8:lang': [{ '#text': 'ru' }] },
+              { 'v8:content': [{ '#text': entry.presentation }] },
+            ],
+          },
+        ],
+      });
+    }
+    desTimeChildren.push({
+      Value: entry.value ? [{ '#text': entry.value }] : [],
+      ':@': { '@_xsi:type': valType },
+    });
+    return {
+      'xr:Item': [
+        { 'xr:Presentation': [] },
+        { 'xr:CheckState': [{ '#text': '0' }] },
+        {
+          'xr:Value': desTimeChildren,
+          ':@': { '@_xsi:type': 'FormChoiceListDesTimeValue' },
+        },
+      ],
+    };
+  });
+  const choiceListNode: OrderedNode = { ChoiceList: builtItems };
+  if (idx >= 0) {
+    ch[idx] = choiceListNode;
+  } else {
+    ch.push(choiceListNode);
+  }
+}
+
 function parseFormItem(node: OrderedNode, uidPrefix: string): FormItemNode | null {
   const tag = getTagName(node);
   if (!tag || SKIP_ITEM_CHILD_TAGS.has(tag)) return null;
@@ -378,6 +468,7 @@ function parseFormItem(node: OrderedNode, uidPrefix: string): FormItemNode | nul
     readOnly: roText ? roText === 'true' : undefined,
     visible: visText ? visText === 'true' : undefined,
     enabled: enText ? enText === 'true' : undefined,
+    choiceList: parseChoiceList(findChild(ch, 'ChoiceList')),
     rawProps: parseFormItemRawProps(ch),
     events: parseEvents(findChild(ch, 'Events')),
     children,
@@ -594,6 +685,7 @@ async function loadObjectAttributesForMainAttr(
   columns: FormAttributeNode['columns'];
   objectSynonyms: Record<string, string>;
   objectTypes: Record<string, string[]>;
+  objectMetaXml?: string;
 }> {
   const norm = path.normalize(formXmlPath);
   const parts = norm.split(path.sep);
@@ -607,6 +699,7 @@ async function loadObjectAttributesForMainAttr(
   else candidates.unshift(path.join(path.dirname(sourceRoot), 'src', cat, `${objName}.xml`));
 
   const seen = new Set<string>();
+  let objectMetaXml: string | undefined;
   const cols: FormAttributeNode['columns'] = [];
   const objectSynonyms: Record<string, string> = {
     Parent: 'Группа',
@@ -628,6 +721,7 @@ async function loadObjectAttributesForMainAttr(
     if (!(await exists(xmlFile))) continue;
     try {
       const raw = await fsp.readFile(xmlFile, 'utf8');
+      if (!objectMetaXml) objectMetaXml = raw;
       const ast = parseOrderedXml(orderedParser, raw) as OrderedNode[];
       const mdo = ast.find((n) => getTagName(n) === 'MetaDataObject');
       const objNode = mdo
@@ -692,7 +786,7 @@ async function loadObjectAttributesForMainAttr(
       // ignore
     }
   }
-  return { columns: cols, objectSynonyms, objectTypes };
+  return { columns: cols, objectSynonyms, objectTypes, objectMetaXml };
 }
 
 const FORM_BOOL_PROPS = new Set([
@@ -781,11 +875,13 @@ export async function loadFormModel(
 
   // If this is an extension form (or BaseForm exists), merge attributes, commands, params, and item titles/paths from base Form.xml
   const hasBaseFormNode = Boolean(findChild(formChildren, 'BaseForm'));
+  let baseFormXml: string | undefined;
   if (hasBaseFormNode || attributes.length === 0) {
     const baseXmlPath = await resolveBaseFormXmlPath(formXmlPath, baseSourcePath);
     if (baseXmlPath) {
       try {
         const baseRaw = await fsp.readFile(baseXmlPath, 'utf8');
+        baseFormXml = baseRaw;
         const baseAst = parseOrderedXml(orderedParser, baseRaw) as OrderedNode[];
         const baseForm = baseAst.find((n) => getTagName(n) === 'Form');
         const baseCh = baseForm ? getChildren(baseForm, 'Form') : [];
@@ -850,6 +946,8 @@ export async function loadFormModel(
     parameters,
     objectSynonyms: objMeta.objectSynonyms,
     objectTypes: objMeta.objectTypes,
+    objectMetaXml: objMeta.objectMetaXml,
+    baseFormXml,
     rawXml,
   };
 }
@@ -866,6 +964,7 @@ function buildNewFormItemNode(item: FormItemNode): OrderedNode {
   if (item.readOnly !== undefined) ch.push({ ReadOnly: [{ '#text': String(item.readOnly) }] });
   if (item.visible !== undefined) ch.push({ Visible: [{ '#text': String(item.visible) }] });
   if (item.enabled !== undefined) ch.push({ Enabled: [{ '#text': String(item.enabled) }] });
+  syncChoiceList(ch, item.choiceList);
   syncFormItemRawProps(ch, item.rawProps);
 
   if (item.tag !== 'UsualGroup' && item.tag !== 'Pages' && item.tag !== 'Page' && item.tag !== 'Button') {
@@ -927,6 +1026,7 @@ function syncFormItemNode(existing: OrderedNode | undefined, item: FormItemNode)
   if (item.enabled !== undefined || findChild(ch, 'Enabled')) {
     setSimpleTag(ch, 'Enabled', item.enabled !== undefined ? String(item.enabled) : undefined);
   }
+  syncChoiceList(ch, item.choiceList);
   syncFormItemRawProps(ch, item.rawProps);
   writeEvents(ch, item.events);
 
@@ -950,8 +1050,8 @@ function syncFormItemNode(existing: OrderedNode | undefined, item: FormItemNode)
   return existing;
 }
 
-export async function saveFormModel(model: FormModel): Promise<string> {
-  const rawXml = await fsp.readFile(model.formXmlPath, 'utf8');
+export async function serializeFormModel(model: FormModel): Promise<string> {
+  const rawXml = model.rawXml || (await fsp.readFile(model.formXmlPath, 'utf8'));
   const ast = parseOrderedXml(orderedParser, rawXml) as OrderedNode[];
   const formNode = ast.find((n) => getTagName(n) === 'Form');
   if (!formNode) {
@@ -1122,6 +1222,11 @@ export async function saveFormModel(model: FormModel): Promise<string> {
   }
 
   const xmlOut = buildOrderedXml(orderedBuilder, ast);
+  return xmlOut;
+}
+
+export async function saveFormModel(model: FormModel): Promise<string> {
+  const xmlOut = await serializeFormModel(model);
   await fsp.writeFile(model.formXmlPath, xmlOut, 'utf8');
   return xmlOut;
 }

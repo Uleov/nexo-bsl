@@ -30,3 +30,52 @@ for (const fail of [false, true]) {
     assert.deepEqual(calls, fail ? expected.slice(0, 1) : expected);
   });
 }
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { loadDirtyExtensionsBeforeDebug } = require('../dist-electron/oneCRunner');
+
+for (const scenario of [
+  { label: 'new extension', probe: 'missing', partial: false },
+  { label: 'existing extension', probe: 'found', partial: true },
+  { label: 'no changes identified', files: [], partial: false },
+  { label: 'full mode', mode: 'full', partial: false },
+  { label: 'unknown probe error stops the load', probe: 'error', fail: true },
+  { label: 'failed partial load never retries as full', probe: 'found', partial: true, fail: true },
+]) {
+  test(scenario.label, async t => {
+    const loads = [];
+    let snapshot;
+    let list;
+    t.mock.method(logger, 'writeAppLog', () => {});
+    t.mock.method(child, 'execFile', (_, args, options, done) => {
+      if (args.includes('/DumpCfg')) {
+        snapshot = args[args.indexOf('/DumpCfg') + 1];
+        if (scenario.probe === 'found') {
+          fs.writeFileSync(snapshot, 'test');
+          return done(null, '', '');
+        }
+        const reason = scenario.probe === 'missing'
+          ? 'Операция не может быть выполнена, так как расширение конфигурации с указанным именем не найдено: Тест'
+          : 'Ошибка подключения';
+        fs.writeFileSync(args[args.indexOf('/Out') + 1], reason);
+        return done({ code: 1 }, '', '');
+      }
+      loads.push(args.includes('-listFile'));
+      if (args.includes('-listFile')) {
+        list = args[args.indexOf('-listFile') + 1];
+        assert.equal(fs.readFileSync(list, 'utf8').trim(), path.basename(__filename));
+      }
+      done(scenario.fail ? { code: 1 } : null, '', '');
+    });
+    const result = await loadDirtyExtensionsBeforeDebug({
+      platformExePath: process.execPath, connectionType: 'file', infobasePath: 'test',
+      userName: '', password: '', autoLoadToDbBeforeRun: true, loadFilesMode: scenario.mode,
+    }, [{ name: 'Тест', sourcePath: __dirname, files: scenario.files ?? [path.basename(__filename)] }]);
+    assert.equal(result.ok, !scenario.fail);
+    assert.equal(Boolean(snapshot), Boolean(scenario.probe));
+    assert.deepEqual(loads, scenario.probe === 'error' ? [] : [scenario.partial]);
+    if (snapshot) assert.equal(fs.existsSync(path.dirname(snapshot)), false);
+    if (list) assert.equal(fs.existsSync(list), false);
+  });
+}

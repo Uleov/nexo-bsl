@@ -1810,6 +1810,87 @@ const FormSelectionProperties: React.FC<{
               )}
             </>
           )}
+          {(isInput || it.tag === 'RadioButtonField' || (it.choiceList && it.choiceList.length > 0)) &&
+            (matchesSearch('СписокВыбора') || matchesSearch('ChoiceList')) && (
+              <GridRow label="СписокВыбора">
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, width: '100%' }}>
+                  {(it.choiceList ?? []).length === 0 ? (
+                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Пусто</span>
+                  ) : (
+                    (it.choiceList ?? []).map((cl, idx) => (
+                      <div key={idx} style={{ display: 'flex', gap: 3, alignItems: 'center' }}>
+                        <input
+                          type="text"
+                          value={cl.presentation}
+                          placeholder="Представление"
+                          title="Представление"
+                          disabled={readOnly}
+                          style={{ flex: 1, minWidth: 0 }}
+                          onChange={(e) => {
+                            const next = [...(it.choiceList ?? [])];
+                            const val = e.target.value;
+                            next[idx] = {
+                              ...next[idx],
+                              presentation: val,
+                              value: next[idx].value === cl.presentation ? val : next[idx].value,
+                            };
+                            onUpdateItem(it.uid, { choiceList: next });
+                          }}
+                        />
+                        <input
+                          type="text"
+                          value={cl.value}
+                          placeholder="Значение"
+                          title={`Значение (${cl.valueType || 'xs:string'})`}
+                          disabled={readOnly}
+                          style={{ flex: 1, minWidth: 0 }}
+                          onChange={(e) => {
+                            const next = [...(it.choiceList ?? [])];
+                            next[idx] = { ...next[idx], value: e.target.value };
+                            onUpdateItem(it.uid, { choiceList: next });
+                          }}
+                        />
+                        {!readOnly && (
+                          <button
+                            type="button"
+                            className="btn-icon-xs"
+                            title="Удалить элемент списка выбора"
+                            onClick={() => {
+                              const next = (it.choiceList ?? []).filter((_, j) => j !== idx);
+                              onUpdateItem(it.uid, { choiceList: next });
+                            }}
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
+                    ))
+                  )}
+                  {!readOnly && (
+                    <button
+                      type="button"
+                      className="btn-secondary-sm"
+                      style={{ alignSelf: 'flex-start', fontSize: 11, padding: '2px 7px' }}
+                      onClick={() => {
+                        const cur = it.choiceList ?? [];
+                        onUpdateItem(it.uid, {
+                          choiceList: [
+                            ...cur,
+                            {
+                              presentation: `Значение${cur.length + 1}`,
+                              value: `Значение${cur.length + 1}`,
+                              valueType: 'xs:string',
+                            },
+                          ],
+                        });
+                      }}
+                    >
+                      + Добавить значение
+                    </button>
+                  )}
+                </div>
+              </GridRow>
+            )}
           {matchesSearch('Подсказка') && (
             <GridRow label="Подсказка">
               <input type="text" value={rStr('ToolTip')} disabled={readOnly} onChange={(e) => setRaw({ ToolTip: e.target.value })} />

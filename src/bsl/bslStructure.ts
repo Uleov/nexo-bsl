@@ -77,6 +77,7 @@ export function parseBslStructure(code: string): {
   let pendingDirective = '';
   let currentMethod: BslStructureNode | null = null;
   let inMultilineStr = false;
+  let parenDepth = 0;
 
   const pushNode = (node: BslStructureNode) => {
     if (regionStack.length > 0) {
@@ -113,6 +114,13 @@ export function parseBslStructure(code: string): {
 
     if (!trimmed) {
       continue;
+    }
+
+    const lineStartsInParens = parenDepth > 0;
+    for (let k = 0; k < stripped.code.length; k++) {
+      const ch = stripped.code[k];
+      if (ch === '(') parenDepth++;
+      else if (ch === ')' && parenDepth > 0) parenDepth--;
     }
 
     const regionStart = trimmed.match(/^#(?:Область|Region)\s+(.+)$/i);
@@ -246,45 +254,48 @@ export function parseBslStructure(code: string): {
     }
 
     // Check bare standalone identifier / typo (e.g. "КонецПроцедурыЫ", "КонецЕслии")
-    const bareIdMatch = trimmed.match(/^([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*)\s*;?$/);
-    if (bareIdMatch) {
-      const word = bareIdMatch[1];
-      const low = word.toLowerCase();
-      if (!STANDALONE_BSL_KEYWORDS.has(low)) {
-        const col = Math.max(1, raw.indexOf(word) + 1);
-        problems.push({
-          line: lineNum,
-          column: col,
-          severity: 'error',
-          message: `Синтаксическая ошибка: неизвестный оператор «${word}»`,
-        });
-        pendingDirective = '';
-        continue;
+    if (!lineStartsInParens) {
+      const bareIdMatch = trimmed.match(/^([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*)\s*;?$/);
+      if (bareIdMatch) {
+        const word = bareIdMatch[1];
+        const low = word.toLowerCase();
+        if (!STANDALONE_BSL_KEYWORDS.has(low)) {
+          const col = Math.max(1, raw.indexOf(word) + 1);
+          problems.push({
+            line: lineNum,
+            column: col,
+            severity: 'error',
+            message: `Синтаксическая ошибка: неизвестный оператор «${word}»`,
+          });
+          pendingDirective = '';
+          continue;
+        }
       }
-    }
 
-    // Check typo in method declaration header (e.g. "Процедувра Имя()" or "Функцция Имя()")
-    const badHeaderMatch = trimmed.match(
-      /^([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*)\s+[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*\s*\(/
-    );
-    if (badHeaderMatch) {
-      const kw = badHeaderMatch[1].toLowerCase();
-      const validTwoWordStarters = new Set([
-        'если', 'if', 'иначеесли', 'elsif', 'пока', 'while', 'возврат', 'return',
-        'вызватьисключение', 'raise', 'новый', 'new', 'ждать', 'await', 'не', 'not',
-        'выполнить', 'execute', 'добавитьобработчик', 'addhandler', 'удалитьобработчик', 'removehandler',
-        'перейти', 'goto',
-      ]);
-      if (!validTwoWordStarters.has(kw)) {
-        const col = Math.max(1, raw.indexOf(badHeaderMatch[1]) + 1);
-        problems.push({
-          line: lineNum,
-          column: col,
-          severity: 'error',
-          message: `Синтаксическая ошибка: неизвестное ключевое слово «${badHeaderMatch[1]}»`,
-        });
-        pendingDirective = '';
-        continue;
+      // Check typo in method declaration header (e.g. "Процедувра Имя()" or "Функцция Имя()")
+      const badHeaderMatch = trimmed.match(
+        /^([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*)\s+[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*\s*\(/
+      );
+      if (badHeaderMatch) {
+        const kw = badHeaderMatch[1].toLowerCase();
+        const validTwoWordStarters = new Set([
+          'если', 'if', 'иначеесли', 'elsif', 'пока', 'while', 'возврат', 'return',
+          'вызватьисключение', 'raise', 'новый', 'new', 'ждать', 'await', 'не', 'not',
+          'и', 'and', 'или', 'or', 'тогда', 'then', 'по', 'to', 'из', 'in',
+          'выполнить', 'execute', 'добавитьобработчик', 'addhandler', 'удалитьобработчик', 'removehandler',
+          'перейти', 'goto',
+        ]);
+        if (!validTwoWordStarters.has(kw)) {
+          const col = Math.max(1, raw.indexOf(badHeaderMatch[1]) + 1);
+          problems.push({
+            line: lineNum,
+            column: col,
+            severity: 'error',
+            message: `Синтаксическая ошибка: неизвестное ключевое слово «${badHeaderMatch[1]}»`,
+          });
+          pendingDirective = '';
+          continue;
+        }
       }
     }
 
