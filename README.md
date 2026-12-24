@@ -26,6 +26,10 @@
   <a href="https://pay.cloudtips.ru/p/3559d468"><img src="https://img.shields.io/badge/%E2%98%95%20%D0%A3%D0%B3%D0%BE%D1%81%D1%82%D0%B8%D1%82%D1%8C%20%D0%B0%D0%B2%D1%82%D0%BE%D1%80%D0%B0%20%D0%BA%D0%BE%D1%84%D0%B5-FFDD55?style=for-the-badge&labelColor=FFDD55" alt="☕ Угостить автора кофе" /></a>
 </p>
 
+<p align="center">
+  🙋 <strong>Группа в Телеграм:</strong> <a href="https://t.me/nexobsl">@nexobsl</a> — вопросы, новости, поддержка.
+</p>
+
 ---
 
 ## Скриншоты
