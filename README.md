@@ -32,14 +32,23 @@
 
 ## Скриншоты
 
-### Рабочая область с BSL-кодом и структурой модуля
-![Nexo BSL — редактор BSL-кода и структура модуля](docs/screenshots/bsl-editor-v055.png)
+### Редактор BSL и структура модуля
 
-### Визуальный редактор управляемых форм и полная палитра свойств
-![Nexo BSL — визуальный редактор управляемых форм 1С](docs/screenshots/form-editor-v055.png)
+| Светлая тема | Тёмная тема |
+|:---:|:---:|
+| [![Редактор BSL и структура модуля, светлая тема](docs/screenshots/bsl-editor-v072-light.png)](docs/screenshots/bsl-editor-v072-light.png) | [![Редактор BSL и структура модуля, тёмная тема](docs/screenshots/bsl-editor-v072-dark.png)](docs/screenshots/bsl-editor-v072-dark.png) |
 
-### Конструктор запроса 1С (в отдельной вкладке)
-![Nexo BSL — Конструктор запроса 1С](docs/screenshots/query-builder-v055.png)
+### Редактор управляемых форм и палитра свойств
+
+| Светлая тема | Тёмная тема |
+|:---:|:---:|
+| [![Редактор управляемых форм и палитра свойств, светлая тема](docs/screenshots/form-editor-v072-light.png)](docs/screenshots/form-editor-v072-light.png) | [![Редактор управляемых форм и палитра свойств, тёмная тема](docs/screenshots/form-editor-v072-dark.png)](docs/screenshots/form-editor-v072-dark.png) |
+
+### Конструктор запроса 1С
+
+| Светлая тема | Тёмная тема |
+|:---:|:---:|
+| [![Конструктор запроса 1С, светлая тема](docs/screenshots/query-builder-v072-light.png)](docs/screenshots/query-builder-v072-light.png) | [![Конструктор запроса 1С, тёмная тема](docs/screenshots/query-builder-v072-dark.png)](docs/screenshots/query-builder-v072-dark.png) |
 
 ---
 
