@@ -1,11 +1,100 @@
-import { app, shell } from 'electron';
+import { app, net, session, shell } from 'electron';
 import fs from 'fs';
-import https from 'https';
 import os from 'os';
 import path from 'path';
 import { spawn } from 'child_process';
+import { ProxySettings } from './types';
 
 const GITHUB_REPO = 'Uleov/nexo-bsl';
+
+export const DEFAULT_PROXY_SETTINGS: ProxySettings = {
+  mode: 'system',
+  protocol: 'http',
+  host: '',
+  port: '',
+  username: '',
+  password: '',
+};
+
+let activeProxySettings: ProxySettings = { ...DEFAULT_PROXY_SETTINGS };
+
+export function getProxySettingsFilePath(): string {
+  return path.join(app.getPath('userData'), 'proxy-settings.json');
+}
+
+export function normalizeProxySettings(raw?: Partial<ProxySettings> | null): ProxySettings {
+  const mode = raw?.mode === 'manual' || raw?.mode === 'none' ? raw.mode : 'system';
+  const protocol = raw?.protocol === 'https' || raw?.protocol === 'socks5' ? raw.protocol : 'http';
+  const host = String(raw?.host ?? '').trim().replace(/^[a-z0-9+.-]+:\/\//i, '').replace(/\/.*$/, '');
+  const port = String(raw?.port ?? '').trim().replace(/[^0-9]/g, '');
+  const username = String(raw?.username ?? '').trim();
+  const password = String(raw?.password ?? '');
+  return { mode, protocol, host, port, username, password };
+}
+
+export function getActiveProxyAuth(): { username: string; password: string } | null {
+  if (activeProxySettings.mode !== 'manual') return null;
+  if (!activeProxySettings.username) return null;
+  return {
+    username: activeProxySettings.username,
+    password: activeProxySettings.password,
+  };
+}
+
+export function buildElectronProxyConfig(proxy: ProxySettings): Electron.ProxyConfig {
+  if (proxy.mode === 'none') {
+    return { mode: 'direct' };
+  }
+  if (proxy.mode === 'manual' && proxy.host) {
+    const scheme = proxy.protocol === 'socks5' ? 'socks5' : proxy.protocol === 'https' ? 'https' : 'http';
+    const hostPort = proxy.port ? `${proxy.host}:${proxy.port}` : proxy.host;
+    return {
+      mode: 'fixed_servers',
+      proxyRules: `${scheme}://${hostPort}`,
+      proxyBypassRules: '<local>;localhost;127.0.0.1;::1',
+    };
+  }
+  return { mode: 'system' };
+}
+
+export async function applyProxySettings(
+  raw?: Partial<ProxySettings> | null,
+  persist = true
+): Promise<{ ok: boolean; proxy: ProxySettings; message?: string }> {
+  const normalized = normalizeProxySettings(raw);
+  activeProxySettings = normalized;
+  if (persist) {
+    try {
+      const filePath = getProxySettingsFilePath();
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(filePath, JSON.stringify(normalized, null, 2), 'utf8');
+    } catch {
+      // ignore persistence failure
+    }
+  }
+  try {
+    const cfg = buildElectronProxyConfig(normalized);
+    await session.defaultSession.setProxy(cfg);
+    return { ok: true, proxy: normalized };
+  } catch (err) {
+    return { ok: false, proxy: normalized, message: String(err) };
+  }
+}
+
+export async function loadAndApplySavedProxySettings(): Promise<ProxySettings> {
+  try {
+    const filePath = getProxySettingsFilePath();
+    if (fs.existsSync(filePath)) {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<ProxySettings>;
+      const res = await applyProxySettings(parsed, false);
+      return res.proxy;
+    }
+  } catch {
+    // ignore corrupted file
+  }
+  const res = await applyProxySettings(DEFAULT_PROXY_SETTINGS, false);
+  return res.proxy;
+}
 
 export interface AppUpdateInfo {
   hasUpdate: boolean;
@@ -36,44 +125,128 @@ function isNewerVersion(latest: string, current: string): boolean {
   return false;
 }
 
-function fetchJson(url: string, currentVersion: string): Promise<Record<string, unknown>> {
+function formatNetworkError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (/ERR_PROXY_CONNECTION_FAILED/i.test(raw)) {
+    return 'Не удалось подключиться к прокси-серверу. Проверьте адрес, порт и протокол в настройках прокси.';
+  }
+  if (/ERR_TUNNEL_CONNECTION_FAILED/i.test(raw)) {
+    return 'Прокси-сервер отклонил HTTPS-туннель (ERR_TUNNEL_CONNECTION_FAILED). Проверьте логин/пароль или права прокси.';
+  }
+  if (/ERR_PROXY_AUTH_UNSUPPORTED|HTTP 407/i.test(raw)) {
+    return 'Требуется авторизация на прокси-сервере (HTTP 407). Проверьте логин и пароль в настройках прокси.';
+  }
+  if (/ERR_NAME_NOT_RESOLVED/i.test(raw)) {
+    return 'Не удалось разрешить адрес сервера (ERR_NAME_NOT_RESOLVED). Проверьте интернет или настройки прокси.';
+  }
+  if (/ERR_CONNECTION_TIMED_OUT|ERR_TIMED_OUT/i.test(raw)) {
+    return 'Превышено время ожидания соединения. Проверьте доступность сети или настройки прокси.';
+  }
+  return raw;
+}
+
+function fetchJson(
+  url: string,
+  currentVersion: string,
+  timeoutMs = 12000,
+  authOverride?: { username: string; password: string } | null
+): Promise<unknown> {
   return new Promise((resolve, reject) => {
-    const req = https.get(
+    let settled = false;
+    const done = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+
+    const req = net.request({
+      method: 'GET',
       url,
-      {
-        headers: {
-          'User-Agent': `Nexo-BSL/${currentVersion}`,
-          Accept: 'application/vnd.github+json',
-        },
-        timeout: 8000,
-      },
-      (res) => {
-        if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          res.resume();
-          fetchJson(res.headers.location, currentVersion).then(resolve, reject);
-          return;
-        }
-        if (res.statusCode !== 200) {
-          res.resume();
-          reject(new Error(`HTTP ${res.statusCode}`));
-          return;
-        }
-        const chunks: Buffer[] = [];
-        res.on('data', (c: Buffer) => chunks.push(c));
-        res.on('end', () => {
-          try {
-            resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-          } catch (e) {
-            reject(e);
-          }
-        });
-      }
-    );
-    req.on('error', reject);
-    req.on('timeout', () => {
-      req.destroy(new Error('Таймаут проверки обновлений'));
+      redirect: 'follow',
+      useSessionCookies: false,
     });
+    req.setHeader('User-Agent', `Nexo-BSL/${currentVersion}`);
+    req.setHeader('Accept', 'application/vnd.github+json');
+
+    const timer = setTimeout(() => {
+      try {
+        req.abort();
+      } catch {
+        // ignore
+      }
+      done(() => reject(new Error('Таймаут проверки обновлений')));
+    }, timeoutMs);
+
+    let authAttempts = 0;
+    req.on('login', (_authInfo, callback) => {
+      const creds = authOverride !== undefined ? authOverride : getActiveProxyAuth();
+      if (creds && authAttempts === 0) {
+        authAttempts++;
+        callback(creds.username, creds.password);
+      } else {
+        callback();
+      }
+    });
+
+    req.on('response', (res) => {
+      const status = res.statusCode ?? 0;
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () => {
+        if (status !== 200) {
+          done(() => reject(new Error(`HTTP ${status}`)));
+          return;
+        }
+        try {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          done(() => resolve(parsed));
+        } catch (e) {
+          done(() => reject(e));
+        }
+      });
+      res.on('error', (err: Error) => done(() => reject(err)));
+    });
+
+    req.on('error', (err: Error) => {
+      done(() => reject(err));
+    });
+
+    req.end();
   });
+}
+
+export async function testProxyConnection(
+  candidate?: Partial<ProxySettings> | null
+): Promise<{ ok: boolean; message: string }> {
+  const prev = { ...activeProxySettings };
+  const normalized = normalizeProxySettings(candidate);
+  if (normalized.mode === 'manual' && !normalized.host) {
+    return { ok: false, message: 'Укажите адрес прокси-сервера.' };
+  }
+  try {
+    await applyProxySettings(normalized, false);
+    const auth = normalized.mode === 'manual' && normalized.username
+      ? { username: normalized.username, password: normalized.password }
+      : null;
+    const data = (await fetchJson(
+      `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`,
+      app.getVersion(),
+      10000,
+      auth
+    )) as Record<string, unknown>;
+    const tag = String(data?.tag_name ?? '').trim();
+    return {
+      ok: true,
+      message: tag
+        ? `Соединение успешно установлено (последний релиз: ${tag}).`
+        : 'Соединение с сервером обновлений успешно установлено.',
+    };
+  } catch (err) {
+    return { ok: false, message: formatNetworkError(err) };
+  } finally {
+    await applyProxySettings(prev, false);
+  }
 }
 
 export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
@@ -91,10 +264,10 @@ export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
   };
 
   try {
-    const data = await fetchJson(
+    const data = (await fetchJson(
       `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`,
       currentVersion
-    );
+    )) as Record<string, unknown>;
     const tag = String(data.tag_name ?? '').trim();
     if (!tag) return base;
 
@@ -119,67 +292,127 @@ export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
       assetSize: setupAsset ? Number(setupAsset.size ?? 0) : 0,
     };
   } catch (err) {
-    return { ...base, error: String(err) };
+    return { ...base, error: formatNetworkError(err) };
   }
 }
 
 function downloadFileWithRedirects(
   url: string,
   destPath: string,
-  onProgress: (received: number, total: number) => void,
-  redirectsLeft = 6
+  onProgress: (received: number, total: number) => void
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    if (redirectsLeft <= 0) {
-      reject(new Error('Слишком много перенаправлений при скачивании'));
-      return;
-    }
-    const req = https.get(
-      url,
-      {
-        headers: { 'User-Agent': `Nexo-BSL/${app.getVersion()}` },
-        timeout: 60000,
-      },
-      (res) => {
-        if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          res.resume();
-          downloadFileWithRedirects(res.headers.location, destPath, onProgress, redirectsLeft - 1).then(
-            resolve,
-            reject
-          );
-          return;
+    let settled = false;
+    let fileStream: fs.WriteStream | null = null;
+    const cleanup = () => {
+      if (fileStream) {
+        try {
+          fileStream.destroy();
+        } catch {
+          // ignore
         }
-        if (res.statusCode !== 200) {
-          res.resume();
-          reject(new Error(`Ошибка загрузки: HTTP ${res.statusCode}`));
-          return;
-        }
-
-        const total = Number(res.headers['content-length'] ?? 0);
-        let received = 0;
-        const fileStream = fs.createWriteStream(destPath);
-
-        res.on('data', (chunk: Buffer) => {
-          received += chunk.length;
-          onProgress(received, total);
-        });
-        res.pipe(fileStream);
-        fileStream.on('finish', () => {
-          fileStream.close(() => resolve());
-        });
-        fileStream.on('error', (err) => {
-          fs.unlink(destPath, () => undefined);
-          reject(err);
-        });
+        fileStream = null;
       }
-    );
-    req.on('error', (err) => {
       fs.unlink(destPath, () => undefined);
-      reject(err);
+    };
+    const done = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(idleTimer);
+      fn();
+    };
+
+    const req = net.request({
+      method: 'GET',
+      url,
+      redirect: 'follow',
+      useSessionCookies: false,
     });
-    req.on('timeout', () => {
-      req.destroy(new Error('Превышено время ожидания загрузки обновления'));
+    req.setHeader('User-Agent', `Nexo-BSL/${app.getVersion()}`);
+
+    let idleTimer = setTimeout(() => {
+      try {
+        req.abort();
+      } catch {
+        // ignore
+      }
+      cleanup();
+      done(() => reject(new Error('Превышено время ожидания загрузки обновления')));
+    }, 60000);
+
+    const resetIdle = () => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        try {
+          req.abort();
+        } catch {
+          // ignore
+        }
+        cleanup();
+        done(() => reject(new Error('Превышено время ожидания загрузки обновления')));
+      }, 60000);
+    };
+
+    let authAttempts = 0;
+    req.on('login', (_authInfo, callback) => {
+      const creds = getActiveProxyAuth();
+      if (creds && authAttempts === 0) {
+        authAttempts++;
+        callback(creds.username, creds.password);
+      } else {
+        callback();
+      }
     });
+
+    req.on('response', (res) => {
+      resetIdle();
+      const status = res.statusCode ?? 0;
+      if (status !== 200) {
+        done(() => reject(new Error(`Ошибка загрузки: HTTP ${status}`)));
+        return;
+      }
+
+      const rawLen = res.headers['content-length'];
+      const total = Number(Array.isArray(rawLen) ? rawLen[0] : rawLen ?? 0);
+      let received = 0;
+      fileStream = fs.createWriteStream(destPath);
+
+      fileStream.on('error', (err) => {
+        cleanup();
+        done(() => reject(err));
+      });
+
+      res.on('data', (chunk: Buffer) => {
+        resetIdle();
+        received += chunk.length;
+        onProgress(received, total);
+        if (fileStream && !fileStream.destroyed) {
+          fileStream.write(chunk);
+        }
+      });
+
+      res.on('end', () => {
+        if (!fileStream) {
+          done(() => resolve());
+          return;
+        }
+        const stream = fileStream;
+        fileStream = null;
+        stream.end(() => done(() => resolve()));
+      });
+
+      res.on('error', (err: Error) => {
+        cleanup();
+        done(() => reject(err));
+      });
+    });
+
+    req.on('error', (err: Error) => {
+      cleanup();
+      done(() => reject(err));
+    });
+
+    req.end();
   });
 }
 
@@ -209,7 +442,6 @@ export async function downloadAndInstallUpdate(
 
     const portableExe = process.env.PORTABLE_EXECUTABLE_FILE;
     if (portableExe && fs.existsSync(portableExe) && /portable/i.test(safeName)) {
-      // Self-replace portable exe after current process exits, then relaunch it
       const batPath = path.join(os.tmpdir(), `nexo_portable_update_${Date.now()}.cmd`);
       const batContent = [
         '@echo off',
@@ -241,7 +473,6 @@ export async function downloadAndInstallUpdate(
       return { ok: true, message: 'Обновление портативной версии, приложение перезапустится...' };
     }
 
-    // Launch downloaded NSIS installer via Windows ShellExecute so UI/UAC always shows
     const openErr = await shell.openPath(destPath);
     if (openErr) {
       return { ok: false, message: `Не удалось запустить установщик: ${openErr}` };
@@ -253,7 +484,7 @@ export async function downloadAndInstallUpdate(
 
     return { ok: true, message: 'Установщик запущен, приложение перезапустится...' };
   } catch (err) {
-    return { ok: false, message: `Не удалось скачать обновление: ${String(err)}` };
+    return { ok: false, message: `Не удалось скачать обновление: ${formatNetworkError(err)}` };
   }
 }
 
@@ -282,36 +513,10 @@ export async function listAppReleases(): Promise<{
 }> {
   const currentVersion = app.getVersion();
   try {
-    const raw = await new Promise<unknown>((resolve, reject) => {
-      const req = https.get(
-        `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=15`,
-        {
-          headers: {
-            'User-Agent': `Nexo-BSL/${currentVersion}`,
-            Accept: 'application/vnd.github+json',
-          },
-          timeout: 8000,
-        },
-        (res) => {
-          if (res.statusCode !== 200) {
-            res.resume();
-            reject(new Error(`HTTP ${res.statusCode}`));
-            return;
-          }
-          const chunks: Buffer[] = [];
-          res.on('data', (c: Buffer) => chunks.push(c));
-          res.on('end', () => {
-            try {
-              resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-            } catch (e) {
-              reject(e);
-            }
-          });
-        }
-      );
-      req.on('error', reject);
-      req.on('timeout', () => req.destroy(new Error('Таймаут загрузки релизов')));
-    });
+    const raw = await fetchJson(
+      `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=15`,
+      currentVersion
+    );
 
     const arr = Array.isArray(raw) ? (raw as Record<string, unknown>[]) : [];
     const curNorm = parseSemver(currentVersion).join('.');
@@ -344,7 +549,7 @@ export async function listAppReleases(): Promise<{
 
     return { currentVersion, releases };
   } catch (err) {
-    return { currentVersion, releases: [], error: String(err) };
+    return { currentVersion, releases: [], error: formatNetworkError(err) };
   }
 }
 

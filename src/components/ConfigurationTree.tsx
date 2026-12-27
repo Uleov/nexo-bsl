@@ -8,6 +8,7 @@ import {
   FileUp,
   FolderDown,
   FolderUp,
+  GitBranch,
   LayoutTemplate,
   Lock,
   Plus,
@@ -24,6 +25,7 @@ import {
   IndexedObject,
   MetadataAttributeProps,
   MetadataCategoryKey,
+  MetadataXmlChildDiff,
   ObjectDetails,
   ProjectInfo,
   SourceSetInfo,
@@ -126,6 +128,7 @@ export type TreeChildAddKind =
   | 'AddressingAttribute';
 
 interface ConfigurationTreeProps {
+  reveal?: { object: IndexedObject; filePath?: string };
   project: ProjectInfo | null;
   categoriesBySet: Record<string, CategorySummary[]>;
   detailsCache: Record<string, ObjectDetails>;
@@ -190,6 +193,8 @@ interface ConfigurationTreeProps {
   ) => void;
   onRemoveSourceSetFromTree?: (ss: SourceSetInfo) => void;
   onPackExternalEpfErf?: (ss: SourceSetInfo) => void;
+  changedFiles?: { absPath: string; status: 'M' | 'A' | 'D' | 'R' | 'U' }[];
+  onRefreshGit?: () => void;
 }
 
 function TreeFilter({ onQuery }: { onQuery: (query: string) => void }) {
@@ -255,6 +260,7 @@ function renderObjects(objects: IndexedObject[], query: string, render: (obj: In
 
 export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
   project,
+  reveal,
   categoriesBySet,
   detailsCache,
   loadingObjectIds,
@@ -279,11 +285,16 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
   onBorrowObjectToExtension,
   onRemoveSourceSetFromTree,
   onPackExternalEpfErf,
+  changedFiles = [],
+  onRefreshGit,
 }) => {
   const [q, setQuery] = useState('');
+  const [onlyChanged, setOnlyChanged] = useState(false);
+  const [xmlDiffCache, setXmlDiffCache] = useState<Record<string, MetadataXmlChildDiff>>({});
+  const xmlDiffInFlight = React.useRef<Set<string>>(new Set());
   const scrollRef = React.useRef<HTMLDivElement>(null);
   React.useLayoutEffect(() => {
-    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    if (scrollRef.current && q) scrollRef.current.scrollTop = 0;
   }, [q]);
   const [extCtxMenu, setExtCtxMenu] = useState<{
     x: number;
@@ -345,6 +356,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
   } | null>(null);
   const [selectedObjId, setSelectedObjId] = useState<string | null>(null);
   const [selectedFormKey, setSelectedFormKey] = useState<string | null>(null);
+  const [selectedLeafKey, setSelectedLeafKey] = useState<string | null>(null);
   const [selectedTreeChild, setSelectedTreeChild] = useState<{
     key: string;
     ss: SourceSetInfo;
@@ -412,6 +424,104 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
     'files:root': false,
   });
 
+  const [filterKey, resetFilter] = useState(0);
+  const selectedRow = React.useRef<HTMLDivElement>(null);
+  const previousQuery = React.useRef('');
+  const lastReveal = React.useRef<typeof reveal>(undefined);
+  const pendingScroll = React.useRef(false);
+  React.useLayoutEffect(() => {
+    const isNewReveal = Boolean(reveal && reveal !== lastReveal.current);
+    const requested = isNewReveal ? reveal!.object : undefined;
+    const requestedFile = isNewReveal ? reveal!.filePath : undefined;
+    const cleared = previousQuery.current && !q;
+    previousQuery.current = q;
+    lastReveal.current = reveal;
+    if (!requested && !cleared) return;
+    let obj = requested;
+    if (!obj && selectedObjId) {
+      for (const cats of Object.values(categoriesBySet)) {
+        for (const cat of cats) {
+          obj = cat.objects.find(o => o.id === selectedObjId);
+          if (obj) break;
+        }
+        if (obj) break;
+      }
+    }
+    if (!obj) {
+      if (scrollRef.current) scrollRef.current.scrollTop = 0;
+      return;
+    }
+
+    const extraExpanded: Record<string, boolean> = {};
+    if (requested) {
+      resetFilter(k => k + 1);
+      setQuery('');
+      setSelectedTreeChild(null);
+      setFocusedCat(null);
+      setFocusedSubFolder(null);
+
+      // Determine exact child node (Form / Template / Command / Module) from filePath
+      const normFile = (requestedFile || '').replace(/\\/g, '/');
+      const formMatch = normFile.match(/\/forms\/([^/]+)\//i);
+      const tplMatch = !formMatch ? normFile.match(/\/templates\/([^/]+)\//i) : null;
+      const cmdMatch = !formMatch && !tplMatch ? normFile.match(/\/commands\/([^/]+)\//i) : null;
+      const modMatch = !formMatch && !tplMatch && !cmdMatch ? normFile.match(/\/ext\/[^/]+\.bsl$/i) : null;
+
+      if (formMatch) {
+        const fKey = `form:${obj.id}:${formMatch[1]}`;
+        setSelectedObjId(null);
+        setSelectedFormKey(fKey);
+        setSelectedLeafKey(null);
+        extraExpanded[`obj:${obj.id}`] = true;
+        extraExpanded[`forms:${obj.id}`] = true;
+        if (!detailsCache[obj.id]) void onExpandObject(obj);
+      } else if (tplMatch) {
+        const tKey = `tpl:${obj.id}:${tplMatch[1]}`;
+        setSelectedObjId(null);
+        setSelectedFormKey(null);
+        setSelectedLeafKey(tKey);
+        extraExpanded[`obj:${obj.id}`] = true;
+        extraExpanded[`tpl:${obj.id}`] = true;
+        if (!detailsCache[obj.id]) void onExpandObject(obj);
+      } else if (cmdMatch) {
+        const cKey = `cmd:${obj.id}:${cmdMatch[1]}`;
+        setSelectedObjId(null);
+        setSelectedFormKey(null);
+        setSelectedLeafKey(cKey);
+        extraExpanded[`obj:${obj.id}`] = true;
+        extraExpanded[`cmds:${obj.id}`] = true;
+        if (!detailsCache[obj.id]) void onExpandObject(obj);
+      } else if (modMatch && requestedFile) {
+        const mKey = `mod:${obj.id}:${requestedFile.replace(/\\/g, '/').toLowerCase()}`;
+        setSelectedObjId(null);
+        setSelectedFormKey(null);
+        setSelectedLeafKey(mKey);
+        extraExpanded[`obj:${obj.id}`] = true;
+        if (!detailsCache[obj.id]) void onExpandObject(obj);
+      } else {
+        setSelectedObjId(obj.id);
+        setSelectedFormKey(null);
+        setSelectedLeafKey(null);
+      }
+    }
+    pendingScroll.current = true;
+    const name = obj.sourceSetName;
+    setExpandedNodes(prev => ({
+      ...prev,
+      [`set:${name}`]: true,
+      [`cat:${name}:${obj.category}`]: true,
+      ...(COMMON_CATEGORY_SET.has(obj.category) ? { [`common:${name}`]: true } : {}),
+      ...extraExpanded,
+    }));
+  }, [q, reveal, selectedObjId, categoriesBySet, detailsCache, onExpandObject]);
+
+  React.useLayoutEffect(() => {
+    if (!q && pendingScroll.current && selectedRow.current) {
+      selectedRow.current.scrollIntoView({ block: 'center', inline: 'nearest' });
+      pendingScroll.current = false;
+    }
+  }, [expandedNodes, q, selectedObjId, selectedFormKey, selectedLeafKey, detailsCache]);
+
   const toggle = (key: string) => {
     setExpandedNodes((prev) => ({ ...prev, [key]: !prev[key] }));
   };
@@ -428,19 +538,226 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
     return index;
   }, [categoriesBySet]);
 
+  const objectPathIndex = useMemo(() => {
+    const map = new Map<string, { obj: IndexedObject; setName: string; catKey: MetadataCategoryKey }>();
+    for (const [setName, cats] of Object.entries(categoriesBySet)) {
+      for (const cat of cats) {
+        for (const obj of cat.objects) {
+          const normXml = obj.xmlPath.replace(/\\/g, '/').toLowerCase();
+          const normDir = normXml.replace(/\.xml$/i, '');
+          const entry = { obj, setName, catKey: cat.key };
+          map.set(normXml, entry);
+          map.set(normDir, entry);
+        }
+      }
+    }
+    return map;
+  }, [categoriesBySet]);
+
+  const changedMeta = useMemo(() => {
+    type GitSt = 'M' | 'A' | 'D' | 'R' | 'U';
+    const objStatus = new Map<string, GitSt>();
+    const catCount = new Map<string, number>();
+    const setCount = new Map<string, number>();
+    const fileStatus = new Map<string, GitSt>();
+    const formStatus = new Map<string, GitSt>();
+    const cmdStatus = new Map<string, GitSt>();
+    const tplStatus = new Map<string, GitSt>();
+    const objDetailsList = new Map<string, Set<string>>();
+    const objXmlById = new Map<string, string>();
+    const dirPrefixes: { prefix: string; status: GitSt }[] = [];
+    if (!changedFiles.length || objectPathIndex.size === 0) {
+      return {
+        objStatus,
+        catCount,
+        setCount,
+        fileStatus,
+        formStatus,
+        cmdStatus,
+        tplStatus,
+        objDetailsList,
+        objXmlById,
+        dirPrefixes,
+        totalObjects: 0,
+      };
+    }
+    const statusPriority: Record<GitSt, number> = {
+      M: 4,
+      A: 3,
+      U: 2,
+      R: 2,
+      D: 1,
+    };
+    const putStatus = (map: Map<string, GitSt>, key: string, st: GitSt) => {
+      const prev = map.get(key);
+      if (!prev || statusPriority[st] > statusPriority[prev]) map.set(key, st);
+    };
+    const addDetail = (objId: string, text: string) => {
+      let s = objDetailsList.get(objId);
+      if (!s) {
+        s = new Set<string>();
+        objDetailsList.set(objId, s);
+      }
+      s.add(text);
+    };
+    const moduleRussianName = (fileName: string): string => {
+      const low = fileName.toLowerCase();
+      if (low === 'objectmodule.bsl') return 'Модуль объекта';
+      if (low === 'managermodule.bsl') return 'Модуль менеджера';
+      if (low === 'recordsetmodule.bsl') return 'Модуль набора записей';
+      if (low === 'valuemanagermodule.bsl') return 'Модуль менеджера значения';
+      if (low === 'module.bsl') return 'Модуль';
+      if (low === 'commandmodule.bsl') return 'Модуль команды';
+      return fileName;
+    };
+    for (const cf of changedFiles) {
+      const norm = cf.absPath.replace(/\\/g, '/').toLowerCase();
+      if (norm.endsWith('/') || !/\.[a-z0-9]{1,8}$/i.test(norm)) {
+        dirPrefixes.push({ prefix: norm.endsWith('/') ? norm : `${norm}/`, status: cf.status });
+      }
+      putStatus(fileStatus, norm, cf.status);
+      let matched = objectPathIndex.get(norm);
+      if (!matched) {
+        let cur = norm;
+        for (let i = 0; i < 6; i++) {
+          const slash = cur.lastIndexOf('/');
+          if (slash <= 0) break;
+          cur = cur.slice(0, slash);
+          matched = objectPathIndex.get(cur);
+          if (matched) break;
+        }
+      }
+      if (!matched) continue;
+      const { obj, setName, catKey } = matched;
+      const prev = objStatus.get(obj.id);
+      if (!prev) {
+        objStatus.set(obj.id, cf.status);
+        objXmlById.set(obj.id, obj.xmlPath);
+        const cKey = `${setName}:${catKey}`;
+        catCount.set(cKey, (catCount.get(cKey) ?? 0) + 1);
+        setCount.set(setName, (setCount.get(setName) ?? 0) + 1);
+      } else if (statusPriority[cf.status] > statusPriority[prev]) {
+        objStatus.set(obj.id, cf.status);
+      }
+
+      const normObjXml = obj.xmlPath.replace(/\\/g, '/').toLowerCase();
+      const origNorm = cf.absPath.replace(/\\/g, '/');
+      const formMatch = origNorm.match(/\/forms\/([^/]+)(?:\/|\.xml$)/i);
+      const cmdMatch = origNorm.match(/\/commands\/([^/]+)(?:\/|\.xml$)/i);
+      const tplMatch = origNorm.match(/\/templates\/([^/]+)(?:\/|\.xml$)/i);
+      if (formMatch) {
+        const fName = formMatch[1].replace(/\.xml$/i, '');
+        putStatus(formStatus, `${obj.id}:${fName.toLowerCase()}`, cf.status);
+        addDetail(obj.id, `Форма: ${fName}`);
+      } else if (cmdMatch) {
+        const cName = cmdMatch[1].replace(/\.xml$/i, '');
+        putStatus(cmdStatus, `${obj.id}:${cName.toLowerCase()}`, cf.status);
+        addDetail(obj.id, `Команда: ${cName}`);
+      } else if (tplMatch) {
+        const tName = tplMatch[1].replace(/\.xml$/i, '');
+        putStatus(tplStatus, `${obj.id}:${tName.toLowerCase()}`, cf.status);
+        addDetail(obj.id, `Макет: ${tName}`);
+      } else if (norm === normObjXml) {
+        addDetail(obj.id, 'Свойства / структура (XML)');
+      } else {
+        const base = origNorm.split('/').pop() || '';
+        if (base) addDetail(obj.id, moduleRussianName(base));
+      }
+    }
+    return {
+      objStatus,
+      catCount,
+      setCount,
+      fileStatus,
+      formStatus,
+      cmdStatus,
+      tplStatus,
+      objDetailsList,
+      objXmlById,
+      dirPrefixes,
+      totalObjects: objStatus.size,
+    };
+  }, [objectPathIndex, changedFiles]);
+
+  const getPathGitStatus = (filePath?: string): 'M' | 'A' | 'D' | 'R' | 'U' | undefined => {
+    if (!onlyChanged || !filePath) return undefined;
+    const norm = filePath.replace(/\\/g, '/').toLowerCase();
+    const direct = changedMeta.fileStatus.get(norm);
+    if (direct) return direct;
+    for (const dp of changedMeta.dirPrefixes) {
+      if (norm.startsWith(dp.prefix)) return dp.status;
+    }
+    return undefined;
+  };
+
+  useEffect(() => {
+    setXmlDiffCache({});
+    xmlDiffInFlight.current.clear();
+  }, [changedFiles, detailsCache]);
+
+  useEffect(() => {
+    const rootPath = project?.rootPath;
+    if (!onlyChanged || !rootPath || changedMeta.objXmlById.size === 0) return;
+    let cancelled = false;
+    for (const [key, isOpen] of Object.entries(expandedNodes)) {
+      if (!isOpen || !key.startsWith('obj:')) continue;
+      const objId = key.slice(4);
+      const xmlPath = changedMeta.objXmlById.get(objId);
+      if (!xmlPath || xmlDiffCache[objId] || xmlDiffInFlight.current.has(objId)) continue;
+      xmlDiffInFlight.current.add(objId);
+      void window.ideApi
+        .gitGetMetadataXmlChildDiff(rootPath, xmlPath)
+        .then((diff) => {
+          if (cancelled) return;
+          setXmlDiffCache((prev) => ({ ...prev, [objId]: diff }));
+        })
+        .catch(() => {
+          // ignore
+        })
+        .finally(() => {
+          xmlDiffInFlight.current.delete(objId);
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [onlyChanged, expandedNodes, changedMeta, project?.rootPath, xmlDiffCache]);
+
+  const gitStatusLabel = (st: 'M' | 'A' | 'D' | 'R' | 'U') => {
+    switch (st) {
+      case 'M':
+        return 'Изменён (M)';
+      case 'U':
+        return 'Новый файл, не в Git (U)';
+      case 'A':
+        return 'Новый файл в индексе Git (A)';
+      case 'D':
+        return 'Удалён (D)';
+      case 'R':
+        return 'Переименован (R)';
+    }
+  };
+
   const filteredBySet = useMemo(() => {
-    if (!q) return categoriesBySet;
+    if (!q && !onlyChanged) return categoriesBySet;
     const out: Record<string, CategorySummary[]> = {};
     for (const [setName, cats] of Object.entries(categoriesBySet)) {
       out[setName] = cats
-        .map(c => c.label.toLowerCase().includes(q) ? c : {
-          ...c,
-          objects: c.objects.filter(obj => searchIndex.get(obj)!.includes(q)),
+        .map((c) => {
+          const baseObjs = onlyChanged
+            ? c.objects.filter((obj) => changedMeta.objStatus.has(obj.id))
+            : c.objects;
+          if (!q) return { ...c, objects: baseObjs };
+          if (c.label.toLowerCase().includes(q)) return { ...c, objects: baseObjs };
+          return {
+            ...c,
+            objects: baseObjs.filter((obj) => searchIndex.get(obj)!.includes(q)),
+          };
         })
-        .filter(c => c.objects.length > 0);
+        .filter((c) => c.objects.length > 0);
     }
     return out;
-  }, [categoriesBySet, searchIndex, q]);
+  }, [categoriesBySet, searchIndex, q, onlyChanged, changedMeta]);
 
   const handleToggleObject = async (obj: IndexedObject) => {
     const key = `obj:${obj.id}`;
@@ -561,18 +878,52 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
         }
       }}
     >
-      <div className="sidebar-header">
+      <div className="sidebar-header tree-sidebar-header">
         <span>КОНФИГУРАЦИЯ</span>
+        <button
+          type="button"
+          className={`tree-changed-toggle ${onlyChanged ? 'active' : ''}`}
+          onClick={() => {
+            const next = !onlyChanged;
+            setOnlyChanged(next);
+            if (next && onRefreshGit) onRefreshGit();
+          }}
+          title={
+            onlyChanged
+              ? 'Показать все объекты дерева метаданных'
+              : `Показать только изменённые (незакоммиченные) объекты метаданных (${changedMeta.totalObjects})`
+          }
+        >
+          <GitBranch size={12} />
+          <span>Изм.</span>
+          {changedMeta.totalObjects > 0 && (
+            <span className="tree-changed-count">{changedMeta.totalObjects}</span>
+          )}
+        </button>
       </div>
 
-      <TreeFilter onQuery={setQuery} />
+      <TreeFilter key={filterKey} onQuery={setQuery} />
 
       <div className="tree-scroll" ref={scrollRef}>
+        {onlyChanged && changedMeta.totalObjects === 0 && (
+          <div className="tree-changed-empty">
+            <div>Нет незакоммиченных изменений в метаданных</div>
+            <button
+              type="button"
+              className="btn-secondary-sm"
+              onClick={() => setOnlyChanged(false)}
+            >
+              Показать всё дерево
+            </button>
+          </div>
+        )}
         {project.sourceSets.map((ss: SourceSetInfo) => {
           const setKey = `set:${ss.name}`;
-          const isSetOpen = Boolean(expandedNodes[setKey] || q);
           const cats = filteredBySet[ss.name] ?? [];
+          if (onlyChanged && cats.length === 0) return null;
+          const isSetOpen = Boolean(expandedNodes[setKey] || q || onlyChanged);
           const isExt = ss.type === 'EXTENSION';
+          const setChangedCount = changedMeta.setCount.get(ss.name) ?? 0;
 
           return (
             <div key={ss.name} className="tree-group">
@@ -605,16 +956,24 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                 <IconConfigRoot isExtension={isExt} />
                 <span className="tree-label" title={ss.configSynonym}>
                   {ss.configName || ss.name}
-                  {(isExt || ss.type === 'EXTERNAL' || (ss.path && ss.path !== '.')) && (
-                    <span className="badge-mini">
-                      {isExt
-                        ? 'CFE'
-                        : ss.type === 'EXTERNAL'
-                        ? (ss.externalKind === 'erf' ? 'ERF' : 'EPF')
-                        : ss.path}
-                    </span>
-                  )}
                 </span>
+                {(isExt || ss.type === 'EXTERNAL' || (ss.path && ss.path !== '.')) && (
+                  <span className="badge-mini" style={{ flexShrink: 0, marginLeft: 0 }}>
+                    {isExt
+                      ? 'CFE'
+                      : ss.type === 'EXTERNAL'
+                      ? (ss.externalKind === 'erf' ? 'ERF' : 'EPF')
+                      : ss.path}
+                  </span>
+                )}
+                {onlyChanged && setChangedCount > 0 && (
+                  <span
+                    className="tree-git-set-badge"
+                    title={`Незакоммиченных объектов: ${setChangedCount}`}
+                  >
+                    {setChangedCount}
+                  </span>
+                )}
                 {ss.isSupportLocked && (
                   <span title="На поддержке">
                     <Lock size={12} className="lock-icon" />
@@ -643,7 +1002,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                 const commonCats = cats.filter((c) => COMMON_CATEGORY_SET.has(c.key));
                 const mainCats = cats.filter((c) => !COMMON_CATEGORY_SET.has(c.key));
                 const commonKey = `common:${ss.name}`;
-                const isCommonOpen = Boolean(expandedNodes[commonKey] || (q && commonCats.length > 0));
+                const isCommonOpen = Boolean(expandedNodes[commonKey] || ((q || onlyChanged) && commonCats.length > 0));
                 const commonTotal = commonCats.reduce((sum, c) => sum + c.objects.length, 0);
 
                 const pad = (depth: number): React.CSSProperties => ({ paddingLeft: depth * 16 + 8 });
@@ -667,6 +1026,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                   setFocusedCat(null);
                   setSelectedObjId(null);
                   setSelectedFormKey(null);
+                  setSelectedLeafKey(null);
                   setSelectedTreeChild(null);
                   setFocusedSubFolder({ id: folderId, ss, obj, kind, tabularSectionName });
                   setSubFolderCtxMenu({
@@ -689,6 +1049,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                   setFocusedCat(null);
                   setSelectedObjId(null);
                   setSelectedFormKey(null);
+                  setSelectedLeafKey(null);
                   setSelectedTreeChild(null);
                   setFocusedSubFolder({ id: folderId, ss, obj, kind, tabularSectionName });
                 };
@@ -696,7 +1057,8 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                 const renderCategoryBlock = (cat: CategorySummary, isNestedInCommon: boolean) => {
                   const catKey = `cat:${ss.name}:${cat.key}`;
                   const hasItems = cat.objects.length > 0;
-                  const isCatOpen = hasItems && Boolean(expandedNodes[catKey] || q);
+                  const isCatOpen = hasItems && Boolean(expandedNodes[catKey] || q || onlyChanged);
+                  const catChangedCount = changedMeta.catCount.get(`${ss.name}:${cat.key}`) ?? 0;
                   const catDepth = isNestedInCommon ? 2 : 1;
                   const objDepth = catDepth + 1;
                   const childDepth = objDepth + 1;
@@ -716,6 +1078,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                           setFocusedSubFolder(null);
                           setSelectedObjId(null);
                           setSelectedFormKey(null);
+                          setSelectedLeafKey(null);
                           setSelectedTreeChild(null);
                         }}
                         onDoubleClick={() => {
@@ -764,16 +1127,19 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                           const isObjOpen = Boolean(expandedNodes[objKey]);
                           const details = detailsCache[obj.id];
                           const isLoading = Boolean(loadingObjectIds[obj.id]);
+                          const objGitStatus = onlyChanged ? changedMeta.objStatus.get(obj.id) : undefined;
 
                           return (
                             <div key={obj.id}>
                               <div
                                 className={`tree-row ${selectedObjId === obj.id ? 'tree-row-focused' : ''}`}
+                                ref={selectedObjId === obj.id ? selectedRow : undefined}
                                 style={pad(objDepth)}
                                 onClick={(e) => {
                                   if (e.detail > 1) return;
                                   setSelectedObjId(obj.id);
                                   setSelectedFormKey(null);
+                                  setSelectedLeafKey(null);
                                   setSelectedTreeChild(null);
                                   setFocusedCat(null);
                                   setFocusedSubFolder(null);
@@ -809,6 +1175,20 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                 </span>
                                 <IconCategory category={cat.key} isExtension={Boolean(obj.isAdopted)} />
                                 <span className="tree-label">{obj.name}</span>
+                                {objGitStatus && (() => {
+                                  const changedParts = [...(changedMeta.objDetailsList.get(obj.id) ?? [])];
+                                  const tip = changedParts.length > 0
+                                    ? `${gitStatusLabel(objGitStatus)}\nИзменено: ${changedParts.join(', ')}`
+                                    : gitStatusLabel(objGitStatus);
+                                  return (
+                                    <span
+                                      className={`tree-git-badge st-${objGitStatus.toLowerCase()}`}
+                                      title={tip}
+                                    >
+                                      {objGitStatus}
+                                    </span>
+                                  );
+                                })()}
                                 {obj.isLocked && <Lock size={11} className="lock-icon" />}
                               </div>
 
@@ -819,6 +1199,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                               )}
 
                               {isObjOpen && details && (() => {
+                                const xmlDiff = onlyChanged ? xmlDiffCache[obj.id] : undefined;
                                 const isReg =
                                   obj.category === 'InformationRegisters' ||
                                   obj.category === 'AccumulationRegisters' ||
@@ -1245,6 +1626,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       empty={details.dimensions.length === 0}
                                       expanded={Boolean(expandedNodes[`dim:${obj.id}`])}
                                       focused={focusedSubFolder?.id === `dim:${obj.id}`}
+                                      hasDot={Boolean(xmlDiff && Object.keys(xmlDiff.dimensions).length > 0)}
                                       onSelect={() => selectSub(obj, `dim:${obj.id}`, 'Dimension')}
                                       onContextMenu={(e) => openSubCtx(e, obj, `dim:${obj.id}`, 'Dimension', 'Добавить')}
                                       onToggle={() => toggle(`dim:${obj.id}`)}
@@ -1252,6 +1634,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                     >
                                       {details.dimensions.map((d) => {
                                         const cKey = `dim:${obj.id}:${d.name}`;
+                                        const dimGitSt = xmlDiff?.dimensions[d.name];
                                         return (
                                           <div
                                             key={d.name}
@@ -1264,6 +1647,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                                 setFocusedSubFolder(null);
                                                 setSelectedObjId(null);
                                                 setSelectedFormKey(null);
+                                                setSelectedLeafKey(null);
                                                 setSelectedTreeChild({
                                                   key: cKey,
                                                   ss,
@@ -1312,6 +1696,14 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                               {d.name}
                                               <span className="type-hint">{d.typeText}</span>
                                             </span>
+                                            {dimGitSt && (
+                                              <span
+                                                className={`tree-git-badge st-${dimGitSt.toLowerCase()}`}
+                                                title={`Измерение «${d.name}»: ${gitStatusLabel(dimGitSt)}`}
+                                              >
+                                                {dimGitSt}
+                                              </span>
+                                            )}
                                           </div>
                                         );
                                       })}
@@ -1326,6 +1718,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       empty={details.resources.length === 0}
                                       expanded={Boolean(expandedNodes[`res:${obj.id}`])}
                                       focused={focusedSubFolder?.id === `res:${obj.id}`}
+                                      hasDot={Boolean(xmlDiff && Object.keys(xmlDiff.resources).length > 0)}
                                       onSelect={() => selectSub(obj, `res:${obj.id}`, 'Resource')}
                                       onContextMenu={(e) => openSubCtx(e, obj, `res:${obj.id}`, 'Resource', 'Добавить')}
                                       onToggle={() => toggle(`res:${obj.id}`)}
@@ -1333,6 +1726,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                     >
                                       {details.resources.map((r) => {
                                         const cKey = `res:${obj.id}:${r.name}`;
+                                        const resGitSt = xmlDiff?.resources[r.name];
                                         return (
                                           <div
                                             key={r.name}
@@ -1345,6 +1739,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                                 setFocusedSubFolder(null);
                                                 setSelectedObjId(null);
                                                 setSelectedFormKey(null);
+                                                setSelectedLeafKey(null);
                                                 setSelectedTreeChild({
                                                   key: cKey,
                                                   ss,
@@ -1393,6 +1788,14 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                               {r.name}
                                               <span className="type-hint">{r.typeText}</span>
                                             </span>
+                                            {resGitSt && (
+                                              <span
+                                                className={`tree-git-badge st-${resGitSt.toLowerCase()}`}
+                                                title={`Ресурс «${r.name}»: ${gitStatusLabel(resGitSt)}`}
+                                              >
+                                                {resGitSt}
+                                              </span>
+                                            )}
                                           </div>
                                         );
                                       })}
@@ -1407,6 +1810,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       empty={details.attributes.length === 0}
                                       expanded={Boolean(expandedNodes[`attr:${obj.id}`])}
                                       focused={focusedSubFolder?.id === `attr:${obj.id}`}
+                                      hasDot={Boolean(xmlDiff && Object.keys(xmlDiff.attributes).length > 0)}
                                       onSelect={() => selectSub(obj, `attr:${obj.id}`, 'Attribute')}
                                       onContextMenu={(e) => openSubCtx(e, obj, `attr:${obj.id}`, 'Attribute', 'Добавить')}
                                       onToggle={() => toggle(`attr:${obj.id}`)}
@@ -1414,6 +1818,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                     >
                                       {details.attributes.map((a) => {
                                         const cKey = `attr:${obj.id}:${a.name}`;
+                                        const attrGitSt = xmlDiff?.attributes[a.name];
                                         return (
                                           <div
                                             key={a.name}
@@ -1426,6 +1831,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                                 setFocusedSubFolder(null);
                                                 setSelectedObjId(null);
                                                 setSelectedFormKey(null);
+                                                setSelectedLeafKey(null);
                                                 setSelectedTreeChild({
                                                   key: cKey,
                                                   ss,
@@ -1474,6 +1880,14 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                               {a.name}
                                               <span className="type-hint">{a.typeText}</span>
                                             </span>
+                                            {attrGitSt && (
+                                              <span
+                                                className={`tree-git-badge st-${attrGitSt.toLowerCase()}`}
+                                                title={`Реквизит «${a.name}»: ${gitStatusLabel(attrGitSt)}`}
+                                              >
+                                                {attrGitSt}
+                                              </span>
+                                            )}
                                           </div>
                                         );
                                       })}
@@ -1488,12 +1902,15 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       empty={details.tabularSections.length === 0}
                                       expanded={Boolean(expandedNodes[`ts:${obj.id}`])}
                                       focused={focusedSubFolder?.id === `ts:${obj.id}`}
+                                      hasDot={Boolean(xmlDiff && Object.keys(xmlDiff.tabularSections).length > 0)}
                                       onSelect={() => selectSub(obj, `ts:${obj.id}`, 'TabularSection')}
                                       onContextMenu={(e) => openSubCtx(e, obj, `ts:${obj.id}`, 'TabularSection', 'Добавить')}
                                       onToggle={() => toggle(`ts:${obj.id}`)}
                                       icon={<IconTabularSection />}
                                     >
-                                      {details.tabularSections.map((ts) => (
+                                      {details.tabularSections.map((ts) => {
+                                        const tsGitSt = xmlDiff?.tabularSections[ts.name];
+                                        return (
                                         <div key={ts.name}>
                                           <div
                                             className={`tree-row ${
@@ -1563,10 +1980,19 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                             )}
                                             <IconTabularSection isExtension={Boolean(ts.isAdopted)} />
                                             <span className="tree-label">{ts.name}</span>
+                                            {tsGitSt && (
+                                              <span
+                                                className={`tree-git-badge st-${tsGitSt.toLowerCase()}`}
+                                                title={`Табличная часть «${ts.name}»: ${gitStatusLabel(tsGitSt)}`}
+                                              >
+                                                {tsGitSt}
+                                              </span>
+                                            )}
                                           </div>
                                           {(expandedNodes[`ts_item:${obj.id}:${ts.name}`] ?? true) &&
                                             ts.attributes.map((ta) => {
                                               const cKey = `ts_attr:${obj.id}:${ts.name}:${ta.name}`;
+                                              const taGitSt = xmlDiff?.tabularAttrs[`${ts.name}::${ta.name}`];
                                               return (
                                                 <div
                                                   key={ta.name}
@@ -1579,6 +2005,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                                       setFocusedSubFolder(null);
                                                       setSelectedObjId(null);
                                                       setSelectedFormKey(null);
+                                                      setSelectedLeafKey(null);
                                                       setSelectedTreeChild({
                                                         key: cKey,
                                                         ss,
@@ -1630,11 +2057,20 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                                     {ta.name}
                                                     <span className="type-hint">{ta.typeText}</span>
                                                   </span>
+                                                  {taGitSt && (
+                                                    <span
+                                                      className={`tree-git-badge st-${taGitSt.toLowerCase()}`}
+                                                      title={`Реквизит ТЧ «${ta.name}»: ${gitStatusLabel(taGitSt)}`}
+                                                    >
+                                                      {taGitSt}
+                                                    </span>
+                                                  )}
                                                 </div>
                                               );
                                             })}
                                         </div>
-                                      ))}
+                                        );
+                                      })}
                                     </SubFolder>
                                   )}
 
@@ -1646,6 +2082,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       empty={!details.enumValues || details.enumValues.length === 0}
                                       expanded={expandedNodes[`enum:${obj.id}`] ?? true}
                                       focused={focusedSubFolder?.id === `enum:${obj.id}`}
+                                      hasDot={Boolean(xmlDiff && Object.keys(xmlDiff.enumValues).length > 0)}
                                       onSelect={() => selectSub(obj, `enum:${obj.id}`, 'EnumValue')}
                                       onContextMenu={(e) => openSubCtx(e, obj, `enum:${obj.id}`, 'EnumValue', 'Добавить')}
                                       onToggle={() => toggle(`enum:${obj.id}`)}
@@ -1653,6 +2090,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                     >
                                       {(details.enumValues ?? []).map((ev) => {
                                         const cKey = `ev:${obj.id}:${ev.name}`;
+                                        const evGitSt = xmlDiff?.enumValues[ev.name];
                                         return (
                                           <div
                                             key={ev.name}
@@ -1666,6 +2104,7 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                                 setFocusedSubFolder(null);
                                                 setSelectedObjId(null);
                                                 setSelectedFormKey(null);
+                                                setSelectedLeafKey(null);
                                                 setSelectedTreeChild({
                                                   key: cKey,
                                                   ss,
@@ -1706,6 +2145,14 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                           >
                                             <IconAttributePill isExtension={Boolean(ev.isAdopted)} />
                                             <span className="tree-label">{ev.name}</span>
+                                            {evGitSt && (
+                                              <span
+                                                className={`tree-git-badge st-${evGitSt.toLowerCase()}`}
+                                                title={`Значение «${ev.name}»: ${gitStatusLabel(evGitSt)}`}
+                                              >
+                                                {evGitSt}
+                                              </span>
+                                            )}
                                           </div>
                                         );
                                       })}
@@ -1720,6 +2167,14 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       empty={details.forms.length === 0}
                                       expanded={expandedNodes[`forms:${obj.id}`] ?? true}
                                       focused={focusedSubFolder?.id === `forms:${obj.id}`}
+                                      hasDot={
+                                        onlyChanged &&
+                                        details.forms.some(
+                                          (f) =>
+                                            changedMeta.formStatus.has(`${obj.id}:${f.name.toLowerCase()}`) ||
+                                            Boolean(getPathGitStatus(f.formXmlPath) || getPathGitStatus(f.modulePath))
+                                        )
+                                      }
                                       onSelect={() => selectSub(obj, `forms:${obj.id}`, 'Form')}
                                       onContextMenu={(e) => openSubCtx(e, obj, `forms:${obj.id}`, 'Form', 'Добавить')}
                                       onToggle={() => toggle(`forms:${obj.id}`)}
@@ -1727,16 +2182,24 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                     >
                                       {details.forms.map((f) => {
                                         const fKey = `form:${obj.id}:${f.name}`;
+                                        const isFormFocused = selectedFormKey?.toLowerCase() === fKey.toLowerCase();
+                                        const formGitSt = onlyChanged
+                                          ? changedMeta.formStatus.get(`${obj.id}:${f.name.toLowerCase()}`) ||
+                                            getPathGitStatus(f.formXmlPath) ||
+                                            getPathGitStatus(f.modulePath)
+                                          : undefined;
                                         return (
                                           <div
                                             key={f.name}
+                                            ref={isFormFocused ? selectedRow : undefined}
                                             className={`tree-row tree-leaf clickable ${
-                                              selectedFormKey === fKey ? 'tree-row-focused' : ''
+                                              isFormFocused ? 'tree-row-focused' : ''
                                             }`}
                                             style={leafPad(leafDepth)}
                                               onClick={(e) => {
                                                 if (e.detail > 1) return;
                                                 setSelectedFormKey(fKey);
+                                                setSelectedLeafKey(null);
                                                 setSelectedObjId(null);
                                                 setSelectedTreeChild({
                                                   key: fKey,
@@ -1791,6 +2254,14 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                           >
                                             <IconFormNode isExtension={Boolean(f.isAdopted)} />
                                             <span className="tree-label">{f.name}</span>
+                                            {formGitSt && (
+                                              <span
+                                                className={`tree-git-badge st-${formGitSt.toLowerCase()}`}
+                                                title={`Форма «${f.name}»: ${gitStatusLabel(formGitSt)}`}
+                                              >
+                                                {formGitSt}
+                                              </span>
+                                            )}
                                           </div>
                                         );
                                       })}
@@ -1805,17 +2276,39 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       empty={details.commands.length === 0}
                                       expanded={Boolean(expandedNodes[`cmds:${obj.id}`])}
                                       focused={focusedSubFolder?.id === `cmds:${obj.id}`}
+                                      hasDot={
+                                        onlyChanged &&
+                                        details.commands.some(
+                                          (cm) =>
+                                            changedMeta.cmdStatus.has(`${obj.id}:${cm.name.toLowerCase()}`) ||
+                                            Boolean(getPathGitStatus(cm.modulePath))
+                                        )
+                                      }
                                       onSelect={() => selectSub(obj, `cmds:${obj.id}`, 'Command')}
                                       onContextMenu={(e) => openSubCtx(e, obj, `cmds:${obj.id}`, 'Command', 'Добавить')}
                                       onToggle={() => toggle(`cmds:${obj.id}`)}
                                       icon={<IconCommandNode />}
                                     >
-                                      {details.commands.map((cm) => (
+                                      {details.commands.map((cm) => {
+                                        const cKey = `cmd:${obj.id}:${cm.name}`;
+                                        const isCmdFocused = selectedLeafKey?.toLowerCase() === cKey.toLowerCase();
+                                        const cmdGitSt = onlyChanged
+                                          ? changedMeta.cmdStatus.get(`${obj.id}:${cm.name.toLowerCase()}`) ||
+                                            getPathGitStatus(cm.modulePath)
+                                          : undefined;
+                                        return (
                                         <div
                                           key={cm.name}
-                                          className={`tree-row tree-leaf ${cm.modulePath ? 'clickable' : ''}`}
+                                          ref={isCmdFocused ? selectedRow : undefined}
+                                          className={`tree-row tree-leaf ${cm.modulePath ? 'clickable' : ''} ${isCmdFocused ? 'tree-row-focused' : ''}`}
                                           style={leafPad(leafDepth)}
                                           onClick={() => {
+                                            setSelectedLeafKey(cKey);
+                                            setSelectedObjId(null);
+                                            setSelectedFormKey(null);
+                                            setFocusedCat(null);
+                                            setFocusedSubFolder(null);
+                                            setSelectedTreeChild(null);
                                             if (cm.modulePath) {
                                               onOpenBslFile(
                                                 cm.modulePath,
@@ -1841,8 +2334,17 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                         >
                                           <IconCommandNode isExtension={Boolean(cm.isAdopted)} />
                                           <span className="tree-label">{cm.name}</span>
+                                          {cmdGitSt && (
+                                            <span
+                                              className={`tree-git-badge st-${cmdGitSt.toLowerCase()}`}
+                                              title={`Команда «${cm.name}»: ${gitStatusLabel(cmdGitSt)}`}
+                                            >
+                                              {cmdGitSt}
+                                            </span>
+                                          )}
                                         </div>
-                                      ))}
+                                        );
+                                      })}
                                     </SubFolder>
                                   )}
 
@@ -1854,17 +2356,39 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                       empty={details.templates.length === 0}
                                       expanded={Boolean(expandedNodes[`tpl:${obj.id}`])}
                                       focused={focusedSubFolder?.id === `tpl:${obj.id}`}
+                                      hasDot={
+                                        onlyChanged &&
+                                        details.templates.some(
+                                          (tp) =>
+                                            changedMeta.tplStatus.has(`${obj.id}:${tp.name.toLowerCase()}`) ||
+                                            Boolean(getPathGitStatus(tp.filePath))
+                                        )
+                                      }
                                       onSelect={() => selectSub(obj, `tpl:${obj.id}`, 'Template')}
                                       onContextMenu={(e) => openSubCtx(e, obj, `tpl:${obj.id}`, 'Template', 'Добавить')}
                                       onToggle={() => toggle(`tpl:${obj.id}`)}
                                       icon={<IconTemplateNode />}
                                     >
-                                      {details.templates.map((tp) => (
+                                      {details.templates.map((tp) => {
+                                        const tKey = `tpl:${obj.id}:${tp.name}`;
+                                        const isTplFocused = selectedLeafKey?.toLowerCase() === tKey.toLowerCase();
+                                        const tplGitSt = onlyChanged
+                                          ? changedMeta.tplStatus.get(`${obj.id}:${tp.name.toLowerCase()}`) ||
+                                            getPathGitStatus(tp.filePath)
+                                          : undefined;
+                                        return (
                                         <div
                                           key={tp.name}
-                                          className={`tree-row tree-leaf ${tp.filePath ? 'clickable' : ''}`}
+                                          ref={isTplFocused ? selectedRow : undefined}
+                                          className={`tree-row tree-leaf ${tp.filePath ? 'clickable' : ''} ${isTplFocused ? 'tree-row-focused' : ''}`}
                                           style={leafPad(leafDepth)}
                                           onClick={() => {
+                                            setSelectedLeafKey(tKey);
+                                            setSelectedObjId(null);
+                                            setSelectedFormKey(null);
+                                            setFocusedCat(null);
+                                            setFocusedSubFolder(null);
+                                            setSelectedTreeChild(null);
                                             if (tp.filePath) {
                                               onOpenTextFile(tp.filePath, `${obj.name}.Макет ${tp.name}`);
                                             }
@@ -1885,31 +2409,63 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                                         >
                                           <IconTemplateNode isExtension={Boolean(tp.isAdopted)} />
                                           <span className="tree-label">{tp.name}</span>
+                                          {tplGitSt && (
+                                            <span
+                                              className={`tree-git-badge st-${tplGitSt.toLowerCase()}`}
+                                              title={`Макет «${tp.name}»: ${gitStatusLabel(tplGitSt)}`}
+                                            >
+                                              {tplGitSt}
+                                            </span>
+                                          )}
                                         </div>
-                                      ))}
+                                        );
+                                      })}
                                     </SubFolder>
                                   )}
 
-                                  {details.modules.map((m) => (
+                                  {details.modules.map((m) => {
+                                    const normModPath = m.filePath.replace(/\\/g, '/').toLowerCase();
+                                    const mKey = `mod:${obj.id}:${normModPath}`;
+                                    const isModFocused = selectedLeafKey === mKey;
+                                    const modGitSt = getPathGitStatus(m.filePath);
+                                    return (
                                     <div
                                       key={m.filePath}
-                                      className="tree-row tree-leaf clickable"
+                                      ref={isModFocused ? selectedRow : undefined}
+                                      className={`tree-row tree-leaf clickable ${isModFocused ? 'tree-row-focused' : ''}`}
                                       style={leafPad(childDepth)}
-                                      onClick={() =>
-                                        m.filePath.toLowerCase().endsWith('.xml')
-                                          ? onOpenTextFile(m.filePath, `${obj.name}: ${m.label}`)
-                                          : onOpenBslFile(
-                                              m.filePath,
-                                              `${obj.name}: ${m.label}`,
-                                              `${cat.label} • ${obj.synonym}`,
-                                              obj.isLocked
-                                            )
-                                      }
+                                      onClick={() => {
+                                        setSelectedLeafKey(mKey);
+                                        setSelectedObjId(null);
+                                        setSelectedFormKey(null);
+                                        setFocusedCat(null);
+                                        setFocusedSubFolder(null);
+                                        setSelectedTreeChild(null);
+                                        if (m.filePath.toLowerCase().endsWith('.xml')) {
+                                          onOpenTextFile(m.filePath, `${obj.name}: ${m.label}`);
+                                        } else {
+                                          onOpenBslFile(
+                                            m.filePath,
+                                            `${obj.name}: ${m.label}`,
+                                            `${cat.label} • ${obj.synonym}`,
+                                            obj.isLocked
+                                          );
+                                        }
+                                      }}
                                     >
                                       <IconModuleNode />
                                       <span className="tree-label">{m.label}</span>
+                                      {modGitSt && (
+                                        <span
+                                          className={`tree-git-badge st-${modGitSt.toLowerCase()}`}
+                                          title={`${m.label}: ${gitStatusLabel(modGitSt)}`}
+                                        >
+                                          {modGitSt}
+                                        </span>
+                                      )}
                                     </div>
-                                  ))}
+                                    );
+                                  })}
 
                                   {!hasAnyContent && !hasFormsCmdsTpls && (
                                     <div
@@ -2010,12 +2566,19 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
           style={{ left: extCtxMenu.x, top: extCtxMenu.y }}
           onClick={(e) => e.stopPropagation()}
         >
-          {extCtxMenu.ss.type === 'CONFIGURATION' && (
+          {(extCtxMenu.ss.type === 'CONFIGURATION' || extCtxMenu.ss.type === 'EXTENSION') && (
             <>
               {extCtxMenu.ss.rootModules?.map(mod => (
-                <div key={mod.path} className="onec-ctx-item" onClick={() => {
+                <div key={mod.path} className="onec-ctx-item" onClick={async () => {
                   const { ss } = extCtxMenu;
                   setExtCtxMenu(null);
+                  try {
+                    await window.ideApi.readFile(mod.path);
+                  } catch {
+                    if (!ss.isSupportLocked) {
+                      await window.ideApi.writeFile(mod.path, '', true).catch(() => undefined);
+                    }
+                  }
                   onOpenBslFile(mod.path, mod.label[0].toUpperCase() + mod.label.slice(1), ss.configName, ss.isSupportLocked);
                 }}>
                   <Code2 size={13} /> Открыть {mod.label}
@@ -2027,9 +2590,11 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
                 const sep = ss.absPath.includes('\\') ? '\\' : '/';
                 onOpenTextFile(ss.absPath + sep + 'Configuration.xml', 'Configuration.xml', ss.isSupportLocked);
               }}>
-                <Settings2 size={13} /> Свойства конфигурации (XML)
+                <Settings2 size={13} /> {extCtxMenu.ss.type === 'EXTENSION' ? 'Свойства расширения (XML)' : 'Свойства конфигурации (XML)'}
               </div>
-              {!extCtxMenu.ss.isSupportLocked && <div className="onec-ctx-sep" />}
+              {!extCtxMenu.ss.isSupportLocked && (
+                <div className="onec-ctx-sep" />
+              )}
             </>
           )}
           {onCreateMetadataObject && !extCtxMenu.ss.isSupportLocked && (
@@ -2844,7 +3409,15 @@ export const ConfigurationTree: React.FC<ConfigurationTreeProps> = React.memo(({
       )}
     </div>
   );
-});
+}, (prev, next) =>
+  prev.project === next.project &&
+  prev.reveal === next.reveal &&
+  prev.categoriesBySet === next.categoriesBySet &&
+  prev.detailsCache === next.detailsCache &&
+  prev.loadingObjectIds === next.loadingObjectIds &&
+  prev.extensions === next.extensions &&
+  prev.changedFiles === next.changedFiles
+);
 
 interface SubFolderProps {
   id: string;
@@ -2853,6 +3426,7 @@ interface SubFolderProps {
   empty?: boolean;
   expanded: boolean;
   focused?: boolean;
+  hasDot?: boolean;
   onSelect?: () => void;
   onContextMenu?: (e: React.MouseEvent) => void;
   onToggle: () => void;
@@ -2866,6 +3440,7 @@ const SubFolder: React.FC<SubFolderProps> = ({
   empty,
   expanded,
   focused,
+  hasDot,
   onSelect,
   onContextMenu,
   onToggle,
@@ -2895,6 +3470,7 @@ const SubFolder: React.FC<SubFolderProps> = ({
       )}
       {icon}
       <span className="tree-label">{label}</span>
+      {hasDot && <span className="tree-git-dot" title="Есть незакоммиченные изменения" />}
     </div>
     {!empty && expanded && children}
   </div>

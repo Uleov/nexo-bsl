@@ -72,7 +72,7 @@ function renderReleaseLines(body: string) {
 }
 
 function renderInlineFormatting(text: string): React.ReactNode[] {
-  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)]+\))/g);
   return parts.map((p, i) => {
     if (p.startsWith('**') && p.endsWith('**')) {
       return <strong key={i}>{p.slice(2, -2)}</strong>;
@@ -82,6 +82,24 @@ function renderInlineFormatting(text: string): React.ReactNode[] {
         <code key={i} className="rel-code">
           {p.slice(1, -1)}
         </code>
+      );
+    }
+    const linkMatch = p.match(/^\[([^\]]+)\]\((https?:\/\/[^)]+)\)$/);
+    if (linkMatch) {
+      const [, label, url] = linkMatch;
+      return (
+        <a
+          key={i}
+          href={url}
+          className="rel-link"
+          title={url}
+          onClick={(e) => {
+            e.preventDefault();
+            void window.ideApi.openExternalUrl(url);
+          }}
+        >
+          {label}
+        </a>
       );
     }
     return <React.Fragment key={i}>{p}</React.Fragment>;

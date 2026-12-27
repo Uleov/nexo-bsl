@@ -565,11 +565,30 @@ export interface BslStructureNode {
   children: BslStructureNode[];
 }
 
+export interface BslQuickFixEdit {
+  startLine: number;
+  startColumn: number;
+  endLine: number;
+  endColumn: number;
+  newText: string;
+}
+
+export interface BslQuickFix {
+  title: string;
+  isPreferred?: boolean;
+  edits: BslQuickFixEdit[];
+}
+
 export interface BslProblem {
+  code?: string;
+  source?: string;
   line: number;
   column: number;
+  endLine?: number;
+  endColumn?: number;
   severity: 'error' | 'warning' | 'info';
   message: string;
+  fixes?: BslQuickFix[];
 }
 
 export interface SymbolDocPayload {
@@ -614,13 +633,41 @@ export interface GitCommitInfo {
   message: string;
 }
 
+export interface GitStashEntry {
+  index: number;
+  ref: string;
+  date: string;
+  message: string;
+}
+
 export interface GitStatusResult {
   branches?: string[];
   isRepo: boolean;
   branch: string;
   changes: GitChangedFile[];
   commits: GitCommitInfo[];
+  stashes?: GitStashEntry[];
+  hasRemote?: boolean;
+  remoteUrl?: string;
   error?: string;
+}
+
+export interface GitAccountInfo {
+  userName: string;
+  userEmail: string;
+  host: string;
+  authenticated: boolean;
+  login: string;
+  avatarUrl?: string;
+}
+
+export interface MetadataXmlChildDiff {
+  attributes: Record<string, 'A' | 'M' | 'U'>;
+  dimensions: Record<string, 'A' | 'M' | 'U'>;
+  resources: Record<string, 'A' | 'M' | 'U'>;
+  enumValues: Record<string, 'A' | 'M' | 'U'>;
+  tabularSections: Record<string, 'A' | 'M' | 'U'>;
+  tabularAttrs: Record<string, 'A' | 'M' | 'U'>;
 }
 
 export interface GitDiffResult {
@@ -693,6 +740,83 @@ export interface EditorTab {
   externalConflictContent?: string | null;
 }
 
+export interface ProxySettings {
+  mode: 'system' | 'manual' | 'none';
+  protocol: 'http' | 'https' | 'socks5';
+  host: string;
+  port: string;
+  username: string;
+  password: string;
+}
+
+export interface McpSettings {
+  enabled: boolean;
+  port: number;
+  allowWrites: boolean;
+  allowOneCActions: boolean;
+}
+
+export interface McpServerStatus {
+  running: boolean;
+  enabled: boolean;
+  port: number;
+  url: string;
+  sseUrl: string;
+  activeSessions: number;
+  toolCallsCount: number;
+  lastToolCall?: {
+    name: string;
+    at: number;
+    ok: boolean;
+  };
+  error?: string;
+}
+
+export interface McpUiTabInfo {
+  id: string;
+  kind: string;
+  title: string;
+  subtitle?: string;
+  filePath: string;
+  modulePath?: string;
+  dirty: boolean;
+  isLocked: boolean;
+  formSubView?: 'design' | 'module' | 'xml';
+}
+
+export interface McpUiSnapshot {
+  projectRoot: string | null;
+  projectName?: string;
+  sourceSets: SourceSetInfo[];
+  openTabs: McpUiTabInfo[];
+  activeTabId: string | null;
+  cursor?: { line: number; column: number };
+  dirtyExtensions: { name: string; sourcePath: string }[];
+  gitBranch?: string | null;
+  oneCSettings?: OneCSettings;
+}
+
+export interface McpUiCommand {
+  requestId: string;
+  type:
+    | 'openProject'
+    | 'openFile'
+    | 'openForm'
+    | 'refreshProject'
+    | 'reloadFile'
+    | 'setFormSubView'
+    | 'showNotification'
+    | 'uiPanel';
+  payload: Record<string, unknown>;
+}
+
+export interface McpUiCommandResult {
+  requestId: string;
+  ok: boolean;
+  data?: unknown;
+  error?: string;
+}
+
 export interface OneCSettings {
   platformExePath: string;
   connectionType: 'file' | 'server' | 'custom';
@@ -709,6 +833,8 @@ export interface OneCSettings {
   autoLoadToDbBeforeRun: boolean;
   extraArgs: string;
   excludedDirs?: string;
+  proxy?: ProxySettings;
+  mcp?: McpSettings;
   loadFilesMode?: 'full' | 'partial';
   loadUpdateConfigDumpInfo?: boolean;
   loadNoCheck?: boolean;
@@ -835,8 +961,11 @@ export interface DebugWatchItem {
 export interface SyntaxDiagnostic {
   filePath: string;
   relativePath: string;
+  code?: string;
   line: number;
   column: number;
+  endLine?: number;
+  endColumn?: number;
   severity: 'error' | 'warning';
   message: string;
 }
@@ -1127,9 +1256,36 @@ declare global {
         isStaged?: boolean
       ) => Promise<{ ok: boolean; message?: string }>;
       gitDiscardAll: (rootPath: string) => Promise<{ ok: boolean; message: string }>;
-      openTerminalInFolder: (folderPath: string) => Promise<{ ok: boolean; message?: string }>;
+      gitStashPush: (rootPath: string, customName?: string) => Promise<{ ok: boolean; message: string }>;
+      gitStashApply: (rootPath: string, stashRef: string, pop?: boolean) => Promise<{ ok: boolean; message: string }>;
+      gitStashDrop: (rootPath: string, stashRef: string) => Promise<{ ok: boolean; message: string }>;
+      gitFetch: (rootPath: string, prune?: boolean) => Promise<{ ok: boolean; message: string }>;
+      gitPull: (rootPath: string, rebase?: boolean) => Promise<{ ok: boolean; message: string }>;
+      gitPush: (
+        rootPath: string,
+        forceMode?: 'none' | 'force' | 'force-with-lease'
+      ) => Promise<{ ok: boolean; message: string }>;
+      gitSetRemote: (rootPath: string, url: string) => Promise<{ ok: boolean; message: string }>;
+      gitSaveCredentials: (
+        rootPath: string,
+        remoteUrl: string,
+        username: string,
+        password: string
+      ) => Promise<{ ok: boolean; message: string }>;
+      gitEraseCredentials: (rootPath: string, remoteUrl: string) => Promise<{ ok: boolean; message: string }>;
+      gitGetAccount: (rootPath?: string | null, preferredHost?: string) => Promise<GitAccountInfo>;
+      gitSaveAccount: (
+        rootPath: string | null,
+        payload: { userName?: string; userEmail?: string; host?: string; login?: string; token?: string }
+      ) => Promise<{ ok: boolean; message: string; account?: GitAccountInfo }>;
+      gitSignOutAccount: (
+        rootPath: string | null,
+        host: string
+      ) => Promise<{ ok: boolean; message: string; account?: GitAccountInfo }>;
+      gitGetMetadataXmlChildDiff: (rootPath: string, xmlAbsPath: string) => Promise<MetadataXmlChildDiff>;
+      openTerminalInFolder: (folderPath: string, shell?: 'powershell' | 'cmd' | 'bash') => Promise<{ ok: boolean; message?: string }>;
       gitCommit: (rootPath: string, message: string, stageAll?: boolean) => Promise<{ ok: boolean; message: string }>;
-      gitGetWorkingDiff: (rootPath: string, relPath: string) => Promise<GitDiffResult>;
+      gitGetWorkingDiff: (rootPath: string, relPath: string, mode?: 'staged' | 'unstaged') => Promise<GitDiffResult>;
       gitGetCommitFiles: (rootPath: string, hash: string) => Promise<{ relPath: string; status: string }[]>;
       gitGetCommitFileDiff: (rootPath: string, hash: string, relPath: string) => Promise<GitDiffResult>;
       gitRestoreFileFromCommit: (
@@ -1144,6 +1300,12 @@ declare global {
         error?: string;
       }>;
       checkForAppUpdate: () => Promise<AppUpdateInfo>;
+      setProxySettings: (
+        proxy?: Partial<ProxySettings> | null
+      ) => Promise<{ ok: boolean; proxy: ProxySettings; message?: string }>;
+      testProxyConnection: (
+        proxy?: Partial<ProxySettings> | null
+      ) => Promise<{ ok: boolean; message: string }>;
       downloadAndInstallUpdate: (
         downloadUrl: string,
         assetName: string
@@ -1210,6 +1372,15 @@ declare global {
           exceptionText?: string;
         }) => void
       ) => () => void;
+      // Built-in MCP server API
+      mcpGetStatus: () => Promise<McpServerStatus>;
+      mcpGetSettings: () => Promise<McpSettings>;
+      mcpUpdateSettings: (settings: Partial<McpSettings>) => Promise<McpServerStatus>;
+      mcpTestServer: () => Promise<{ ok: boolean; toolCount?: number; latencyMs?: number; message: string }>;
+      mcpSyncUiSnapshot: (snapshot: McpUiSnapshot) => void;
+      mcpSendUiResult: (result: McpUiCommandResult) => void;
+      onMcpStatus: (cb: (status: McpServerStatus) => void) => () => void;
+      onMcpUiCommand: (cb: (cmd: McpUiCommand) => void) => () => void;
     };
   }
 }

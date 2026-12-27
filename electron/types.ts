@@ -559,6 +559,83 @@ export interface FormPreviewContextData {
   refMeta?: Record<string, string>;
 }
 
+export interface ProxySettings {
+  mode: 'system' | 'manual' | 'none';
+  protocol: 'http' | 'https' | 'socks5';
+  host: string;
+  port: string;
+  username: string;
+  password: string;
+}
+
+export interface McpSettings {
+  enabled: boolean;
+  port: number;
+  allowWrites: boolean;
+  allowOneCActions: boolean;
+}
+
+export interface McpServerStatus {
+  running: boolean;
+  enabled: boolean;
+  port: number;
+  url: string;
+  sseUrl: string;
+  activeSessions: number;
+  toolCallsCount: number;
+  lastToolCall?: {
+    name: string;
+    at: number;
+    ok: boolean;
+  };
+  error?: string;
+}
+
+export interface McpUiTabInfo {
+  id: string;
+  kind: string;
+  title: string;
+  subtitle?: string;
+  filePath: string;
+  modulePath?: string;
+  dirty: boolean;
+  isLocked: boolean;
+  formSubView?: 'design' | 'module' | 'xml';
+}
+
+export interface McpUiSnapshot {
+  projectRoot: string | null;
+  projectName?: string;
+  sourceSets: SourceSetInfo[];
+  openTabs: McpUiTabInfo[];
+  activeTabId: string | null;
+  cursor?: { line: number; column: number };
+  dirtyExtensions: { name: string; sourcePath: string }[];
+  gitBranch?: string | null;
+  oneCSettings?: OneCSettings;
+}
+
+export interface McpUiCommand {
+  requestId: string;
+  type:
+    | 'openProject'
+    | 'openFile'
+    | 'openForm'
+    | 'refreshProject'
+    | 'reloadFile'
+    | 'setFormSubView'
+    | 'showNotification'
+    | 'uiPanel';
+  payload: Record<string, unknown>;
+}
+
+export interface McpUiCommandResult {
+  requestId: string;
+  ok: boolean;
+  data?: unknown;
+  error?: string;
+}
+
 export interface OneCSettings {
   platformExePath: string;
   connectionType: 'file' | 'server' | 'custom';
@@ -575,6 +652,10 @@ export interface OneCSettings {
   autoLoadToDbBeforeRun: boolean;
   extraArgs: string;
   excludedDirs?: string;
+  // Proxy settings for updates & network
+  proxy?: ProxySettings;
+  // Built-in MCP server settings
+  mcp?: McpSettings;
   // Partial loading & 1C 8.5.5+ LoadConfigFromFiles options
   loadFilesMode?: 'full' | 'partial';
   loadUpdateConfigDumpInfo?: boolean;
@@ -694,8 +775,11 @@ export interface DebugLogEvent {
 export interface SyntaxDiagnostic {
   filePath: string;
   relativePath: string;
+  code?: string;
   line: number;
   column: number;
+  endLine?: number;
+  endColumn?: number;
   severity: 'error' | 'warning';
   message: string;
 }

@@ -8,12 +8,18 @@ import {
   DebugStackFrame,
   FormModel,
   IndexedObject,
+  McpServerStatus,
+  McpSettings,
+  McpUiCommand,
+  McpUiCommandResult,
+  McpUiSnapshot,
   MetadataAttributeProps,
   MetadataCategoryKey,
   MetadataFormProps,
   MetadataObjectModel,
   MetadataTabularSectionProps,
   OneCSettings,
+  ProxySettings,
   SourceSetInfo,
 } from './types';
 import { ExtensionActionKind, MainConfigActionKind } from './oneCRunner';
@@ -182,11 +188,39 @@ export const ideApi = {
   gitDiscardFile: (rootPath: string, relPath: string, isUntracked: boolean, isStaged?: boolean) =>
     ipcRenderer.invoke('ide:gitDiscardFile', rootPath, relPath, isUntracked, isStaged),
   gitDiscardAll: (rootPath: string) => ipcRenderer.invoke('ide:gitDiscardAll', rootPath),
-  openTerminalInFolder: (folderPath: string) => ipcRenderer.invoke('ide:openTerminalInFolder', folderPath),
+  gitStashPush: (rootPath: string, customName?: string) =>
+    ipcRenderer.invoke('ide:gitStashPush', rootPath, customName),
+  gitStashApply: (rootPath: string, stashRef: string, pop?: boolean) =>
+    ipcRenderer.invoke('ide:gitStashApply', rootPath, stashRef, pop),
+  gitStashDrop: (rootPath: string, stashRef: string) =>
+    ipcRenderer.invoke('ide:gitStashDrop', rootPath, stashRef),
+  gitFetch: (rootPath: string, prune?: boolean) =>
+    ipcRenderer.invoke('ide:gitFetch', rootPath, prune),
+  gitPull: (rootPath: string, rebase?: boolean) =>
+    ipcRenderer.invoke('ide:gitPull', rootPath, rebase),
+  gitPush: (rootPath: string, forceMode?: 'none' | 'force' | 'force-with-lease') =>
+    ipcRenderer.invoke('ide:gitPush', rootPath, forceMode),
+  gitSetRemote: (rootPath: string, url: string) =>
+    ipcRenderer.invoke('ide:gitSetRemote', rootPath, url),
+  gitSaveCredentials: (rootPath: string, remoteUrl: string, username: string, password: string) =>
+    ipcRenderer.invoke('ide:gitSaveCredentials', rootPath, remoteUrl, username, password),
+  gitEraseCredentials: (rootPath: string, remoteUrl: string) =>
+    ipcRenderer.invoke('ide:gitEraseCredentials', rootPath, remoteUrl),
+  gitGetAccount: (rootPath?: string | null, preferredHost?: string) =>
+    ipcRenderer.invoke('ide:gitGetAccount', rootPath, preferredHost),
+  gitSaveAccount: (
+    rootPath: string | null,
+    payload: { userName?: string; userEmail?: string; host?: string; login?: string; token?: string }
+  ) => ipcRenderer.invoke('ide:gitSaveAccount', rootPath, payload),
+  gitSignOutAccount: (rootPath: string | null, host: string) =>
+    ipcRenderer.invoke('ide:gitSignOutAccount', rootPath, host),
+  gitGetMetadataXmlChildDiff: (rootPath: string, xmlAbsPath: string) =>
+    ipcRenderer.invoke('ide:gitGetMetadataXmlChildDiff', rootPath, xmlAbsPath),
+  openTerminalInFolder: (folderPath: string, shell?: string) => ipcRenderer.invoke('ide:openTerminalInFolder', folderPath, shell),
   gitCommit: (rootPath: string, message: string, stageAll?: boolean) =>
     ipcRenderer.invoke('ide:gitCommit', rootPath, message, stageAll),
-  gitGetWorkingDiff: (rootPath: string, relPath: string) =>
-    ipcRenderer.invoke('ide:gitGetWorkingDiff', rootPath, relPath),
+  gitGetWorkingDiff: (rootPath: string, relPath: string, mode?: 'staged' | 'unstaged') =>
+    ipcRenderer.invoke('ide:gitGetWorkingDiff', rootPath, relPath, mode),
   gitGetCommitFiles: (rootPath: string, hash: string) => ipcRenderer.invoke('ide:gitGetCommitFiles', rootPath, hash),
   gitGetCommitFileDiff: (rootPath: string, hash: string, relPath: string) =>
     ipcRenderer.invoke('ide:gitGetCommitFileDiff', rootPath, hash, relPath),
@@ -195,6 +229,10 @@ export const ideApi = {
   getAppVersion: () => ipcRenderer.invoke('ide:getAppVersion'),
   listAppReleases: () => ipcRenderer.invoke('ide:listAppReleases'),
   checkForAppUpdate: () => ipcRenderer.invoke('ide:checkForAppUpdate'),
+  setProxySettings: (proxy?: Partial<ProxySettings> | null) =>
+    ipcRenderer.invoke('ide:setProxySettings', proxy),
+  testProxyConnection: (proxy?: Partial<ProxySettings> | null) =>
+    ipcRenderer.invoke('ide:testProxyConnection', proxy),
   downloadAndInstallUpdate: (downloadUrl: string, assetName: string) =>
     ipcRenderer.invoke('ide:downloadAndInstallUpdate', downloadUrl, assetName),
   openExternalUrl: (url: string) => ipcRenderer.invoke('ide:openExternalUrl', url),
@@ -302,6 +340,29 @@ export const ideApi = {
     ipcRenderer.on('ide:debugStopped', listener);
     return () => {
       ipcRenderer.removeListener('ide:debugStopped', listener);
+    };
+  },
+  // Built-in MCP server API
+  mcpGetStatus: (): Promise<McpServerStatus> => ipcRenderer.invoke('ide:mcpGetStatus'),
+  mcpGetSettings: (): Promise<McpSettings> => ipcRenderer.invoke('ide:mcpGetSettings'),
+  mcpUpdateSettings: (settings: Partial<McpSettings>): Promise<McpServerStatus> =>
+    ipcRenderer.invoke('ide:mcpUpdateSettings', settings),
+  mcpTestServer: (): Promise<{ ok: boolean; toolCount?: number; latencyMs?: number; message: string }> =>
+    ipcRenderer.invoke('ide:mcpTestServer'),
+  mcpSyncUiSnapshot: (snapshot: McpUiSnapshot) => ipcRenderer.send('ide:mcpSyncUiSnapshot', snapshot),
+  mcpSendUiResult: (result: McpUiCommandResult) => ipcRenderer.send('ide:mcpSendUiResult', result),
+  onMcpStatus: (cb: (status: McpServerStatus) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, status: McpServerStatus) => cb(status);
+    ipcRenderer.on('ide:mcpStatus', listener);
+    return () => {
+      ipcRenderer.removeListener('ide:mcpStatus', listener);
+    };
+  },
+  onMcpUiCommand: (cb: (cmd: McpUiCommand) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, cmd: McpUiCommand) => cb(cmd);
+    ipcRenderer.on('ide:mcpUiCommand', listener);
+    return () => {
+      ipcRenderer.removeListener('ide:mcpUiCommand', listener);
     };
   },
 };

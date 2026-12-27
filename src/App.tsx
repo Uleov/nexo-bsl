@@ -21,6 +21,7 @@ import {
   GitBranch,
   LayoutTemplate,
   Link2,
+  LocateFixed,
   ListChecks,
   Lock,
   Moon,
@@ -43,6 +44,8 @@ import {
   Trash2,
   Undo2,
   Unlock,
+  User,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
@@ -66,11 +69,14 @@ import {
   FormModel,
   FormParameterNode,
   FormSelection,
+  GitAccountInfo,
   GitChangedFile,
   GitStatusResult,
   IdeLogEntry,
   IndexedObject,
   MainConfigActionKind,
+  McpServerStatus,
+  McpUiCommand,
   MetadataAttributeProps,
   MetadataCategoryKey,
   MetadataFormProps,
@@ -84,7 +90,7 @@ import {
   SymbolDocPayload,
   SyntaxDiagnostic,
 } from './types';
-import { parseBslStructure } from './bsl/bslStructure';
+import { applyNexoLintFix, parseBslStructure } from './bsl/bslStructure';
 import { computeLineDiff } from './bsl/lineDiff';
 import {
   analyzeLocalScope,
@@ -126,7 +132,7 @@ import { FormEditor } from './components/FormEditor';
 import { QuickSearchModal } from './components/QuickSearchModal';
 import { SymbolSearchModal } from './components/SymbolSearchModal';
 import { PropertyPalette, PropertyTarget } from './components/PropertyPalette';
-import { SettingsModal } from './components/SettingsModal';
+import { SettingsModal, SettingsSectionId, getAccountInitials } from './components/SettingsModal';
 import { UpdateModal } from './components/UpdateModal';
 import { ReleasesTab } from './components/ReleasesTab';
 import { ExtensionsPanel } from './components/ExtensionsPanel';
@@ -419,6 +425,14 @@ const DEFAULT_SETTINGS: OneCSettings = {
   autoBuildCfeOnSave: false,
   autoLoadToDbBeforeRun: true,
   extraArgs: '',
+  proxy: {
+    mode: 'system',
+    protocol: 'http',
+    host: '',
+    port: '',
+    username: '',
+    password: '',
+  },
 };
 
 function loadSavedSettings(): OneCSettings {
@@ -618,6 +632,10 @@ export const App: React.FC = () => {
   const [dragOverTab, setDragOverTab] = useState<{ key: string; side: 'left' | 'right' } | null>(null);
   const editorStageRef = useRef<HTMLDivElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialSection, setSettingsInitialSection] = useState<'default' | SettingsSectionId>('default');
+  const [gitAccount, setGitAccount] = useState<GitAccountInfo | null>(null);
+  const [dirtyExtPopoverX, setDirtyExtPopoverX] = useState<number | null>(null);
+  const [mcpStatus, setMcpStatus] = useState<McpServerStatus | null>(null);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [configMenuOpen, setConfigMenuOpen] = useState(false);
   const [debugMenuOpen, setDebugMenuOpen] = useState(false);
@@ -983,6 +1001,7 @@ export const App: React.FC = () => {
   const [agentChanges, setAgentChanges] = useState<AgentFileChange[]>([]);
   const agentChangesRef = useRef<AgentFileChange[]>(agentChanges);
   agentChangesRef.current = agentChanges;
+  const suppressAgentTrackingUntilRef = useRef<number>(0);
   const gitRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const markExtensionDirtyByPath = useCallback((filePath?: string) => {
@@ -1076,6 +1095,44 @@ export const App: React.FC = () => {
     } catch {
       // ignore
     }
+    if (next.proxy) {
+      void window.ideApi.setProxySettings(next.proxy).catch(() => undefined);
+    }
+    if (next.mcp) {
+      void window.ideApi
+        .mcpUpdateSettings(next.mcp)
+        .then((st) => setMcpStatus(st))
+        .catch(() => undefined);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (oneCSettings.proxy) {
+      void window.ideApi.setProxySettings(oneCSettings.proxy).catch(() => undefined);
+    }
+    void window.ideApi
+      .mcpGetStatus()
+      .then((st) => setMcpStatus(st))
+      .catch(() => undefined);
+    void window.ideApi
+      .mcpGetSettings()
+      .then((savedMcp) => {
+        if (!oneCSettings.mcp && savedMcp) {
+          setOneCSettings((prev) => ({ ...prev, mcp: savedMcp }));
+        } else if (oneCSettings.mcp) {
+          void window.ideApi
+            .mcpUpdateSettings(oneCSettings.mcp)
+            .then((st) => setMcpStatus(st))
+            .catch(() => undefined);
+        }
+      })
+      .catch(() => undefined);
+    const unsubMcpStatus = window.ideApi.onMcpStatus((st) => setMcpStatus(st));
+    return () => {
+      unsubMcpStatus();
+    };
+    // Sync saved proxy & MCP once on startup
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
 function parseExcludedDirs(raw?: string): string[] {
@@ -1196,17 +1253,31 @@ function parseExcludedDirs(raw?: string): string[] {
           }
         }
         if (extObjects.length > 0 && extObjects.length <= 300) {
-          Promise.all(
-            extObjects.map((o) =>
-              window.ideApi.loadObjectDetails(o).catch(() => null)
-            )
-          ).then((loaded) => {
-            const batch: Record<string, ObjectDetails> = {};
-            for (const d of loaded) {
-              if (d) batch[d.objectId] = d;
+          // Preload extension object details politely in small chunks so Electron IPC
+          // never saturates or blocks user clicks on metadata/modules right after startup.
+          void (async () => {
+            await new Promise((r) => setTimeout(r, 600));
+            const CHUNK = 4;
+            for (let idx = 0; idx < extObjects.length; idx += CHUNK) {
+              if (projectRef.current?.rootPath !== rootPath) break;
+              const slice = extObjects.slice(idx, idx + CHUNK);
+              const loaded = await Promise.all(
+                slice.map((o) => window.ideApi.loadObjectDetails(o).catch(() => null))
+              );
+              const batch: Record<string, ObjectDetails> = {};
+              let hasAny = false;
+              for (const d of loaded) {
+                if (d) {
+                  batch[d.objectId] = d;
+                  hasAny = true;
+                }
+              }
+              if (hasAny) {
+                setDetailsCache((prev) => ({ ...prev, ...batch }));
+              }
+              await new Promise((r) => setTimeout(r, 40));
             }
-            setDetailsCache((prev) => ({ ...prev, ...batch }));
-          });
+          })();
         }
 
         addLog(
@@ -1452,6 +1523,9 @@ function parseExcludedDirs(raw?: string): string[] {
     let reindexTimer: ReturnType<typeof setTimeout> | null = null;
 
     const unsubscribe = window.ideApi.onFileChanged(async ({ filePath, eventType }) => {
+      if (Date.now() < suppressAgentTrackingUntilRef.current) {
+        return;
+      }
       const norm = filePath.toLowerCase();
       const lastSelf = recentSelfWritesRef.current.get(norm);
       if (lastSelf && Date.now() - lastSelf < 1200) {
@@ -1654,6 +1728,38 @@ function parseExcludedDirs(raw?: string): string[] {
     }
     return out;
   }, [categoriesBySet]);
+
+  const [treeRequest, setTreeRequest] = useState<{ object: IndexedObject; filePath?: string }>();
+  useEffect(() => { if (treeRequest) setTreeRequest(undefined); }, [treeRequest]);
+  const objectPaths = useMemo(() => {
+    const paths = new Map<string, IndexedObject>();
+    for (const obj of allObjects) {
+      if (obj.xmlPath) paths.set(normFileKey(obj.xmlPath), obj);
+      if (obj.dirPath) paths.set(normFileKey(obj.dirPath), obj);
+    }
+    return paths;
+  }, [allObjects]);
+  function objectForFile(file: string) {
+    let key = normFileKey(file);
+    while (key) {
+      const obj = objectPaths.get(key);
+      if (obj) return obj;
+      key = key.slice(0, Math.max(0, key.lastIndexOf('\\')));
+    }
+  }
+  function revealObject(object: IndexedObject, filePath?: string) {
+    setLeftActivity('tree');
+    setTreeRequest({ object, filePath });
+  }
+  function revealButton(tab: EditorTab) {
+    const targetPath = tab.modulePath || tab.filePath;
+    const obj = tab.metadataObject ?? objectForFile(targetPath);
+    if (!obj) return null;
+    return <button className="tab-close" title="Показать в дереве метаданных"
+      onClick={e => { e.stopPropagation(); revealObject(obj, targetPath); }}>
+      <LocateFixed size={13} />
+    </button>;
+  }
 
   const handleExpandObject = useCallback(
     async (obj: IndexedObject): Promise<ObjectDetails> => {
@@ -1962,9 +2068,10 @@ function parseExcludedDirs(raw?: string): string[] {
         const existingAgentChange = agentChangesRef.current.find(
           (c) => c.filePath.toLowerCase() === filePath.toLowerCase()
         );
+        const isBslFile = /\.(bsl|os)$/i.test(filePath);
         const newTab: EditorTab = {
           id: tabId,
-          kind: 'text',
+          kind: isBslFile ? 'bsl' : 'text',
           title,
           filePath,
           content,
@@ -1988,6 +2095,300 @@ function parseExcludedDirs(raw?: string): string[] {
     () => tabs.find((t) => t.id === activeTabId) ?? null,
     [tabs, activeTabId]
   );
+
+  // Sync live IDE state snapshot to built-in MCP server
+  useEffect(() => {
+    window.ideApi?.mcpSyncUiSnapshot?.({
+      projectRoot: project?.rootPath ?? null,
+      projectName: project?.sourceSets[0]?.configSynonym || project?.sourceSets[0]?.configName || undefined,
+      sourceSets: project?.sourceSets ?? [],
+      openTabs: tabs.map((t) => ({
+        id: t.id,
+        kind: t.kind,
+        title: t.title,
+        subtitle: t.subtitle,
+        filePath: t.filePath,
+        modulePath: t.modulePath,
+        dirty:
+          t.content !== t.savedContent ||
+          (t.kind === 'form' && t.formModel ? JSON.stringify(t.formModel) !== t.savedFormJson : false),
+        isLocked: t.isLocked,
+        formSubView: t.kind === 'form' ? formSubViews[t.id] ?? 'design' : undefined,
+      })),
+      activeTabId,
+      cursor: cursorPos,
+      dirtyExtensions: Object.values(dirtyExtensions).map((e) => ({ name: e.name, sourcePath: e.sourcePath })),
+      gitBranch: gitStatus?.branch || project?.gitBranch || null,
+      oneCSettings,
+    });
+  }, [project, tabs, activeTabId, cursorPos, dirtyExtensions, gitStatus, formSubViews, oneCSettings]);
+
+  const mcpHandlersRef = useRef({
+    loadProjectPath,
+    openBslFile,
+    openFormTab,
+    openTextFile,
+    addLog,
+    project,
+  });
+  mcpHandlersRef.current = {
+    loadProjectPath,
+    openBslFile,
+    openFormTab,
+    openTextFile,
+    addLog,
+    project,
+  };
+
+  // Handle live UI commands coming from the built-in MCP server
+  useEffect(() => {
+    if (!window.ideApi?.onMcpUiCommand) return;
+    const unsub = window.ideApi.onMcpUiCommand(async (cmd: McpUiCommand) => {
+      const reply = (ok: boolean, data?: unknown, error?: string) => {
+        window.ideApi.mcpSendUiResult({ requestId: cmd.requestId, ok, data, error });
+      };
+      try {
+        const h = mcpHandlersRef.current;
+        if (cmd.type === 'openProject') {
+          const rootPath = String(cmd.payload.rootPath ?? '');
+          await window.ideApi.setWindowMode('editor').catch(() => {});
+          setStartupMode('editor');
+          setProjectPickerOpen(false);
+          await h.loadProjectPath(rootPath);
+          reply(true, { rootPath });
+          return;
+        }
+        if (cmd.type === 'refreshProject') {
+          if (h.project?.rootPath) {
+            await h.loadProjectPath(h.project.rootPath);
+          }
+          reply(true);
+          return;
+        }
+        if (cmd.type === 'openFile') {
+          const filePath = String(cmd.payload.filePath ?? '');
+          const line = typeof cmd.payload.line === 'number' ? cmd.payload.line : undefined;
+          const forceReload = Boolean(cmd.payload.forceReload);
+          const norm = filePath.toLowerCase();
+          const isBsl = /\.(bsl|os)$/i.test(filePath);
+          const baseName = filePath.split(/[\\/]/).pop() || filePath;
+          const parentName = filePath.split(/[\\/]/).slice(-2, -1)[0] || '';
+          const title = parentName ? `${parentName}/${baseName}` : baseName;
+
+          const existing = tabsRef.current.find((t) => t.filePath.toLowerCase() === norm);
+          if (existing) {
+            if (forceReload) {
+              const { content, hasBom } = await window.ideApi.readFile(filePath);
+              setTabs((prev) =>
+                prev.map((t) =>
+                  t.id === existing.id
+                    ? {
+                        ...t,
+                        content,
+                        savedContent: content,
+                        hasBom,
+                        scrollToLine: line ? line + Math.random() * 0.0001 : t.scrollToLine,
+                      }
+                    : t
+                )
+              );
+            } else if (line) {
+              setTabs((prev) =>
+                prev.map((t) =>
+                  t.id === existing.id ? { ...t, scrollToLine: line + Math.random() * 0.0001 } : t
+                )
+              );
+            }
+            setActiveTabId(existing.id);
+          } else if (isBsl) {
+            await h.openBslFile(filePath, title, filePath, false, line);
+          } else {
+            await h.openTextFile(filePath, baseName, false);
+          }
+          reply(true, { filePath, line });
+          return;
+        }
+        if (cmd.type === 'openForm') {
+          const formXmlPath = String(cmd.payload.filePath ?? '');
+          const formSubView = cmd.payload.formSubView as 'design' | 'module' | 'xml' | undefined;
+          const forceReload = Boolean(cmd.payload.forceReload);
+          const sep = formXmlPath.includes('\\') ? '\\' : '/';
+          const dir = formXmlPath.slice(0, Math.max(formXmlPath.lastIndexOf('\\'), formXmlPath.lastIndexOf('/')));
+          const modulePath = `${dir}${sep}Module.bsl`;
+          const parts = formXmlPath.split(/[\\/]/);
+          const formsIdx = parts.findIndex((p) => p.toLowerCase() === 'forms');
+          const formName = formsIdx >= 0 && parts[formsIdx + 1] ? parts[formsIdx + 1] : 'Форма';
+          const objName = formsIdx > 0 ? parts[formsIdx - 1] : '';
+          const title = objName ? `${objName}.Форма ${formName}` : `Форма ${formName}`;
+          const tabId = `form:${formXmlPath}`;
+          const existing = tabsRef.current.find((t) => t.id === tabId);
+
+          if (existing) {
+            if (forceReload) {
+              const baseSourcePath = h.project?.sourceSets.find((s) => s.type === 'CONFIGURATION')?.absPath;
+              const formModel = await window.ideApi.loadForm(formXmlPath, modulePath, baseSourcePath);
+              let moduleContent = existing.content;
+              let hasBom = existing.hasBom;
+              if (formModel.hasModule) {
+                const res = await window.ideApi.readFile(modulePath);
+                moduleContent = res.content;
+                hasBom = res.hasBom;
+              }
+              setTabs((prev) =>
+                prev.map((t) =>
+                  t.id === tabId
+                    ? {
+                        ...t,
+                        formModel,
+                        savedFormJson: JSON.stringify(formModel),
+                        content: moduleContent,
+                        savedContent: moduleContent,
+                        hasBom,
+                      }
+                    : t
+                )
+              );
+            }
+            setActiveTabId(tabId);
+          } else {
+            await h.openFormTab(formXmlPath, modulePath, title, formXmlPath, false);
+          }
+          if (formSubView) {
+            setFormSubViews((p) => ({ ...p, [tabId]: formSubView }));
+          }
+          reply(true, { formXmlPath, formSubView });
+          return;
+        }
+        if (cmd.type === 'reloadFile') {
+          const filePath = String(cmd.payload.filePath ?? '');
+          const norm = filePath.toLowerCase();
+          const matching = tabsRef.current.filter(
+            (t) => t.filePath.toLowerCase() === norm || t.modulePath?.toLowerCase() === norm
+          );
+          for (const tab of matching) {
+            if (tab.kind === 'form' && tab.filePath.toLowerCase() === norm) {
+              const baseSourcePath = h.project?.sourceSets.find((s) => s.type === 'CONFIGURATION')?.absPath;
+              const formModel = await window.ideApi.loadForm(tab.filePath, tab.modulePath || '', baseSourcePath);
+              setTabs((prev) =>
+                prev.map((t) =>
+                  t.id === tab.id ? { ...t, formModel, savedFormJson: JSON.stringify(formModel) } : t
+                )
+              );
+            } else {
+              const { content, hasBom } = await window.ideApi.readFile(filePath);
+              setTabs((prev) =>
+                prev.map((t) =>
+                  t.id === tab.id ? { ...t, content, savedContent: content, hasBom } : t
+                )
+              );
+            }
+          }
+          reply(true, { reloaded: matching.length });
+          return;
+        }
+        if (cmd.type === 'setFormSubView') {
+          const tabId = String(cmd.payload.tabId ?? activeTabId ?? '');
+          const view = cmd.payload.view as 'design' | 'module' | 'xml';
+          if (tabId && view) {
+            setFormSubViews((p) => ({ ...p, [tabId]: view }));
+          }
+          reply(true);
+          return;
+        }
+        if (cmd.type === 'showNotification') {
+          const text = String(cmd.payload.message ?? '');
+          if (text) h.addLog('info', `[MCP] ${text}`);
+          reply(true);
+          return;
+        }
+        if (cmd.type === 'uiPanel') {
+          const action = String(cmd.payload.action ?? '');
+          if (action === 'open-settings') {
+            setSettingsInitialSection('default');
+            setSettingsOpen(true);
+            reply(true, { modal: 'settings' });
+            return;
+          }
+          if (action === 'open-mcp-settings') {
+            setSettingsInitialSection('mcp');
+            setSettingsOpen(true);
+            reply(true, { modal: 'mcp-settings' });
+            return;
+          }
+          if (action === 'open-debug-settings') {
+            setDebugSettingsOpen(true);
+            reply(true, { modal: 'debug-settings' });
+            return;
+          }
+          if (action === 'open-quick-search') {
+            setQuickSearchOpen(true);
+            reply(true, { modal: 'quick-search' });
+            return;
+          }
+          if (action === 'open-symbol-search') {
+            setSymbolSearchOpen(true);
+            reply(true, { modal: 'symbol-search' });
+            return;
+          }
+          if (action === 'toggle-console' || action === 'open-console' || action === 'close-console') {
+            const consoleTab = cmd.payload.consoleTab as 'problems' | 'logs' | 'search' | 'debug' | undefined;
+            if (consoleTab) setBottomTab(consoleTab);
+            if (action === 'open-console') setBottomOpen(true);
+            else if (action === 'close-console') setBottomOpen(false);
+            else setBottomOpen((o) => !o);
+            reply(true, { consoleTab: consoleTab ?? null });
+            return;
+          }
+          if (action === 'switch-sidebar') {
+            const sb = cmd.payload.sidebar as 'tree' | 'codeSearch' | 'git' | 'debug' | undefined;
+            if (!sb) {
+              reply(false, undefined, 'Укажите sidebar: tree | codeSearch | git | debug');
+              return;
+            }
+            setLeftActivity(sb);
+            reply(true, { sidebar: sb });
+            return;
+          }
+          if (action === 'switch-right-tab') {
+            const rt = cmd.payload.rightTab as 'structure' | 'properties' | 'syntax' | undefined;
+            if (!rt) {
+              reply(false, undefined, 'Укажите rightTab: structure | properties | syntax');
+              return;
+            }
+            setRightTab(rt);
+            toggleRightPanel(false);
+            reply(true, { rightTab: rt });
+            return;
+          }
+          if (action === 'switch-theme') {
+            const th = cmd.payload.theme === 'dark' ? 'dark' : 'light';
+            setThemeMode(th);
+            reply(true, { theme: th });
+            return;
+          }
+          if (action === 'close-modals') {
+            setSettingsOpen(false);
+            setSettingsInitialSection('default');
+            setDebugSettingsOpen(false);
+            setQuickSearchOpen(false);
+            setSymbolSearchOpen(false);
+            setProjectPickerOpen(false);
+            setFileMenuOpen(false);
+            setConfigMenuOpen(false);
+            setDebugMenuOpen(false);
+            reply(true, { closed: true });
+            return;
+          }
+          reply(false, undefined, `Неизвестное действие uiPanel: ${action}`);
+          return;
+        }
+        reply(false, undefined, `Неизвестная UI-команда MCP: ${cmd.type}`);
+      } catch (err) {
+        reply(false, undefined, err instanceof Error ? err.message : String(err));
+      }
+    });
+    return () => unsub();
+  }, [activeTabId]);
 
   const isTabDirty = (t: EditorTab): boolean => {
     if (t.content !== t.savedContent) return true;
@@ -2606,7 +3007,7 @@ function parseExcludedDirs(raw?: string): string[] {
     saveWatchesList([]);
   }, []);
 
-  const navigateToDebugLocation = useCallback(
+  const navigateToModule = useCallback(
     async (filePath: string, line: number, fallbackTitle?: string) => {
       if (!filePath) return;
       const key = normFileKey(filePath);
@@ -2628,7 +3029,8 @@ function parseExcludedDirs(raw?: string): string[] {
         return;
       }
       const title = buildModuleTitleForFile(filePath, fallbackTitle);
-      await openBslFile(filePath, title, filePath, false, line);
+      const source = projectRef.current?.sourceSets.find(ss => key.startsWith(normFileKey(ss.absPath) + '\\'));
+      await openBslFile(filePath, title, filePath, !!source?.isSupportLocked, line);
     },
     [buildModuleTitleForFile, openBslFile]
   );
@@ -2724,19 +3126,19 @@ function parseExcludedDirs(raw?: string): string[] {
     async (targetId: string, frame: DebugStackFrame) => {
       await window.ideApi.debugSelectFrame(targetId, frame.level);
       if (frame.filePath) {
-        await navigateToDebugLocation(frame.filePath, frame.line, frame.moduleName);
+        await navigateToModule(frame.filePath, frame.line, frame.moduleName);
       }
       await refreshLocalVariables(targetId, frame.level);
       await refreshWatches(targetId, frame.level);
     },
-    [navigateToDebugLocation, refreshLocalVariables, refreshWatches]
+    [navigateToModule, refreshLocalVariables, refreshWatches]
   );
 
   const handleJumpToBreakpoint = useCallback(
     async (bp: DebugBreakpoint) => {
-      await navigateToDebugLocation(bp.filePath, bp.line, bp.moduleTitle);
+      await navigateToModule(bp.filePath, bp.line, bp.moduleTitle);
     },
-    [navigateToDebugLocation]
+    [navigateToModule]
   );
 
   const handleHoverDebugVariable = useCallback(
@@ -2770,7 +3172,7 @@ function parseExcludedDirs(raw?: string): string[] {
       setLeftActivity('debug');
       setLocalsLoading(true);
       if (payload.frame?.filePath) {
-        void navigateToDebugLocation(payload.frame.filePath, payload.frame.line, payload.frame.moduleName);
+        void navigateToModule(payload.frame.filePath, payload.frame.line, payload.frame.moduleName);
       }
       void refreshLocalVariables(payload.targetId, 0, true);
       void refreshWatches(payload.targetId, 0, true);
@@ -2780,7 +3182,7 @@ function parseExcludedDirs(raw?: string): string[] {
       unsubLog();
       unsubStopped();
     };
-  }, [navigateToDebugLocation, refreshLocalVariables, refreshWatches]);
+  }, [navigateToModule, refreshLocalVariables, refreshWatches]);
 
   const activeDebugFrame = useMemo(() => {
     if (debugSession.status !== 'paused') return null;
@@ -2951,13 +3353,63 @@ function parseExcludedDirs(raw?: string): string[] {
     [addLog, maybeAutoExportCfe]
   );
 
-  const bslAnalysis = useMemo(() => {
-    if (!activeTab) return { nodes: [], problems: [] };
-    if (activeTab.kind === 'bsl' || activeTab.kind === 'form') {
-      return parseBslStructure(activeTab.content);
+  const [bslAnalysis, setBslAnalysis] = useState<{
+    nodes: import('./types').BslStructureNode[];
+    problems: import('./types').BslProblem[];
+    elapsedMs: number;
+  }>({ nodes: [], problems: [], elapsedMs: 0 });
+  const lastAnalyzedTabIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!activeTab || (activeTab.kind !== 'bsl' && activeTab.kind !== 'form')) {
+      lastAnalyzedTabIdRef.current = null;
+      setBslAnalysis({ nodes: [], problems: [], elapsedMs: 0 });
+      return;
     }
-    return { nodes: [], problems: [] };
-  }, [activeTab]);
+    const isTabSwitch = lastAnalyzedTabIdRef.current !== activeTab.id;
+    lastAnalyzedTabIdRef.current = activeTab.id;
+    const content = activeTab.content;
+    // Defer analysis so opening a large module paints Monaco immediately (0ms UI freeze),
+    // and debounce while typing for smooth 60fps editing.
+    const delayMs = isTabSwitch ? 16 : 220;
+    const timer = window.setTimeout(() => {
+      setBslAnalysis(parseBslStructure(content));
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [activeTab?.id, activeTab?.kind, activeTab?.content]);
+
+  const handleApplyQuickFix = useCallback(
+    (fix: NonNullable<import('./types').BslProblem['fixes']>[number]) => {
+      if (!activeTab) return;
+      if (activeTab.isLocked && !activeTab.editUnlocked) return;
+      const nextContent = applyNexoLintFix(activeTab.content, fix);
+      if (nextContent === activeTab.content) return;
+      setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, content: nextContent } : t)));
+      addLog('info', `NexoLint: применено исправление «${fix.title}»`);
+    },
+    [activeTab, addLog]
+  );
+
+  const handleApplyAllPreferredFixes = useCallback(() => {
+    if (!activeTab) return;
+    if (activeTab.isLocked && !activeTab.editUnlocked) return;
+    let content = activeTab.content;
+    let applied = 0;
+    for (let pass = 0; pass < 50; pass++) {
+      const analysis = parseBslStructure(content);
+      const candidate = analysis.problems.find((p) => p.fixes?.some((f) => f.isPreferred));
+      const fix = candidate?.fixes?.find((f) => f.isPreferred);
+      if (!fix) break;
+      const next = applyNexoLintFix(content, fix);
+      if (next === content) break;
+      content = next;
+      applied++;
+    }
+    if (applied > 0) {
+      setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, content } : t)));
+      addLog('info', `NexoLint: автоматически применено исправлений — ${applied}`);
+    }
+  }, [activeTab, addLog]);
 
   const [listEditor, setListEditor] = useState<{
     tabId: string; uid: string; text: string; builder: boolean;
@@ -3335,6 +3787,7 @@ function parseExcludedDirs(raw?: string): string[] {
       markSelfWrite(tab.metadataModel.xmlPath);
       const created = await window.ideApi.addMetadataChild(tab.metadataModel.xmlPath, kind, options);
       const freshModel = await refreshMetadataTab(tab.id, tab.metadataObject, ss);
+      void refreshGitStatus();
       if (kind === 'Module' && created.filePath) {
         openBslFile(
           created.filePath,
@@ -3388,6 +3841,7 @@ function parseExcludedDirs(raw?: string): string[] {
       if (selectedMetaAttr?.uuid === uuid) setSelectedMetaAttr(null);
       if (selectedMetaTs?.uuid === uuid) setSelectedMetaTs(null);
       await refreshMetadataTab(tab.id, tab.metadataObject, ss);
+      void refreshGitStatus();
       addLog('info', `Элемент удалён из «${tab.metadataModel.name}»`);
     } catch (err) {
       addLog('error', `Ошибка удаления элемента: ${String(err)}`);
@@ -3400,6 +3854,7 @@ function parseExcludedDirs(raw?: string): string[] {
       await window.ideApi.deleteMetadataObject(ss, obj);
       markExtensionDirtyByPath(obj.xmlPath);
       await reindexSingleSourceSet(ss);
+      void refreshGitStatus();
       setTabs((prev) => prev.filter((t) => t.filePath !== obj.xmlPath));
       addLog('info', `Удалён объект «${obj.name}»`);
     } catch (err) {
@@ -3489,6 +3944,7 @@ function parseExcludedDirs(raw?: string): string[] {
       if (selectedMetaTs?.uuid === targetUuid) setSelectedMetaTs(null);
       const refreshed = await window.ideApi.loadObjectDetails(obj);
       setDetailsCache((prev) => ({ ...prev, [obj.id]: refreshed }));
+      void refreshGitStatus();
       const openTab = tabsRef.current.find((t) => t.kind === 'metadata' && t.filePath === obj.xmlPath);
       if (openTab) {
         await refreshMetadataTab(openTab.id, obj, ss);
@@ -3546,6 +4002,7 @@ function parseExcludedDirs(raw?: string): string[] {
       }
       const freshDetails = await window.ideApi.loadObjectDetails(obj);
       setDetailsCache((prev) => ({ ...prev, [obj.id]: freshDetails }));
+      void refreshGitStatus();
       const openTab = tabs.find((t) => t.kind === 'metadata' && t.filePath === obj.xmlPath);
       if (openTab) {
         await refreshMetadataTab(openTab.id, obj, ss);
@@ -3634,6 +4091,13 @@ function parseExcludedDirs(raw?: string): string[] {
       markSelfWrite(selectedMetaAttr.objectXmlPath);
       await window.ideApi.saveMetadataAttribute(selectedMetaAttr);
       setSavedMetaAttrJson(JSON.stringify(selectedMetaAttr));
+      // Reload tree details for the parent object so renamed/updated attributes refresh immediately
+      const ownerObj = objectForFile(selectedMetaAttr.objectXmlPath);
+      if (ownerObj) {
+        const freshDetails = await window.ideApi.loadObjectDetails(ownerObj).catch(() => null);
+        if (freshDetails) setDetailsCache((prev) => ({ ...prev, [ownerObj.id]: freshDetails }));
+      }
+      void refreshGitStatus();
       // Refresh any open metadata editor tab for this object
       const openMetaTab = tabs.find(
         (t) => t.kind === 'metadata' && t.filePath === selectedMetaAttr.objectXmlPath
@@ -3655,6 +4119,12 @@ function parseExcludedDirs(raw?: string): string[] {
       markSelfWrite(selectedMetaTs.objectXmlPath);
       await window.ideApi.saveMetadataTabularSection(selectedMetaTs);
       setSavedMetaTsJson(JSON.stringify(selectedMetaTs));
+      const ownerObj = objectForFile(selectedMetaTs.objectXmlPath);
+      if (ownerObj) {
+        const freshDetails = await window.ideApi.loadObjectDetails(ownerObj).catch(() => null);
+        if (freshDetails) setDetailsCache((prev) => ({ ...prev, [ownerObj.id]: freshDetails }));
+      }
+      void refreshGitStatus();
       const openMetaTab = tabs.find(
         (t) => t.kind === 'metadata' && t.filePath === selectedMetaTs.objectXmlPath
       );
@@ -3728,6 +4198,7 @@ function parseExcludedDirs(raw?: string): string[] {
       const { obj, ss } = selectedMetaFormCtx;
       const freshDetails = await window.ideApi.loadObjectDetails(obj);
       setDetailsCache((prev) => ({ ...prev, [obj.id]: freshDetails }));
+      void refreshGitStatus();
       const openMetaTab = tabs.find((t) => t.kind === 'metadata' && t.filePath === obj.xmlPath);
       if (openMetaTab) {
         await refreshMetadataTab(openMetaTab.id, obj, ss);
@@ -3768,6 +4239,7 @@ function parseExcludedDirs(raw?: string): string[] {
         delete next[updatedObj.id];
         return next;
       });
+      void refreshGitStatus();
       const openMetaTab = tabs.find(
         (t) => t.kind === 'metadata' && (t.filePath === selectedMetaObj.xmlPath || t.filePath === res.newXmlPath)
       );
@@ -5381,42 +5853,448 @@ function parseExcludedDirs(raw?: string): string[] {
   }, []);
 
   const [switchingBranch, setSwitchingBranch] = useState(false);
+  const [gitRemoteBusy, setGitRemoteBusy] = useState<string | null>(null);
+  const [branchSwitchPrompt, setBranchSwitchPrompt] = useState<{
+    targetBranch: string;
+    currentBranch: string;
+    changedCount: number;
+    stashName: string;
+  } | null>(null);
+
+  const reloadOpenTabsAfterGitSync = useCallback(async () => {
+    const currentTabs = tabsRef.current;
+    if (currentTabs.length === 0) return;
+    const updated: EditorTab[] = [];
+    for (const tab of currentTabs) {
+      if (tab.kind === 'bsl' || tab.kind === 'text') {
+        try {
+          const { content, hasBom } = await window.ideApi.readFile(tab.filePath);
+          updated.push({
+            ...tab,
+            content,
+            savedContent: content,
+            hasBom,
+            diffBaseContent: content,
+            externalChanged: false,
+            externalConflictContent: null,
+          });
+        } catch {
+          // File doesn't exist on the new branch — close tab silently
+        }
+      } else if (tab.kind === 'form') {
+        try {
+          const model = await window.ideApi.loadForm(tab.filePath, tab.modulePath || '');
+          let modContent = tab.content;
+          if (tab.modulePath) {
+            try {
+              const modRes = await window.ideApi.readFile(tab.modulePath);
+              modContent = modRes.content;
+            } catch {
+              // ignore
+            }
+          }
+          updated.push({
+            ...tab,
+            formModel: model,
+            savedFormJson: JSON.stringify(model),
+            content: modContent,
+            savedContent: modContent,
+            externalChanged: false,
+            externalConflictContent: null,
+          });
+        } catch {
+          // Form doesn't exist on the new branch — close tab silently
+        }
+      } else {
+        updated.push(tab);
+      }
+    }
+    setTabs(updated);
+    setActiveTabId((prev) => (prev && updated.some((t) => t.id === prev) ? prev : updated[0]?.id ?? null));
+    setSplitTabIds((prev) => prev.filter((id) => updated.some((t) => t.id === id)));
+    setSplitTabId((prev) => (prev && updated.some((t) => t.id === prev) ? prev : null));
+  }, []);
+
+  const executeBranchSwitch = useCallback(
+    async (
+      name: string,
+      create: boolean,
+      preAction: 'none' | 'stash' | 'discard' = 'none',
+      stashName?: string
+    ): Promise<boolean> => {
+      const root = projectRef.current?.rootPath;
+      if (!root) return false;
+      setSwitchingBranch(true);
+      setGitNotice(null);
+      suppressAgentTrackingUntilRef.current = Date.now() + 180000;
+      const taskId = `git-branch-${Date.now()}`;
+      beginTask(taskId, create ? `Git: создание ветки «${name}»` : `Git: переключение на «${name}»`);
+      let finalOk = false;
+      let finalMsg = '';
+      try {
+        if (preAction === 'stash') {
+          const stRes = await window.ideApi.gitStashPush(root, stashName);
+          if (!stRes.ok) {
+            finalMsg = stRes.message;
+            setGitNotice({ ok: false, text: stRes.message });
+            addLog('error', stRes.message);
+            return false;
+          }
+          addLog('info', stRes.message);
+        } else if (preAction === 'discard') {
+          const dRes = await window.ideApi.gitDiscardAll(root);
+          if (!dRes.ok) {
+            finalMsg = dRes.message;
+            setGitNotice({ ok: false, text: dRes.message });
+            addLog('error', dRes.message);
+            return false;
+          }
+          addLog('info', dRes.message);
+        }
+
+        const result = await window.ideApi.gitSwitchBranch(root, name, create);
+        finalOk = result.ok;
+        finalMsg = result.message;
+        suppressAgentTrackingUntilRef.current = Date.now() + 2000;
+        setGitNotice({ ok: result.ok, text: result.message });
+        addLog(result.ok ? 'info' : 'error', result.message);
+
+        if (result.ok) {
+          // Clear phantom "Правки на диске" generated by branch switch and sync open tabs
+          setAgentChanges([]);
+          if (!create) {
+            setSelectedMetaObj(null);
+            setSelectedMetaObjCtx(null);
+            setSelectedMetaAttr(null);
+            setSelectedMetaTs(null);
+            setSelectedMetaForm(null);
+            setSelectedMetaFormCtx(null);
+            await reloadOpenTabsAfterGitSync();
+            void loadProjectPath(root);
+          }
+        }
+        await refreshGitStatus();
+        return result.ok;
+      } catch (err) {
+        finalMsg = String(err);
+        setGitNotice({ ok: false, text: finalMsg });
+        addLog('error', finalMsg);
+        return false;
+      } finally {
+        suppressAgentTrackingUntilRef.current = Date.now() + 1500;
+        setSwitchingBranch(false);
+        endTask(taskId, finalOk, finalMsg || 'Git: переключение ветки');
+      }
+    },
+    [addLog, beginTask, endTask, loadProjectPath, refreshGitStatus, reloadOpenTabsAfterGitSync]
+  );
+
   const handleBranch = async (name: string, create: boolean) => {
-    if (!project || switchingBranch || indexing) return false;
+    if (!project || switchingBranch) return false;
     if (!create) {
       if (tabs.some(isTabDirty) || (propertyTarget && 'dirty' in propertyTarget && propertyTarget.dirty)) {
-        setGitNotice({ ok: false, text: 'Сохраните изменения в редакторе перед переключением ветки.' });
+        setGitNotice({ ok: false, text: 'Сохраните несохранённые вкладки в редакторе перед переключением ветки.' });
         return false;
       }
-      if (tabs.length && !window.confirm(`Перейти на ветку «${name}»? Открытые вкладки будут закрыты.`)) return false;
-    }
-    setSwitchingBranch(true);
-    setGitNotice(null);
-    try {
-      const result = await window.ideApi.gitSwitchBranch(project.rootPath, name, create);
-      setGitNotice({ ok: result.ok, text: result.message });
-      if (result.ok && !create) {
-        setTabs([]);
-        setActiveTabId(null);
-        setSplitTabIds([]);
-        setSplitTabId(null);
-        setSelectedMetaObj(null);
-        setSelectedMetaObjCtx(null);
-        setSelectedMetaAttr(null);
-        setSelectedMetaTs(null);
-        setSelectedMetaForm(null);
-        setSelectedMetaFormCtx(null);
-        await loadProjectPath(project.rootPath);
+      const changedCount = gitStatus?.changes.length ?? 0;
+      if (changedCount > 0) {
+        setBranchSwitchPrompt({
+          targetBranch: name,
+          currentBranch: gitStatus?.branch || 'HEAD',
+          changedCount,
+          stashName: '',
+        });
+        return false;
       }
-      await refreshGitStatus();
-      return result.ok;
-    } catch (err) {
-      setGitNotice({ ok: false, text: String(err) });
-      return false;
-    } finally {
-      setSwitchingBranch(false);
     }
+    return executeBranchSwitch(name, create, 'none');
   };
+
+  const handleGitStashPush = useCallback(
+    async (customName?: string): Promise<boolean> => {
+      const root = projectRef.current?.rootPath;
+      if (!root) return false;
+      setGitNotice(null);
+      suppressAgentTrackingUntilRef.current = Date.now() + 15000;
+      try {
+        const res = await window.ideApi.gitStashPush(root, customName);
+        suppressAgentTrackingUntilRef.current = Date.now() + 1500;
+        setGitNotice({ ok: res.ok, text: res.message });
+        addLog(res.ok ? 'info' : 'error', res.message);
+        if (res.ok) {
+          setAgentChanges([]);
+          await reloadOpenTabsAfterGitSync();
+        }
+        await refreshGitStatus();
+        return res.ok;
+      } catch (err) {
+        setGitNotice({ ok: false, text: String(err) });
+        return false;
+      }
+    },
+    [addLog, refreshGitStatus, reloadOpenTabsAfterGitSync]
+  );
+
+  const handleGitStashApply = useCallback(
+    async (stashRef: string, pop = false): Promise<void> => {
+      const root = projectRef.current?.rootPath;
+      if (!root) return;
+      setGitNotice(null);
+      suppressAgentTrackingUntilRef.current = Date.now() + 15000;
+      try {
+        const res = await window.ideApi.gitStashApply(root, stashRef, pop);
+        suppressAgentTrackingUntilRef.current = Date.now() + 1500;
+        setGitNotice({ ok: res.ok, text: res.message });
+        addLog(res.ok ? 'info' : 'error', res.message);
+        if (res.ok) {
+          await reloadOpenTabsAfterGitSync();
+        }
+        await refreshGitStatus();
+      } catch (err) {
+        setGitNotice({ ok: false, text: String(err) });
+      }
+    },
+    [addLog, refreshGitStatus, reloadOpenTabsAfterGitSync]
+  );
+
+  const handleGitStashDrop = useCallback(
+    async (stashRef: string): Promise<void> => {
+      const root = projectRef.current?.rootPath;
+      if (!root) return;
+      if (!window.confirm(`Удалить ${stashRef}? Это действие нельзя отменить.`)) return;
+      setGitNotice(null);
+      try {
+        const res = await window.ideApi.gitStashDrop(root, stashRef);
+        setGitNotice({ ok: res.ok, text: res.message });
+        addLog(res.ok ? 'info' : 'error', res.message);
+        await refreshGitStatus();
+      } catch (err) {
+        setGitNotice({ ok: false, text: String(err) });
+      }
+    },
+    [addLog, refreshGitStatus]
+  );
+
+  const handleGitFetch = useCallback(
+    async (prune: boolean): Promise<void> => {
+      const root = projectRef.current?.rootPath;
+      if (!root || gitRemoteBusy) return;
+      const op = prune ? 'fetch-prune' : 'fetch';
+      setGitRemoteBusy(op);
+      setGitNotice(null);
+      const taskId = `git-${op}-${Date.now()}`;
+      beginTask(taskId, prune ? 'Git: fetch --prune' : 'Git: fetch');
+      let ok = false;
+      let msg = '';
+      try {
+        const res = await window.ideApi.gitFetch(root, prune);
+        ok = res.ok;
+        msg = res.message;
+        setGitNotice({ ok: res.ok, text: res.message });
+        addLog(res.ok ? 'info' : 'error', res.message);
+        await refreshGitStatus();
+      } catch (err) {
+        msg = String(err);
+        setGitNotice({ ok: false, text: msg });
+      } finally {
+        setGitRemoteBusy(null);
+        endTask(taskId, ok, msg || 'Git: fetch');
+      }
+    },
+    [addLog, beginTask, endTask, gitRemoteBusy, refreshGitStatus]
+  );
+
+  const handleGitPull = useCallback(
+    async (rebase: boolean): Promise<void> => {
+      const root = projectRef.current?.rootPath;
+      if (!root || gitRemoteBusy) return;
+      const op = rebase ? 'pull-rebase' : 'pull';
+      setGitRemoteBusy(op);
+      setGitNotice(null);
+      suppressAgentTrackingUntilRef.current = Date.now() + 60000;
+      const taskId = `git-${op}-${Date.now()}`;
+      beginTask(taskId, rebase ? 'Git: pull --rebase' : 'Git: pull');
+      let ok = false;
+      let msg = '';
+      try {
+        const res = await window.ideApi.gitPull(root, rebase);
+        ok = res.ok;
+        msg = res.message;
+        suppressAgentTrackingUntilRef.current = Date.now() + 1500;
+        setGitNotice({ ok: res.ok, text: res.message });
+        addLog(res.ok ? 'info' : 'error', res.message);
+        if (res.ok) {
+          setAgentChanges([]);
+          await reloadOpenTabsAfterGitSync();
+          void loadProjectPath(root);
+        }
+        await refreshGitStatus();
+      } catch (err) {
+        msg = String(err);
+        setGitNotice({ ok: false, text: msg });
+      } finally {
+        suppressAgentTrackingUntilRef.current = Date.now() + 1500;
+        setGitRemoteBusy(null);
+        endTask(taskId, ok, msg || 'Git: pull');
+      }
+    },
+    [addLog, beginTask, endTask, gitRemoteBusy, loadProjectPath, refreshGitStatus, reloadOpenTabsAfterGitSync]
+  );
+
+  const handleGitPush = useCallback(
+    async (forceMode: 'none' | 'force' | 'force-with-lease'): Promise<void> => {
+      const root = projectRef.current?.rootPath;
+      if (!root || gitRemoteBusy) return;
+      const op = forceMode === 'none' ? 'push' : 'force-push';
+      setGitRemoteBusy(op);
+      setGitNotice(null);
+      const taskId = `git-${op}-${Date.now()}`;
+      beginTask(
+        taskId,
+        forceMode === 'force'
+          ? 'Git: push -f'
+          : forceMode === 'force-with-lease'
+            ? 'Git: push --force-with-lease'
+            : 'Git: push'
+      );
+      let ok = false;
+      let msg = '';
+      try {
+        const res = await window.ideApi.gitPush(root, forceMode);
+        ok = res.ok;
+        msg = res.message;
+        setGitNotice({ ok: res.ok, text: res.message });
+        addLog(res.ok ? 'info' : 'error', res.message);
+        await refreshGitStatus();
+      } catch (err) {
+        msg = String(err);
+        setGitNotice({ ok: false, text: msg });
+      } finally {
+        setGitRemoteBusy(null);
+        endTask(taskId, ok, msg || 'Git: push');
+      }
+    },
+    [addLog, beginTask, endTask, gitRemoteBusy, refreshGitStatus]
+  );
+
+  const handleGitSetRemote = useCallback(
+    async (url: string): Promise<boolean> => {
+      const root = projectRef.current?.rootPath;
+      if (!root) return false;
+      setGitNotice(null);
+      try {
+        const res = await window.ideApi.gitSetRemote(root, url);
+        setGitNotice({ ok: res.ok, text: res.message });
+        addLog(res.ok ? 'info' : 'error', res.message);
+        await refreshGitStatus();
+        return res.ok;
+      } catch (err) {
+        setGitNotice({ ok: false, text: String(err) });
+        return false;
+      }
+    },
+    [addLog, refreshGitStatus]
+  );
+
+  const handleGitSaveCredentials = useCallback(
+    async (remoteUrl: string, username: string, password: string): Promise<{ ok: boolean; message: string }> => {
+      const root = projectRef.current?.rootPath;
+      if (!root) return { ok: false, message: 'Проект не открыт.' };
+      try {
+        const res = await window.ideApi.gitSaveCredentials(root, remoteUrl, username, password);
+        setGitNotice({ ok: res.ok, text: res.message });
+        addLog(res.ok ? 'info' : 'error', res.message);
+        if (res.ok) {
+          void window.ideApi.gitGetAccount(root).then(setGitAccount).catch(() => undefined);
+        }
+        return res;
+      } catch (err) {
+        const msg = String(err);
+        setGitNotice({ ok: false, text: msg });
+        return { ok: false, message: msg };
+      }
+    },
+    [addLog]
+  );
+
+  const handleGitEraseCredentials = useCallback(
+    async (remoteUrl: string): Promise<{ ok: boolean; message: string }> => {
+      const root = projectRef.current?.rootPath;
+      if (!root) return { ok: false, message: 'Проект не открыт.' };
+      try {
+        const res = await window.ideApi.gitEraseCredentials(root, remoteUrl);
+        setGitNotice({ ok: res.ok, text: res.message });
+        addLog(res.ok ? 'info' : 'error', res.message);
+        if (res.ok) {
+          void window.ideApi.gitGetAccount(root).then(setGitAccount).catch(() => undefined);
+        }
+        return res;
+      } catch (err) {
+        const msg = String(err);
+        setGitNotice({ ok: false, text: msg });
+        return { ok: false, message: msg };
+      }
+    },
+    [addLog]
+  );
+
+  const refreshGitAccount = useCallback(async () => {
+    try {
+      const acc = await window.ideApi.gitGetAccount(projectRef.current?.rootPath ?? null);
+      setGitAccount(acc);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshGitAccount();
+  }, [project?.rootPath, refreshGitAccount]);
+
+  const treeChangedFiles = useMemo(() => {
+    const byNorm = new Map<string, { absPath: string; status: 'M' | 'A' | 'D' | 'R' | 'U' }>();
+    for (const c of gitStatus?.changes ?? []) {
+      byNorm.set(c.absPath.replace(/\\/g, '/').toLowerCase(), {
+        absPath: c.absPath,
+        status: c.status,
+      });
+    }
+    for (const ac of agentChanges) {
+      const k = ac.filePath.replace(/\\/g, '/').toLowerCase();
+      if (!byNorm.has(k)) {
+        byNorm.set(k, { absPath: ac.filePath, status: 'M' });
+      }
+    }
+    return [...byNorm.values()];
+  }, [gitStatus?.changes, agentChanges]);
+
+  const handleSaveGitAccount = useCallback(
+    async (payload: {
+      userName?: string;
+      userEmail?: string;
+      host?: string;
+      login?: string;
+      token?: string;
+    }) => {
+      const res = await window.ideApi.gitSaveAccount(projectRef.current?.rootPath ?? null, payload);
+      if (res.account) setGitAccount(res.account);
+      else void refreshGitAccount();
+      addLog(res.ok ? 'info' : 'error', res.message);
+      return res;
+    },
+    [addLog, refreshGitAccount]
+  );
+
+  const handleSignOutGitAccount = useCallback(
+    async (host: string) => {
+      const res = await window.ideApi.gitSignOutAccount(projectRef.current?.rootPath ?? null, host);
+      if (res.account) setGitAccount(res.account);
+      else void refreshGitAccount();
+      addLog(res.ok ? 'info' : 'error', res.message);
+      return res;
+    },
+    [addLog, refreshGitAccount]
+  );
 
   const handleGitInit = useCallback(async () => {
     const root = projectRef.current?.rootPath;
@@ -5489,10 +6367,10 @@ function parseExcludedDirs(raw?: string): string[] {
     await refreshGitStatus();
   }, [addLog, refreshGitStatus]);
 
-  const handleOpenGitConsole = useCallback(async () => {
+  const handleOpenGitConsole = useCallback(async (shell: "powershell" | "cmd" | "bash") => {
     const root = projectRef.current?.rootPath;
     if (!root) return;
-    const res = await window.ideApi.openTerminalInFolder(root);
+    const res = await window.ideApi.openTerminalInFolder(root, shell);
     if (!res.ok && res.message) {
       addLog('error', `Не удалось открыть консоль: ${res.message}`);
     }
@@ -5544,8 +6422,9 @@ function parseExcludedDirs(raw?: string): string[] {
   const handleOpenWorkingDiff = useCallback(async (file: GitChangedFile) => {
     const root = projectRef.current?.rootPath;
     if (!root) return;
-    const diff = await window.ideApi.gitGetWorkingDiff(root, file.relPath);
-    const id = `diff:work:${file.relPath}`;
+    const mode = file.staged ? 'staged' : 'unstaged';
+    const diff = await window.ideApi.gitGetWorkingDiff(root, file.relPath, mode);
+    const id = `diff:work:${mode}:${file.relPath}`;
     const shortName = file.relPath.split('/').pop() || file.relPath;
     setTabs((prev) => {
       const exists = prev.find((t) => t.id === id);
@@ -5555,7 +6434,7 @@ function parseExcludedDirs(raw?: string): string[] {
         {
           id,
           kind: 'diff',
-          title: `Diff: ${shortName}`,
+          title: `${file.staged ? "Индекс" : "Diff"}: ${shortName}`,
           subtitle: file.relPath,
           filePath: file.absPath,
           content: '',
@@ -5933,9 +6812,75 @@ function parseExcludedDirs(raw?: string): string[] {
           </div>
         </div>
       )}
-      {switchingBranch && (
-        <div className="modal-backdrop list-backdrop" role="status">
-          <div className="modal-card modal-header">Обновление ветки Git…</div>
+      {branchSwitchPrompt && (
+        <div className="modal-backdrop" onClick={() => setBranchSwitchPrompt(null)}>
+          <div className="settings-modal" style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
+            <div className="settings-head">
+              <span>Незафиксированные изменения перед переключением ветки</span>
+            </div>
+            <div className="settings-body" style={{ gap: 10 }}>
+              <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.45 }}>
+                На ветке <strong>{branchSwitchPrompt.currentBranch}</strong> есть изменённые файлы (
+                {branchSwitchPrompt.changedCount}). Выберите действие перед переходом на{' '}
+                <strong>{branchSwitchPrompt.targetBranch}</strong>:
+              </p>
+              <div className="settings-row">
+                <label>Имя Stash (если оставить пустым — имя ветки + дата и время)</label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={branchSwitchPrompt.stashName}
+                  onChange={(e) =>
+                    setBranchSwitchPrompt((prev) => (prev ? { ...prev, stashName: e.target.value } : null))
+                  }
+                  placeholder={`${branchSwitchPrompt.currentBranch} (текущая дата и время)`}
+                />
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                <button
+                  type="button"
+                  className="btn-primary-sm"
+                  style={{ justifyContent: 'center', padding: '7px 12px' }}
+                  onClick={() => {
+                    const p = branchSwitchPrompt;
+                    setBranchSwitchPrompt(null);
+                    void executeBranchSwitch(p.targetBranch, false, 'stash', p.stashName);
+                  }}
+                >
+                  Положить в Stash и переключиться
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary-sm"
+                  style={{ justifyContent: 'center', padding: '7px 12px' }}
+                  onClick={() => {
+                    const p = branchSwitchPrompt;
+                    setBranchSwitchPrompt(null);
+                    void executeBranchSwitch(p.targetBranch, false, 'discard');
+                  }}
+                >
+                  Сбросить изменения и переключиться
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary-sm"
+                  style={{ justifyContent: 'center', padding: '7px 12px' }}
+                  onClick={() => {
+                    const p = branchSwitchPrompt;
+                    setBranchSwitchPrompt(null);
+                    void executeBranchSwitch(p.targetBranch, false, 'none');
+                  }}
+                >
+                  Переключиться без сброса (оставить правки)
+                </button>
+              </div>
+            </div>
+            <div className="settings-foot">
+              <button type="button" className="btn-secondary-sm" onClick={() => setBranchSwitchPrompt(null)}>
+                Отмена
+              </button>
+            </div>
+          </div>
         </div>
       )}
       <div className="top-menubar">
@@ -6331,7 +7276,7 @@ function parseExcludedDirs(raw?: string): string[] {
                     onClick={() => {
                       if (!activeDebugFrame?.filePath) return;
                       setDebugMenuOpen(false);
-                      void navigateToDebugLocation(
+                      void navigateToModule(
                         activeDebugFrame.filePath,
                         activeDebugFrame.line,
                         activeDebugFrame.moduleName
@@ -6659,11 +7604,45 @@ function parseExcludedDirs(raw?: string): string[] {
           >
             <Puzzle size={17} strokeWidth={1.8} />
           </button>
+
+          <div className="act-bar-bottom">
+            <button
+              className="act-account-btn"
+              onClick={() => {
+                setSettingsInitialSection('gitAccount');
+                setSettingsOpen(true);
+              }}
+              data-tip={
+                gitAccount?.userName || gitAccount?.login
+                  ? `Аккаунт Git: ${gitAccount.userName || gitAccount.login}${
+                      gitAccount.userEmail ? ` (${gitAccount.userEmail})` : ''
+                    }`
+                  : 'Войти в аккаунт Git'
+              }
+              aria-label="Аккаунт Git"
+            >
+              <span
+                className={`act-account-avatar ${
+                  gitAccount?.avatarUrl ? 'has-img' : gitAccount?.authenticated ? 'is-auth' : ''
+                }`}
+              >
+                {gitAccount?.avatarUrl ? (
+                  <img src={gitAccount.avatarUrl} alt="" />
+                ) : getAccountInitials(gitAccount?.userName, gitAccount?.login) ? (
+                  <span>{getAccountInitials(gitAccount?.userName, gitAccount?.login)}</span>
+                ) : (
+                  <User size={15} strokeWidth={1.8} />
+                )}
+              </span>
+              {gitAccount?.authenticated && <span className="act-account-dot" />}
+            </button>
+          </div>
         </div>
 
         <div className="left-sidebar" style={{ width: leftWidth }}>
           {leftActivity === 'tree' ? (
             <ConfigurationTree
+              reveal={treeRequest}
               project={project}
               categoriesBySet={categoriesBySet}
               detailsCache={detailsCache}
@@ -6696,6 +7675,8 @@ function parseExcludedDirs(raw?: string): string[] {
               onBorrowObjectToExtension={handleBorrowObjectToExtension}
               onRemoveSourceSetFromTree={handleRemoveExtensionFromTree}
               onPackExternalEpfErf={handlePackExternalEpfErf}
+              changedFiles={treeChangedFiles}
+              onRefreshGit={refreshGitStatus}
               onRunSourceSetExtAction={(ss, action, forcePickDir) => {
                 handleRunExtensionAction(
                   {
@@ -6722,7 +7703,9 @@ function parseExcludedDirs(raw?: string): string[] {
             <GitPanel
               rootPath={project?.rootPath ?? null}
               status={gitStatus}
-              loading={gitLoading || switchingBranch || indexing}
+              loading={gitLoading}
+              switchingBranch={switchingBranch}
+              remoteBusy={gitRemoteBusy}
               notice={gitNotice}
               agentChanges={agentChanges}
               onRefresh={refreshGitStatus}
@@ -6732,10 +7715,29 @@ function parseExcludedDirs(raw?: string): string[] {
               onUnstageFile={handleGitUnstage}
               onDiscardFile={handleGitDiscard}
               onDiscardAll={handleGitDiscardAll}
+              onStashPush={handleGitStashPush}
+              onStashApply={handleGitStashApply}
+              onStashDrop={handleGitStashDrop}
+              onFetch={handleGitFetch}
+              onPull={handleGitPull}
+              onPush={handleGitPush}
+              onSetRemote={handleGitSetRemote}
+              onSaveCredentials={handleGitSaveCredentials}
+              onEraseCredentials={handleGitEraseCredentials}
               onOpenConsole={handleOpenGitConsole}
               onPartialLoadToDb={() => void handlePartialLoadChangedFiles()}
               onCommit={handleGitCommit}
               onOpenWorkingDiff={handleOpenWorkingDiff}
+              onEditFile={file => {
+                const obj = objectForFile(file.absPath);
+                const name = file.relPath.split(/[\\/]/).pop() || file.relPath;
+                if (obj) revealObject(obj, file.absPath);
+                if (/\.bsl$/i.test(name)) {
+                  void navigateToModule(file.absPath, 1, obj?.name || name);
+                } else {
+                  void openTextFile(file.absPath, name, obj?.isLocked);
+                }
+              }}
               onOpenCommitFileDiff={handleOpenCommitFileDiff}
               onRestoreCommitFile={handleRestoreCommitFile}
               onOpenAgentDiff={handleOpenAgentDiff}
@@ -6813,13 +7815,7 @@ function parseExcludedDirs(raw?: string): string[] {
                     key={`${m.filePath}_${m.line}_${idx}`}
                     className="code-match-item"
                     onClick={() =>
-                      openBslFile(
-                        m.filePath,
-                        m.relativePath.split(/[\\/]/).slice(-3).join('/'),
-                        m.relativePath,
-                        false,
-                        m.line
-                      )
+                      navigateToModule(m.filePath, m.line)
                     }
                   >
                     <div className="code-match-file">
@@ -6989,6 +7985,7 @@ function parseExcludedDirs(raw?: string): string[] {
                         {tab.title}
                         {dirty && <span className="dirty-dot">●</span>}
                       </span>
+                      {revealButton(tab)}
                       <button className="tab-close" onClick={(e) => closeTab(tab.id, e)}>
                         <X size={12} />
                       </button>
@@ -7309,6 +8306,7 @@ function parseExcludedDirs(raw?: string): string[] {
               />
             ) : (
               <BslEditorPane
+                filePath={activeTab.filePath}
                 value={activeTab.content}
                 language={activeTab.kind === 'bsl' ? 'bsl' : textLanguage(activeTab.filePath)}
                 themeMode={themeMode}
@@ -7543,6 +8541,7 @@ function parseExcludedDirs(raw?: string): string[] {
                             {tab.title}
                             {dirty && <span className="dirty-dot">●</span>}
                           </span>
+                          {revealButton(tab)}
                           <button className="tab-close" onClick={(e) => closeTabInSplit(tab.id, e)}>
                             <X size={12} />
                           </button>
@@ -7573,6 +8572,8 @@ function parseExcludedDirs(raw?: string): string[] {
                       />
                     ) : splitTab.kind === 'bsl' || splitTab.kind === 'text' ? (
                       <BslEditorPane
+                        filePath={splitTab.filePath}
+                        problems={splitTab.kind === 'bsl' ? parseBslStructure(splitTab.content).problems : undefined}
                         value={splitTab.content}
                         language={splitTab.kind === 'bsl' ? 'bsl' : textLanguage(splitTab.filePath)}
                         themeMode={themeMode}
@@ -7736,6 +8737,10 @@ function parseExcludedDirs(raw?: string): string[] {
                   );
                 })()}
                 <div className="bottom-panel-actions">
+                  {bottomTab === 'logs' && (
+                    <button type="button" className="status-btn" disabled={!logs.length}
+                      title="Очистить служебные сообщения на экране" onClick={() => setLogs([])}>Очистить</button>
+                  )}
                   <button
                     type="button"
                     className="status-btn"
@@ -7792,29 +8797,90 @@ function parseExcludedDirs(raw?: string): string[] {
               <div className="bottom-panel-body">
                 {bottomTab === 'problems' && (
                   <div className="bottom-list">
-                    {bslAnalysis.problems.map((p, i) => (
+                    {activeTab && (activeTab.kind === 'bsl' || (activeTab.kind === 'form' && activeTab.modulePath)) && (
                       <div
-                        key={`active_${i}`}
-                        className="bottom-row clickable"
-                        onClick={() =>
-                          activeTab &&
-                          setTabs((prev) =>
-                            prev.map((t) =>
-                              t.id === activeTab.id
-                                ? { ...t, scrollToLine: p.line + Math.random() * 0.0001 }
-                                : t
-                            )
-                          )
-                        }
+                        className="bottom-row"
+                        style={{
+                          justifyContent: 'space-between',
+                          borderBottom: '1px solid var(--border)',
+                          paddingBottom: 5,
+                          marginBottom: 4,
+                        }}
                       >
-                        <AlertTriangle
-                          size={13}
-                          className={p.severity === 'error' ? 'accent-red' : 'accent-yellow'}
-                        />
-                        <span>{p.message}</span>
-                        <span className="muted-inline">Текущий модуль • Стр. {p.line}</span>
+                        <span className="muted-inline" style={{ fontSize: 11.5 }}>
+                          <strong>NexoLint</strong> • {bslAnalysis.problems.length} замечаний •{' '}
+                          {bslAnalysis.elapsedMs.toFixed(1)} мс (быстрые исправления: Ctrl+.)
+                        </span>
+                        {bslAnalysis.problems.some((p) => p.fixes?.some((f) => f.isPreferred)) &&
+                          !(activeTab.isLocked && !activeTab.editUnlocked) && (
+                            <button
+                              type="button"
+                              className="btn-secondary-sm"
+                              style={{ fontSize: 11, padding: '2px 8px' }}
+                              onClick={handleApplyAllPreferredFixes}
+                            >
+                              <Wrench size={11} /> Исправить всё (
+                              {bslAnalysis.problems.filter((p) => p.fixes?.some((f) => f.isPreferred)).length})
+                            </button>
+                          )}
                       </div>
-                    ))}
+                    )}
+                    {bslAnalysis.problems.map((p, i) => {
+                      const preferredFix = p.fixes?.find((f) => f.isPreferred) ?? p.fixes?.[0];
+                      return (
+                        <div
+                          key={`active_${i}`}
+                          className="bottom-row clickable"
+                          onClick={() =>
+                            activeTab &&
+                            setTabs((prev) =>
+                              prev.map((t) =>
+                                t.id === activeTab.id
+                                  ? { ...t, scrollToLine: p.line + Math.random() * 0.0001 }
+                                  : t
+                              )
+                            )
+                          }
+                        >
+                          <AlertTriangle
+                            size={13}
+                            className={p.severity === 'error' ? 'accent-red' : 'accent-yellow'}
+                          />
+                          {p.code && (
+                            <span
+                              style={{
+                                fontFamily: 'Consolas, monospace',
+                                fontSize: 10.5,
+                                padding: '0 4px',
+                                borderRadius: 3,
+                                background: 'var(--bg-panel)',
+                                border: '1px solid var(--border)',
+                                color: 'var(--text-muted)',
+                                flexShrink: 0,
+                              }}
+                            >
+                              {p.code}
+                            </span>
+                          )}
+                          <span style={{ flex: 1 }}>{p.message}</span>
+                          {preferredFix && activeTab && !(activeTab.isLocked && !activeTab.editUnlocked) && (
+                            <button
+                              type="button"
+                              className="btn-secondary-sm"
+                              style={{ fontSize: 10.5, padding: '1px 7px', flexShrink: 0 }}
+                              title={preferredFix.title}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleApplyQuickFix(preferredFix);
+                              }}
+                            >
+                              <Wrench size={10} /> Исправить
+                            </button>
+                          )}
+                          <span className="muted-inline">Стр. {p.line}:{p.column}</span>
+                        </div>
+                      );
+                    })}
                     {folderDiagnostics.map((d, i) => (
                       <div
                         key={`lint_${i}`}
@@ -7833,6 +8899,22 @@ function parseExcludedDirs(raw?: string): string[] {
                           size={13}
                           className={d.severity === 'error' ? 'accent-red' : 'accent-yellow'}
                         />
+                        {d.code && (
+                          <span
+                            style={{
+                              fontFamily: 'Consolas, monospace',
+                              fontSize: 10.5,
+                              padding: '0 4px',
+                              borderRadius: 3,
+                              background: 'var(--bg-panel)',
+                              border: '1px solid var(--border)',
+                              color: 'var(--text-muted)',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {d.code}
+                          </span>
+                        )}
                         <span>{d.message}</span>
                         <span className="muted-inline">
                           {d.relativePath}:{d.line}
@@ -7840,7 +8922,7 @@ function parseExcludedDirs(raw?: string): string[] {
                       </div>
                     ))}
                     {totalProblemsCount === 0 && (
-                      <div className="muted-inline">Ошибок BSL не обнаружено.</div>
+                      <div className="muted-inline">NexoLint: ошибок BSL не обнаружено.</div>
                     )}
                   </div>
                 )}
@@ -7895,13 +8977,7 @@ function parseExcludedDirs(raw?: string): string[] {
                         key={i}
                         className="bottom-row clickable"
                         onClick={() =>
-                          openBslFile(
-                            m.filePath,
-                            m.relativePath.split(/[\\/]/).slice(-3).join('/'),
-                            m.relativePath,
-                            false,
-                            m.line
-                          )
+                          navigateToModule(m.filePath, m.line)
                         }
                       >
                         <Code2 size={12} className="accent-blue" />
@@ -8091,21 +9167,34 @@ function parseExcludedDirs(raw?: string): string[] {
 
       <div className="status-bar">
         <div className="status-left">
-          <span>{project?.sourceSets[0]?.configSynonym || 'Нет проекта'}</span>
+          <span
+            className="status-item status-truncate"
+            title={project?.sourceSets[0]?.configSynonym || 'Нет проекта'}
+          >
+            {project?.sourceSets[0]?.configSynonym || 'Нет проекта'}
+          </span>
           {(gitStatus?.branch || project?.gitBranch) && (
-            <span className="status-item">
+            <span className="status-item" title={`Ветка Git: ${gitStatus?.branch || project?.gitBranch}`}>
               <GitBranch size={12} /> {gitStatus?.branch || project?.gitBranch}
             </span>
           )}
           <span className="status-item">Объектов: {allObjects.length}</span>
-          {oneCSettings.autoLoadToDbBeforeRun && Object.keys(dirtyExtensions).length > 0 && (
-            <span
-              className="status-item accent-green"
-              title={`При запуске 1С будут обновлены расширения: ${Object.values(dirtyExtensions).map((e) => e.name).join(', ')}`}
-            >
-              К загрузке в 1С: {Object.values(dirtyExtensions).map((e) => e.name).join(', ')}
-            </span>
-          )}
+          {oneCSettings.autoLoadToDbBeforeRun && Object.keys(dirtyExtensions).length > 0 && (() => {
+            const names = Object.values(dirtyExtensions).map((e) => e.name);
+            const label =
+              names.length === 1
+                ? `К загрузке в 1С: ${names[0]}`
+                : `К загрузке в 1С: ${names.length} расш.`;
+            return (
+              <span
+                className="status-item status-truncate status-dirty-ext accent-green"
+                onMouseEnter={(e) => setDirtyExtPopoverX(e.currentTarget.getBoundingClientRect().left)}
+                onMouseLeave={() => setDirtyExtPopoverX(null)}
+              >
+                {label}
+              </span>
+            );
+          })()}
           {oneCSettings.autoBuildCfeOnSave && oneCSettings.cfeOutputPath && (
             <span className="status-item accent-green">Авто-.cfe: ВКЛ</span>
           )}
@@ -8113,12 +9202,31 @@ function parseExcludedDirs(raw?: string): string[] {
         <div className="status-right">
           {activeTab && (
             <>
-              <span>
+              <span className="status-item">
                 Стр {cursorPos.line}, Кол {cursorPos.column}
               </span>
-              <span>{activeTab.hasBom ? 'UTF-8 BOM' : 'UTF-8'}</span>
+              <span className="status-item">{activeTab.hasBom ? 'UTF-8 BOM' : 'UTF-8'}</span>
             </>
           )}
+          <button
+            className="status-btn status-mcp-btn"
+            onClick={() => {
+              setSettingsInitialSection('mcp');
+              setSettingsOpen(true);
+            }}
+            title={
+              mcpStatus?.running
+                ? `MCP-сервер запущен: ${mcpStatus.url} (вызовов: ${mcpStatus.toolCallsCount}). Нажмите для настроек и копирования конфига.`
+                : mcpStatus?.error
+                  ? `Ошибка MCP-сервера: ${mcpStatus.error}`
+                  : 'MCP-сервер остановлен. Нажмите, чтобы включить.'
+            }
+          >
+            <span
+              className={`status-mcp-dot ${mcpStatus?.running ? 'on' : mcpStatus?.error ? 'err' : ''}`}
+            />
+            MCP{mcpStatus?.running ? ` :${mcpStatus.port}` : ''}
+          </button>
           <button className="status-btn" onClick={() => setBottomOpen((o) => !o)}>
             Консоль ({logs.length})
           </button>
@@ -8134,6 +9242,23 @@ function parseExcludedDirs(raw?: string): string[] {
           )}
         </div>
       </div>
+
+      {dirtyExtPopoverX !== null && Object.keys(dirtyExtensions).length > 0 && (
+        <div
+          className="status-dirty-popover"
+          style={{ left: Math.max(8, Math.min(dirtyExtPopoverX, window.innerWidth - 280)) }}
+        >
+          <div className="status-dirty-popover-title">К загрузке в 1С при запуске:</div>
+          <ul className="status-dirty-popover-list">
+            {Object.values(dirtyExtensions).map((ext) => (
+              <li key={ext.name}>
+                <span className="status-mcp-dot on" />
+                <span>{ext.name}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <QuickSearchModal
         open={quickSearchOpen}
@@ -8155,7 +9280,19 @@ function parseExcludedDirs(raw?: string): string[] {
         open={settingsOpen}
         settings={oneCSettings}
         extensions={extensionsList}
-        onClose={() => setSettingsOpen(false)}
+        mcpStatus={mcpStatus}
+        initialSection={settingsInitialSection}
+        themeMode={themeMode}
+        onChangeTheme={setThemeMode}
+        appVersion={appVersion}
+        projectName={project?.rootPath?.split(/[\\/]/).pop()}
+        gitAccount={gitAccount}
+        onSaveGitAccount={handleSaveGitAccount}
+        onSignOutGitAccount={handleSignOutGitAccount}
+        onClose={() => {
+          setSettingsOpen(false);
+          setSettingsInitialSection('default');
+        }}
         onSave={(next) => {
           const prevExcluded = (oneCSettings.excludedDirs ?? '').trim();
           const nextExcluded = (next.excludedDirs ?? '').trim();

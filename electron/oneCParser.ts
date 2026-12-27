@@ -292,11 +292,13 @@ async function parseConfigHeader(absPath: string): Promise<{
   const extDir = path.join(absPath, 'Ext');
   const files = new Set(await fsp.readdir(extDir).catch(() => [] as string[]));
   const rootModules = [
-    ['ManagedApplicationModule.bsl', 'модуль приложения'],
-    ['OrdinaryApplicationModule.bsl', 'модуль обычного приложения'],
-    ['SessionModule.bsl', 'модуль сеанса'],
-    ['ExternalConnectionModule.bsl', 'модуль внешнего соединения'],
-  ].filter(([file]) => files.has(file)).map(([file, label]) => ({ label, path: path.join(extDir, file) }));
+    ['ManagedApplicationModule.bsl', 'модуль приложения', true],
+    ['SessionModule.bsl', 'модуль сеанса', true],
+    ['ExternalConnectionModule.bsl', 'модуль внешнего соединения', true],
+    ['OrdinaryApplicationModule.bsl', 'модуль обычного приложения', false],
+  ]
+    .filter(([file, , alwaysShow]) => files.has(file as string) || (Boolean(alwaysShow) && !isSupportLocked))
+    .map(([file, label]) => ({ label: label as string, path: path.join(extDir, file as string) }));
   return { configName, configSynonym, vendor, version, isSupportLocked, isExtension, rootModules };
 }
 

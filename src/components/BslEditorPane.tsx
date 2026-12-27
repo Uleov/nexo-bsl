@@ -10,6 +10,49 @@ import { BslProblem, DebugBreakpoint } from '../types';
 
 ensureBslLanguageRegistered();
 
+// NexoLint Monaco CodeActionProvider (Ctrl+. / 💡 Quick Fix)
+const nexoLintModelProblems = new Map<string, BslProblem[]>();
+let nexoLintProviderRegistered = false;
+
+function ensureNexoLintCodeActionProvider() {
+  if (nexoLintProviderRegistered) return;
+  nexoLintProviderRegistered = true;
+  monaco.languages.registerCodeActionProvider('bsl', {
+    provideCodeActions(model, range) {
+      const list = nexoLintModelProblems.get(model.uri.toString());
+      if (!list || list.length === 0) return { actions: [], dispose: () => {} };
+
+      const actions: monaco.languages.CodeAction[] = [];
+      for (const prob of list) {
+        if (!prob.fixes || prob.fixes.length === 0) continue;
+        const pEndLine = prob.endLine ?? prob.line;
+        if (pEndLine < range.startLineNumber || prob.line > range.endLineNumber) continue;
+
+        for (const fix of prob.fixes) {
+          actions.push({
+            title: `NexoLint: ${fix.title}`,
+            kind: 'quickfix',
+            isPreferred: Boolean(fix.isPreferred),
+            edit: {
+              edits: fix.edits.map((e) => ({
+                resource: model.uri,
+                versionId: model.getVersionId(),
+                textEdit: {
+                  range: new monaco.Range(e.startLine, e.startColumn, e.endLine, e.endColumn),
+                  text: e.newText,
+                },
+              })),
+            },
+          });
+        }
+      }
+      return { actions, dispose: () => {} };
+    },
+  });
+}
+
+ensureNexoLintCodeActionProvider();
+
 export interface EnclosingBslMethod {
   name: string;
   kind: 'procedure' | 'function';
@@ -96,6 +139,7 @@ export interface QueryBuilderOpenRequest {
 }
 
 interface BslEditorPaneProps {
+  filePath?: string;
   value: string;
   language?: string;
   themeMode: 'dark' | 'light';
@@ -142,6 +186,7 @@ interface BslEditorPaneProps {
 
 export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
   value,
+  filePath,
   language = 'bsl',
   themeMode,
   readOnly,
@@ -491,8 +536,15 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
       if (pos) onRunToCursorRef.current?.(pos.lineNumber);
     });
 
+    let cursorTimer: number | null = null;
     editor.onDidChangeCursorPosition((e) => {
-      onCursorChange?.(e.position.lineNumber, e.position.column);
+      if (cursorTimer !== null) window.clearTimeout(cursorTimer);
+      const line = e.position.lineNumber;
+      const col = e.position.column;
+      cursorTimer = window.setTimeout(() => {
+        cursorTimer = null;
+        onCursorChange?.(line, col);
+      }, 80);
     });
 
     // Left click in glyph margin toggles breakpoint; Ctrl + Left Click opens symbol docs
@@ -687,7 +739,7 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
     editor.revealLineInCenter(line);
     editor.setPosition({ lineNumber: line, column: 1 });
     editor.focus();
-  }, [scrollToLine]);
+  }, [scrollToLine, filePath]);
 
   useEffect(() => {
     const editor = editorRef.current;
@@ -695,24 +747,40 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
     const model = editor.getModel();
     if (!model) return;
     if (language !== 'bsl') {
+      nexoLintModelProblems.delete(model.uri.toString());
+      monaco.editor.setModelMarkers(model, 'NexoLint', []);
       monaco.editor.setModelMarkers(model, 'bsl-structure', []);
       return;
     }
-    const markers: monaco.editor.IMarkerData[] = problems.map((p) => ({
-      startLineNumber: p.line,
-      startColumn: p.column,
-      endLineNumber: p.line,
-      endColumn: 120,
-      message: p.message,
-      severity:
-        p.severity === 'error'
-          ? monaco.MarkerSeverity.Error
-          : p.severity === 'warning'
-            ? monaco.MarkerSeverity.Warning
-            : monaco.MarkerSeverity.Info,
-    }));
-    monaco.editor.setModelMarkers(model, 'bsl-structure', markers);
-  }, [problems, language, value]);
+    nexoLintModelProblems.set(model.uri.toString(), problems);
+    const markers: monaco.editor.IMarkerData[] = problems.map((p) => {
+      const maxCol = model.getLineMaxColumn(Math.min(Math.max(1, p.line), model.getLineCount()));
+      const endLine = Math.min(Math.max(p.line, p.endLine ?? p.line), model.getLineCount());
+      const endCol = p.endColumn ? Math.max(p.column + 1, p.endColumn) : maxCol;
+      return {
+        code: p.code,
+        source: p.source || 'NexoLint',
+        startLineNumber: p.line,
+        startColumn: p.column,
+        endLineNumber: endLine,
+        endColumn: endCol,
+        message: p.code ? `[${p.code}] ${p.message}` : p.message,
+        severity:
+          p.severity === 'error'
+            ? monaco.MarkerSeverity.Error
+            : p.severity === 'warning'
+              ? monaco.MarkerSeverity.Warning
+              : monaco.MarkerSeverity.Info,
+      };
+    });
+    monaco.editor.setModelMarkers(model, 'bsl-structure', []);
+    monaco.editor.setModelMarkers(model, 'NexoLint', markers);
+    return () => {
+      if (model.isDisposed()) {
+        nexoLintModelProblems.delete(model.uri.toString());
+      }
+    };
+  }, [problems, language, editorMountedSeq]);
 
   const lineDiff = useMemo(() => {
     if (diffBaseContent === null || diffBaseContent === undefined || diffBaseContent === value) {
@@ -942,6 +1010,7 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
         options={{
           readOnly,
           contextmenu: false,
+          lightbulb: { enabled: monaco.editor.ShowLightbulbIconMode.On },
           glyphMargin: language === 'bsl',
           padding: { top: 8, bottom: 16 },
           lineDecorationsWidth: 14,
@@ -992,6 +1061,41 @@ export const BslEditorPane: React.FC<BslEditorPaneProps> = ({
           style={{ left: ctxMenu.x, top: ctxMenu.y }}
           onMouseDown={(e) => e.stopPropagation()}
         >
+          {language === 'bsl' && !ctxMenu.isGutter && !readOnly && (() => {
+            const lineFixes = problems
+              .filter((p) => p.line <= ctxMenu.cursorLine && (p.endLine ?? p.line) >= ctxMenu.cursorLine && p.fixes && p.fixes.length > 0)
+              .flatMap((p) => p.fixes!);
+            if (lineFixes.length === 0) return null;
+            return (
+              <>
+                {lineFixes.slice(0, 4).map((fix, idx) => (
+                  <div
+                    key={`nlfix_${idx}`}
+                    className="onec-ctx-item"
+                    onClick={() => {
+                      const editor = editorRef.current;
+                      if (editor) {
+                        editor.executeEdits(
+                          'nexolint-quickfix',
+                          fix.edits.map((ed) => ({
+                            range: new monaco.Range(ed.startLine, ed.startColumn, ed.endLine, ed.endColumn),
+                            text: ed.newText,
+                            forceMoveMarkers: true,
+                          }))
+                        );
+                        editor.focus();
+                      }
+                      setCtxMenu(null);
+                    }}
+                  >
+                    <span>Исправить (NexoLint): {fix.title}</span>
+                    <span className="onec-ctx-kbd">Ctrl+.</span>
+                  </div>
+                ))}
+                <div className="onec-ctx-sep" />
+              </>
+            );
+          })()}
           {language === 'bsl' && ctxMenu.isGutter && (() => {
             const existingBp = breakpoints.find((b) => b.line === ctxMenu.cursorLine);
             return (

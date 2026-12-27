@@ -21,12 +21,22 @@ export interface GitCommitInfo {
   message: string;
 }
 
+export interface GitStashEntry {
+  index: number;
+  ref: string;
+  date: string;
+  message: string;
+}
+
 export interface GitStatusResult {
   branches?: string[];
   isRepo: boolean;
   branch: string;
   changes: GitChangedFile[];
   commits: GitCommitInfo[];
+  stashes?: GitStashEntry[];
+  hasRemote?: boolean;
+  remoteUrl?: string;
   error?: string;
 }
 
@@ -56,7 +66,7 @@ function runGitSpawn(cwd: string, args: string[]): Promise<{ code: number; stdou
     const child = spawn(
       'git',
       ['-c', 'core.longpaths=true', '-c', 'core.quotepath=false', '-c', 'core.safecrlf=false', '-c', 'gc.auto=0', ...args],
-      { cwd, windowsHide: true }
+      { cwd, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }
     );
     let stdout = '';
     let stderr = '';
@@ -143,8 +153,26 @@ function translateGitError(raw: string): string {
   if (low.includes('cannot lock ref') || low.includes('bad revision')) {
     return 'Не удалось прочитать указанный коммит или ветку Git.';
   }
-  if (low.includes('merge conflict') || low.includes('unmerged')) {
+  if (low.includes('merge conflict') || low.includes('unmerged') || low.includes('conflict (')) {
     return 'В репозитории есть неразрешённые конфликты слияния.';
+  }
+  if (low.includes('no configured push destination') || low.includes('does not appear to be a git repository') || low.includes('no remote')) {
+    return 'Удалённый репозиторий (remote) не настроен.';
+  }
+  if (low.includes('has no upstream branch') || low.includes('no tracking information')) {
+    return 'Для текущей ветки не задана связанная удалённая ветка (upstream). Выполните git push -u origin <ветка>.';
+  }
+  if (low.includes('authentication failed') || low.includes('could not read username') || low.includes('terminal prompts disabled')) {
+    return 'Ошибка авторизации на удалённом сервере Git. Настройте учетные данные (Git Credential Manager или SSH-ключ).';
+  }
+  if (low.includes('non-fast-forward') || low.includes('fetch first') || low.includes('rejected')) {
+    return 'Отправка отклонена удалённым сервером (ветка отстаёт). Выполните Pull или используйте Force Push.';
+  }
+  if (low.includes('stale info')) {
+    return 'Force Push (--force-with-lease) отклонён: на сервере появились новые коммиты. Сначала выполните Fetch.';
+  }
+  if (low.includes('could not resolve host') || low.includes('unable to access')) {
+    return `Нет соединения с удалённым сервером Git: ${text}`;
   }
 
   return text ? `Ошибка Git: ${text}` : 'Неизвестная ошибка Git.';
@@ -250,7 +278,44 @@ export async function gitGetStatus(rootPath: string): Promise<GitStatusResult> {
     // empty repo without commits yet
   }
 
-  return { isRepo: true, branch, branches, changes, commits };
+  const stashes: GitStashEntry[] = [];
+  try {
+    const stashOut = await runGit(repoRoot, [
+      'stash',
+      'list',
+      '--pretty=format:%ad%x1f%gs',
+      '--date=format:%d.%m.%Y %H:%M',
+    ]);
+    let idx = 0;
+    for (const row of stashOut.split(/\r?\n/).filter(Boolean)) {
+      const [date, message] = row.split('\x1f');
+      const ref = `stash@{${idx}}`;
+      stashes.push({
+        index: idx,
+        ref,
+        date: date || '',
+        message: message || ref,
+      });
+      idx++;
+    }
+  } catch {
+    // no stashes
+  }
+
+  let hasRemote = false;
+  let remoteUrl = '';
+  try {
+    const remotes = (await runGit(repoRoot, ['remote'])).trim().split(/\r?\n/).filter(Boolean);
+    hasRemote = remotes.length > 0;
+    if (hasRemote) {
+      const targetRemote = remotes.includes('origin') ? 'origin' : remotes[0];
+      remoteUrl = (await runGit(repoRoot, ['remote', 'get-url', targetRemote]).catch(() => '')).trim();
+    }
+  } catch {
+    hasRemote = false;
+  }
+
+  return { isRepo: true, branch, branches, changes, commits, stashes, hasRemote, remoteUrl };
 }
 
 export async function gitInitRepo(rootPath: string): Promise<{ ok: boolean; message: string }> {
@@ -337,16 +402,40 @@ export async function gitDiscardAll(rootPath: string): Promise<{ ok: boolean; me
   }
 }
 
-export function openGitConsole(rootPath: string): { ok: boolean; message?: string } {
+export async function openGitConsole(folder: string, shell = 'powershell'): Promise<{ ok: boolean; message?: string }> {
   try {
+    const rootPath = await resolveGitRoot(folder);
     if (process.platform === 'win32') {
-      const child = spawn('cmd.exe', ['/c', 'start', '""', '/D', rootPath, 'powershell.exe', '-NoExit'], {
-        cwd: rootPath,
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: false,
+      const system = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
+      let exe = path.join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      if (shell === 'cmd') exe = path.join(system, 'cmd.exe');
+      const args: string[] = [];
+      if (shell === 'bash') {
+        const paths = await execFileAsync(path.join(system, 'where.exe'), ['git.exe'], { windowsHide: true });
+        const gitRoots = paths.stdout.trim().split(/\r?\n/).map(git => path.resolve(path.dirname(git), '..'));
+        // MinGit ships Bash as usr/bin/sh.exe, without the standalone Git Bash launcher.
+        let found = false;
+        for (const root of gitRoots) {
+          for (const candidate of ['git-bash.exe', 'bin/bash.exe', 'usr/bin/bash.exe', 'usr/bin/sh.exe']) {
+            exe = path.join(root, candidate);
+            try { await fsp.access(exe); } catch { continue; }
+            if (candidate === 'git-bash.exe') args.push('--cd=' + rootPath);
+            else args.push('--login', '-i');
+            found = true;
+            break;
+          }
+          if (found) break;
+        }
+        if (!found) return { ok: false, message: 'Не удалось найти Git Bash. Установите Git для Windows.' };
+      }
+      await new Promise<void>((resolve, reject) => {
+        const child = spawn(exe, args, {
+          cwd: rootPath, detached: true, stdio: 'ignore', windowsHide: false,
+          env: shell === 'bash' ? { ...process.env, CHERE_INVOKING: '1' } : process.env,
+        });
+        child.once('error', reject);
+        child.once('spawn', () => { child.unref(); resolve(); });
       });
-      child.unref();
     } else if (process.platform === 'darwin') {
       const child = spawn('open', ['-a', 'Terminal', rootPath], { detached: true, stdio: 'ignore' });
       child.unref();
@@ -416,31 +505,26 @@ export async function gitCommitChanges(
   }
 }
 
-export async function gitGetWorkingDiff(rootPath: string, relPath: string): Promise<GitDiffResult> {
+export async function gitGetWorkingDiff(
+  rootPath: string, relPath: string, mode: 'staged' | 'unstaged' | 'project' = 'project'
+): Promise<GitDiffResult> {
   const repoRoot = await resolveGitRoot(rootPath);
-  const gitRel = relPath.replace(/\\/g, '/');
-  let original = '';
-  try {
-    original = await runGit(repoRoot, ['show', `HEAD:${gitRel}`]);
-  } catch {
-    original = '';
-  }
-
-  let modified = '';
-  try {
-    const buf = await fsp.readFile(path.resolve(repoRoot, relPath));
-    const hasBom = buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
-    modified = hasBom ? buf.subarray(3).toString('utf8') : buf.toString('utf8');
-  } catch {
-    modified = '';
-  }
-
+  // Watcher events use project-relative paths. Git status uses repository-relative paths.
+  const absolute = path.resolve(mode === 'project' ? rootPath : repoRoot, relPath);
+  const gitRel = path.relative(repoRoot, absolute).replace(/\\/g, '/');
+  const normalize = (text: string) => text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+  const readRevision = async (prefix: string) => {
+    try { return normalize(await runGit(repoRoot, ['show', prefix + ':' + gitRel])); }
+    catch { return ''; } // New or deleted path.
+  };
+  const original = await readRevision(mode === 'unstaged' ? '' : 'HEAD');
+  const modified = mode === 'staged'
+    ? await readRevision('')
+    : await fsp.readFile(absolute, 'utf8').then(normalize, () => '');
   return {
-    relPath: gitRel,
-    original: original.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'),
-    modified: modified.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'),
-    originalLabel: `HEAD: ${gitRel}`,
-    modifiedLabel: `Рабочая копия: ${gitRel}`,
+    relPath: gitRel, original, modified,
+    originalLabel: (mode === 'unstaged' ? 'Индекс: ' : 'HEAD: ') + gitRel,
+    modifiedLabel: (mode === 'staged' ? 'Индекс: ' : 'Рабочая копия: ') + gitRel,
   };
 }
 
@@ -507,28 +591,730 @@ export async function gitRestoreFileFromCommit(
   }
 }
 
+export function formatDefaultStashName(branch: string, now = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const d = `${pad(now.getDate())}.${pad(now.getMonth() + 1)}.${now.getFullYear()}`;
+  const t = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  const b = (branch || 'HEAD').trim();
+  return `${b} ${d} ${t}`;
+}
+
 export async function gitSwitchBranch(root: string, name: string, create: boolean) {
   if (!name || name.startsWith('-') || name.includes('\0') || name.startsWith('@{')) {
     return { ok: false, message: 'Недопустимое имя ветки.' };
   }
+  const repoRoot = await resolveGitRoot(root);
   try {
     if (create) {
-      await runGit(root, ['check-ref-format', '--branch', name]);
+      await runGit(repoRoot, ['check-ref-format', '--branch', name]);
     } else {
-      await runGit(root, ['show-ref', '--verify', '--quiet', 'refs/heads/' + name]);
+      await runGit(repoRoot, ['show-ref', '--verify', '--quiet', 'refs/heads/' + name]);
     }
   } catch {
     return { ok: false, message: create ? 'Недопустимое имя ветки.' : 'Локальная ветка не найдена. Обновите список.' };
   }
-  try {
-    await runGit(root, ['switch', '--no-guess', '--no-overwrite-ignore', ...(create ? ['-c'] : []), name], 120000);
+  await clearStaleIndexLock(repoRoot);
+  const res = await runGitSpawn(repoRoot, ['switch', '--no-guess', '--no-overwrite-ignore', ...(create ? ['-c'] : []), name]);
+  if (res.code === 0) {
     return { ok: true, message: create ? `Создана ветка «${name}»` : `Текущая ветка — ${name}` };
-  } catch (err) {
-    const text = (err as { stderr?: string }).stderr || String(err);
-    if (/already exists/i.test(text)) return { ok: false, message: 'Ветка с таким именем уже существует.' };
-    if (/would be overwritten/i.test(text)) {
-      return { ok: false, message: 'Переход отменён. Сначала сохраните конфликтующие изменения в коммите или переместите файлы.\n' + text };
+  }
+  const text = (res.stderr || res.stdout || '').trim();
+  if (/already exists/i.test(text)) return { ok: false, message: 'Ветка с таким именем уже существует.' };
+  if (/would be overwritten/i.test(text)) {
+    return { ok: false, message: 'Переход отменён. Сначала сохраните конфликтующие изменения в коммите или Stash.\n' + text };
+  }
+  return { ok: false, message: translateGitError(text) };
+}
+
+export async function gitStashPush(
+  rootPath: string,
+  customName?: string
+): Promise<{ ok: boolean; message: string }> {
+  try {
+    const repoRoot = await resolveGitRoot(rootPath);
+    await clearStaleIndexLock(repoRoot);
+    const branch = (await runGit(repoRoot, ['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => 'HEAD')).trim();
+    const stashLabel = (customName ?? '').trim() || formatDefaultStashName(branch);
+    const res = await runGitSpawn(repoRoot, ['stash', 'push', '-u', '-m', stashLabel]);
+    if (res.code !== 0) {
+      return { ok: false, message: translateGitError(res.stderr || res.stdout || 'Не удалось сохранить в Stash') };
     }
-    return { ok: false, message: translateGitError(text) };
+    if (/no local changes to save/i.test(res.stdout + res.stderr)) {
+      return { ok: false, message: 'Нет локальных изменений для сохранения в Stash.' };
+    }
+    return { ok: true, message: `Изменения сохранены в Stash: «${stashLabel}».` };
+  } catch (err) {
+    return { ok: false, message: formatGitErr(err) };
+  }
+}
+
+export async function gitStashApply(
+  rootPath: string,
+  stashRef: string,
+  pop = false
+): Promise<{ ok: boolean; message: string }> {
+  if (!/^stash@\{\d+\}$/.test(stashRef)) {
+    return { ok: false, message: 'Некорректная ссылка на Stash.' };
+  }
+  try {
+    const repoRoot = await resolveGitRoot(rootPath);
+    await clearStaleIndexLock(repoRoot);
+    const res = await runGitSpawn(repoRoot, ['stash', pop ? 'pop' : 'apply', stashRef]);
+    if (res.code !== 0) {
+      return { ok: false, message: translateGitError(res.stderr || res.stdout || 'Ошибка применения Stash') };
+    }
+    return {
+      ok: true,
+      message: pop ? `Stash ${stashRef} применён и удалён.` : `Stash ${stashRef} применён.`,
+    };
+  } catch (err) {
+    return { ok: false, message: formatGitErr(err) };
+  }
+}
+
+export async function gitStashDrop(
+  rootPath: string,
+  stashRef: string
+): Promise<{ ok: boolean; message: string }> {
+  if (!/^stash@\{\d+\}$/.test(stashRef)) {
+    return { ok: false, message: 'Некорректная ссылка на Stash.' };
+  }
+  try {
+    const repoRoot = await resolveGitRoot(rootPath);
+    await clearStaleIndexLock(repoRoot);
+    const res = await runGitSpawn(repoRoot, ['stash', 'drop', stashRef]);
+    if (res.code !== 0) {
+      return { ok: false, message: translateGitError(res.stderr || res.stdout || 'Ошибка удаления Stash') };
+    }
+    return { ok: true, message: `Stash ${stashRef} удалён.` };
+  } catch (err) {
+    return { ok: false, message: formatGitErr(err) };
+  }
+}
+
+export async function gitFetch(
+  rootPath: string,
+  prune = false
+): Promise<{ ok: boolean; message: string }> {
+  try {
+    const repoRoot = await resolveGitRoot(rootPath);
+    const args = prune ? ['fetch', '--all', '--prune'] : ['fetch', '--all'];
+    const res = await runGitSpawn(repoRoot, args);
+    if (res.code !== 0) {
+      return { ok: false, message: translateGitError(res.stderr || res.stdout || 'Ошибка git fetch') };
+    }
+    return {
+      ok: true,
+      message: prune ? 'Fetch with prune выполнен успешно.' : 'Fetch выполнен успешно.',
+    };
+  } catch (err) {
+    return { ok: false, message: formatGitErr(err) };
+  }
+}
+
+export async function gitPull(
+  rootPath: string,
+  rebase = false
+): Promise<{ ok: boolean; message: string }> {
+  try {
+    const repoRoot = await resolveGitRoot(rootPath);
+    await clearStaleIndexLock(repoRoot);
+    const args = rebase ? ['pull', '--rebase'] : ['pull'];
+    const res = await runGitSpawn(repoRoot, args);
+    if (res.code !== 0) {
+      return { ok: false, message: translateGitError(res.stderr || res.stdout || 'Ошибка git pull') };
+    }
+    const summary = (res.stdout || '').trim().split(/\r?\n/)[0] || '';
+    return {
+      ok: true,
+      message: rebase
+        ? `Pull with rebase выполнен${summary ? `: ${summary}` : '.'}`
+        : `Pull выполнен${summary ? `: ${summary}` : '.'}`,
+    };
+  } catch (err) {
+    return { ok: false, message: formatGitErr(err) };
+  }
+}
+
+export async function gitSetRemote(
+  rootPath: string,
+  url: string,
+  remoteName = 'origin'
+): Promise<{ ok: boolean; message: string }> {
+  const cleanUrl = url.trim();
+  if (!cleanUrl) {
+    return { ok: false, message: 'Укажите URL удалённого репозитория (например, https://github.com/user/repo.git).' };
+  }
+  try {
+    const repoRoot = await resolveGitRoot(rootPath);
+    const remotes = (await runGit(repoRoot, ['remote']).catch(() => ''))
+      .trim()
+      .split(/\r?\n/)
+      .filter(Boolean);
+    if (remotes.includes(remoteName)) {
+      await runGit(repoRoot, ['remote', 'set-url', remoteName, cleanUrl]);
+      return { ok: true, message: `Адрес удалённого репозитория ${remoteName} обновлён.` };
+    }
+    await runGit(repoRoot, ['remote', 'add', remoteName, cleanUrl]);
+    return { ok: true, message: `Удалённый репозиторий ${remoteName} добавлен.` };
+  } catch (err) {
+    return { ok: false, message: formatGitErr(err) };
+  }
+}
+
+export async function gitPush(
+  rootPath: string,
+  forceMode: 'none' | 'force' | 'force-with-lease' = 'none'
+): Promise<{ ok: boolean; message: string }> {
+  try {
+    const repoRoot = await resolveGitRoot(rootPath);
+    const args = ['push'];
+    if (forceMode === 'force') args.push('-f');
+    else if (forceMode === 'force-with-lease') args.push('--force-with-lease');
+
+    let res = await runGitSpawn(repoRoot, args);
+    // If branch has no upstream yet, automatically push with -u origin <branch>
+    if (res.code !== 0 && /has no upstream branch/i.test(res.stderr + res.stdout)) {
+      const branch = (await runGit(repoRoot, ['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => '')).trim();
+      const remotes = (await runGit(repoRoot, ['remote']).catch(() => ''))
+        .trim()
+        .split(/\r?\n/)
+        .filter(Boolean);
+      const remoteName = remotes.includes('origin') ? 'origin' : remotes[0];
+      if (branch && remoteName) {
+        const upArgs = ['push', '-u'];
+        if (forceMode === 'force') upArgs.push('-f');
+        else if (forceMode === 'force-with-lease') upArgs.push('--force-with-lease');
+        upArgs.push(remoteName, branch);
+        res = await runGitSpawn(repoRoot, upArgs);
+      }
+    }
+    if (res.code !== 0) {
+      return { ok: false, message: translateGitError(res.stderr || res.stdout || 'Ошибка git push') };
+    }
+    const label =
+      forceMode === 'force'
+        ? 'Force push (-f)'
+        : forceMode === 'force-with-lease'
+          ? 'Force push (--force-with-lease)'
+          : 'Push';
+    return { ok: true, message: `${label} выполнен успешно.` };
+  } catch (err) {
+    return { ok: false, message: formatGitErr(err) };
+  }
+}
+
+function parseHttpGitRemote(rawUrl: string): { protocol: string; host: string } | { error: string } {
+  const clean = rawUrl.trim();
+  if (!clean) {
+    return { error: 'Сначала укажите HTTPS-адрес удалённого репозитория (origin).' };
+  }
+  if (/^(git@|ssh:\/\/)/i.test(clean)) {
+    return { error: 'Для SSH-адресов авторизация идёт по SSH-ключам (%USERPROFILE%\\.ssh), логин и токен не требуются.' };
+  }
+  try {
+    const u = new URL(clean);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') {
+      return { error: `Неподдерживаемый протокол: ${u.protocol}. Укажите http:// или https://.` };
+    }
+    return { protocol: u.protocol.replace(/:$/, ''), host: u.host };
+  } catch {
+    return { error: 'Некорректный URL удалённого репозитория (ожидается https://host/user/repo.git).' };
+  }
+}
+
+function runGitCredentialCommand(
+  cwd: string,
+  action: 'approve' | 'reject',
+  stdinPayload: string
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn('git', ['credential', action], {
+      cwd,
+      windowsHide: true,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
+    });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const finish = (code: number) => {
+      if (settled) return;
+      settled = true;
+      resolve({ code, stdout, stderr });
+    };
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8');
+    });
+    child.on('error', (err) => {
+      stderr = err.message;
+      finish(1);
+    });
+    child.on('close', (code) => finish(code ?? 1));
+    child.stdin.write(stdinPayload, 'utf8');
+    child.stdin.end();
+  });
+}
+
+export async function gitSaveCredentials(
+  rootPath: string,
+  remoteUrl: string,
+  username: string,
+  password: string
+): Promise<{ ok: boolean; message: string }> {
+  const parsed = parseHttpGitRemote(remoteUrl);
+  if ('error' in parsed) return { ok: false, message: parsed.error };
+  const cleanUser = username.trim();
+  const cleanPass = password.trim();
+  if (!cleanUser || !cleanPass) {
+    return { ok: false, message: 'Укажите логин и пароль или токен (PAT).' };
+  }
+  try {
+    const repoRoot = await resolveGitRoot(rootPath).catch(() => rootPath);
+    // Reject stale entry for this host first, then approve new credentials
+    const baseBlock = `protocol=${parsed.protocol}\nhost=${parsed.host}\n\n`;
+    await runGitCredentialCommand(repoRoot, 'reject', baseBlock).catch(() => undefined);
+    const approveBlock = `protocol=${parsed.protocol}\nhost=${parsed.host}\nusername=${cleanUser}\npassword=${cleanPass}\n\n`;
+    const res = await runGitCredentialCommand(repoRoot, 'approve', approveBlock);
+    if (res.code !== 0) {
+      return { ok: false, message: translateGitError(res.stderr || res.stdout || 'Не удалось сохранить учётные данные Git.') };
+    }
+    return {
+      ok: true,
+      message: `Учётные данные для ${parsed.host} сохранены в системном хранилище Windows.`,
+    };
+  } catch (err) {
+    return { ok: false, message: formatGitErr(err) };
+  }
+}
+
+export async function gitEraseCredentials(
+  rootPath: string,
+  remoteUrl: string
+): Promise<{ ok: boolean; message: string }> {
+  const parsed = parseHttpGitRemote(remoteUrl);
+  if ('error' in parsed) return { ok: false, message: parsed.error };
+  try {
+    const repoRoot = await resolveGitRoot(rootPath).catch(() => rootPath);
+    const existing = await runGitCredentialFill(repoRoot, parsed.protocol, parsed.host);
+    if (existing?.username) {
+      const withUserBlock = `protocol=${parsed.protocol}\nhost=${parsed.host}\nusername=${existing.username}\n\n`;
+      await runGitCredentialCommand(repoRoot, 'reject', withUserBlock).catch(() => undefined);
+    }
+    const baseBlock = `protocol=${parsed.protocol}\nhost=${parsed.host}\n\n`;
+    const res = await runGitCredentialCommand(repoRoot, 'reject', baseBlock);
+    if (res.code !== 0) {
+      return { ok: false, message: translateGitError(res.stderr || res.stdout || 'Не удалось сбросить учётные данные Git.') };
+    }
+
+    // Verify whether credentials were actually removed or are supplied by an external read-only helper (e.g. GitHub CLI)
+    const stillPresent = await runGitCredentialFill(repoRoot, parsed.protocol, parsed.host);
+    if (stillPresent) {
+      const helpers = (
+        await runGit(repoRoot, ['config', '--get-regexp', '^credential\\..*helper$']).catch(() => '')
+      );
+      if (/gh(\.exe)?['"]?\s+auth\s+git-credential/i.test(helpers)) {
+        return {
+          ok: false,
+          message: `Вход для ${parsed.host} управляется внешним GitHub CLI (gh). Чтобы выйти полностью, выполните в терминале: gh auth logout`,
+        };
+      }
+      return {
+        ok: false,
+        message: `Учётные данные для ${parsed.host} предоставляются внешним помощником Git и не могут быть удалены из IDE.`,
+      };
+    }
+
+    return {
+      ok: true,
+      message: `Выход из ${parsed.host} выполнен, сохранённые учётные данные удалены.`,
+    };
+  } catch (err) {
+    return { ok: false, message: formatGitErr(err) };
+  }
+}
+
+export interface GitAccountInfo {
+  userName: string;
+  userEmail: string;
+  host: string;
+  authenticated: boolean;
+  login: string;
+  avatarUrl?: string;
+}
+
+const ghProfileCache = new Map<string, { login: string; name?: string; avatarUrl?: string; ts: number }>();
+
+async function fetchGitHubProfile(
+  token: string
+): Promise<{ login: string; name?: string; avatarUrl?: string } | null> {
+  const cached = ghProfileCache.get(token);
+  if (cached && Date.now() - cached.ts < 5 * 60 * 1000) {
+    return { login: cached.login, name: cached.name, avatarUrl: cached.avatarUrl };
+  }
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    const res = await fetch('https://api.github.com/user', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'Nexo-BSL',
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const data = (await res.json()) as { login?: string; name?: string; avatar_url?: string };
+    if (!data?.login) return null;
+    const rawAvatar = data.avatar_url || undefined;
+    const avatarUrl = rawAvatar
+      ? `${rawAvatar}${rawAvatar.includes('?') ? '&' : '?'}s=96`
+      : undefined;
+    const prof = { login: data.login, name: data.name || undefined, avatarUrl };
+    ghProfileCache.set(token, { ...prof, ts: Date.now() });
+    return prof;
+  } catch {
+    return null;
+  }
+}
+
+function runGitCredentialFill(
+  cwd: string,
+  protocol: string,
+  host: string
+): Promise<{ username: string; password: string } | null> {
+  return new Promise((resolve) => {
+    const child = spawn('git', ['credential', 'fill'], {
+      cwd,
+      windowsHide: true,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
+    });
+    let stdout = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try { child.kill(); } catch {}
+        resolve(null);
+      }
+    }, 3500);
+    const finish = (code: number) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (code !== 0) {
+        resolve(null);
+        return;
+      }
+      let username = '';
+      let password = '';
+      for (const line of stdout.split(/\r?\n/)) {
+        const idx = line.indexOf('=');
+        if (idx <= 0) continue;
+        const k = line.slice(0, idx).trim();
+        const v = line.slice(idx + 1).trim();
+        if (k === 'username') username = v;
+        else if (k === 'password') password = v;
+      }
+      resolve(username && password ? { username, password } : null);
+    };
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.on('error', () => finish(1));
+    child.on('close', (code) => finish(code ?? 1));
+    child.stdin.write(`protocol=${protocol}\nhost=${host}\n\n`, 'utf8');
+    child.stdin.end();
+  });
+}
+
+export async function gitGetAccount(
+  rootPath?: string | null,
+  preferredHost?: string
+): Promise<GitAccountInfo> {
+  const cwd = rootPath || os.homedir();
+  const readCfg = async (key: string): Promise<string> => {
+    if (rootPath) {
+      const localVal = (await runGit(rootPath, ['config', '--get', key]).catch(() => '')).trim();
+      if (localVal) return localVal;
+    }
+    return (await runGit(os.homedir(), ['config', '--global', '--get', key]).catch(() => '')).trim();
+  };
+
+  let [userName, userEmail] = await Promise.all([readCfg('user.name'), readCfg('user.email')]);
+
+  let host = (preferredHost || '').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+  if (!host && rootPath) {
+    const remoteUrl = (await runGit(rootPath, ['remote', 'get-url', 'origin']).catch(() => '')).trim();
+    const parsed = remoteUrl ? parseHttpGitRemote(remoteUrl) : null;
+    if (parsed && !('error' in parsed)) host = parsed.host;
+  }
+  if (!host) host = 'github.com';
+
+  const cred = await runGitCredentialFill(cwd, 'https', host);
+  let authenticated = Boolean(cred);
+  let login = cred?.username || '';
+  let avatarUrl: string | undefined;
+
+  if (cred && host.toLowerCase() === 'github.com') {
+    const gh = await fetchGitHubProfile(cred.password);
+    if (gh) {
+      login = gh.login || login;
+      if (!userName && gh.name) userName = gh.name;
+      avatarUrl = gh.avatarUrl;
+    }
+  }
+
+  return {
+    userName,
+    userEmail,
+    host,
+    authenticated,
+    login,
+    avatarUrl,
+  };
+}
+
+export async function gitSaveAccount(
+  rootPath: string | null,
+  payload: {
+    userName?: string;
+    userEmail?: string;
+    host?: string;
+    login?: string;
+    token?: string;
+  }
+): Promise<{ ok: boolean; message: string; account?: GitAccountInfo }> {
+  try {
+    const name = (payload.userName ?? '').trim();
+    const email = (payload.userEmail ?? '').trim();
+    const host = (payload.host ?? 'github.com').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '') || 'github.com';
+    const login = (payload.login ?? '').trim();
+    const token = (payload.token ?? '').trim();
+
+    if (name) {
+      await runGit(os.homedir(), ['config', '--global', 'user.name', name]);
+    }
+    if (email) {
+      await runGit(os.homedir(), ['config', '--global', 'user.email', email]);
+    }
+    if (login && token) {
+      const saveRes = await gitSaveCredentials(rootPath || os.homedir(), `https://${host}`, login, token);
+      if (!saveRes.ok) {
+        return { ok: false, message: saveRes.message };
+      }
+    } else if (token && !login) {
+      return { ok: false, message: 'Укажите логин (username) вместе с токеном.' };
+    }
+
+    const account = await gitGetAccount(rootPath, host);
+    return {
+      ok: true,
+      message: login && token
+        ? `Аккаунт Git сохранён и подключён к ${host}.`
+        : 'Профиль автора Git (user.name / user.email) обновлён.',
+      account,
+    };
+  } catch (err) {
+    return { ok: false, message: formatGitErr(err) };
+  }
+}
+
+export async function gitSignOutAccount(
+  rootPath: string | null,
+  host: string
+): Promise<{ ok: boolean; message: string; account?: GitAccountInfo }> {
+  const cleanHost = (host || 'github.com').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '') || 'github.com';
+  ghProfileCache.clear();
+  const res = await gitEraseCredentials(rootPath || os.homedir(), `https://${cleanHost}`);
+  const account = await gitGetAccount(rootPath, cleanHost);
+  return { ok: res.ok, message: res.message, account };
+}
+
+export interface MetadataXmlChildDiff {
+  attributes: Record<string, 'A' | 'M' | 'U'>;
+  dimensions: Record<string, 'A' | 'M' | 'U'>;
+  resources: Record<string, 'A' | 'M' | 'U'>;
+  enumValues: Record<string, 'A' | 'M' | 'U'>;
+  tabularSections: Record<string, 'A' | 'M' | 'U'>;
+  tabularAttrs: Record<string, 'A' | 'M' | 'U'>;
+}
+
+function normalizeXmlForDiff(xml: string): string {
+  return xml.replace(/\r\n/g, '\n').replace(/>\s+</g, '><').trim();
+}
+
+/** Extract direct child XML blocks of <ChildObjects>...</ChildObjects> by tag name */
+function extractChildBlocksByTag(xml: string, tagName: string): { name: string; raw: string }[] {
+  const results: { name: string; raw: string }[] = [];
+  if (!xml) return results;
+  const openRe = new RegExp(`<${tagName}\\b[^>]*>`, 'g');
+  const closeToken = `</${tagName}>`;
+  let m: RegExpExecArray | null;
+  while ((m = openRe.exec(xml)) !== null) {
+    const start = m.index;
+    const openTag = m[0];
+    if (openTag.endsWith('/>')) continue;
+    // Find matching closing tag (handle nested same tags if any)
+    let depth = 1;
+    let pos = start + openTag.length;
+    while (depth > 0 && pos < xml.length) {
+      const nextOpen = xml.indexOf(`<${tagName}`, pos);
+      const nextClose = xml.indexOf(closeToken, pos);
+      if (nextClose === -1) break;
+      if (nextOpen !== -1 && nextOpen < nextClose) {
+        const ch = xml[nextOpen + tagName.length + 1];
+        if (ch === '>' || ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+          depth++;
+        }
+        pos = nextOpen + tagName.length + 1;
+      } else {
+        depth--;
+        pos = nextClose + closeToken.length;
+      }
+    }
+    if (depth === 0) {
+      const raw = xml.slice(start, pos);
+      const nameMatch = raw.match(/<Properties>[\s\S]*?<Name>([^<]+)<\/Name>/);
+      if (nameMatch?.[1]) {
+        results.push({ name: nameMatch[1].trim(), raw });
+      }
+      openRe.lastIndex = pos;
+    }
+  }
+  return results;
+}
+
+function extractObjectTopChildObjects(xml: string): string {
+  if (!xml) return '';
+  // Remove TabularSection blocks before scanning top-level Attribute blocks?
+  // Better: locate the first <ChildObjects> after the root object's <Properties>...</Properties>
+  const idx = xml.indexOf('<ChildObjects>');
+  if (idx === -1) return '';
+  const lastClose = xml.lastIndexOf('</ChildObjects>');
+  if (lastClose <= idx) return '';
+  return xml.slice(idx + '<ChildObjects>'.length, lastClose);
+}
+
+function stripTagBlocks(xml: string, tagName: string): string {
+  const blocks = extractChildBlocksByTag(xml, tagName);
+  let out = xml;
+  for (const b of blocks) {
+    out = out.replace(b.raw, '');
+  }
+  return out;
+}
+
+function parseMetadataXmlChildren(xml: string) {
+  const topChildren = extractObjectTopChildObjects(xml);
+  const tsBlocks = extractChildBlocksByTag(topChildren, 'TabularSection');
+  const withoutTs = stripTagBlocks(topChildren, 'TabularSection');
+
+  const toMap = (arr: { name: string; raw: string }[]) => {
+    const m = new Map<string, string>();
+    for (const item of arr) m.set(item.name, normalizeXmlForDiff(item.raw));
+    return m;
+  };
+
+  const attributes = toMap(extractChildBlocksByTag(withoutTs, 'Attribute'));
+  const dimensions = toMap(extractChildBlocksByTag(withoutTs, 'Dimension'));
+  const resources = toMap(extractChildBlocksByTag(withoutTs, 'Resource'));
+  const enumValues = toMap(extractChildBlocksByTag(withoutTs, 'EnumValue'));
+  const tabularSections = new Map<string, string>();
+  const tabularAttrs = new Map<string, string>();
+
+  for (const ts of tsBlocks) {
+    tabularSections.set(ts.name, normalizeXmlForDiff(ts.raw));
+    const tsChildIdx = ts.raw.indexOf('<ChildObjects>');
+    const tsChildEnd = ts.raw.lastIndexOf('</ChildObjects>');
+    if (tsChildIdx !== -1 && tsChildEnd > tsChildIdx) {
+      const inner = ts.raw.slice(tsChildIdx, tsChildEnd + '</ChildObjects>'.length);
+      for (const ta of extractChildBlocksByTag(inner, 'Attribute')) {
+        tabularAttrs.set(`${ts.name}::${ta.name}`, normalizeXmlForDiff(ta.raw));
+      }
+    }
+  }
+
+  return { attributes, dimensions, resources, enumValues, tabularSections, tabularAttrs };
+}
+
+function runGitShowFile(cwd: string, gitRef: string): Promise<{ code: number; stdout: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(
+      'git',
+      ['-c', 'core.longpaths=true', '-c', 'core.quotepath=false', 'show', gitRef],
+      { cwd, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }
+    );
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    const MAX_BYTES = 16 * 1024 * 1024;
+    let settled = false;
+    const finish = (code: number) => {
+      if (settled) return;
+      settled = true;
+      resolve({ code, stdout: Buffer.concat(chunks).toString('utf8') });
+    };
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (totalBytes < MAX_BYTES) {
+        chunks.push(chunk);
+        totalBytes += chunk.length;
+      }
+    });
+    child.on('error', () => finish(1));
+    child.on('close', (code) => finish(code ?? 1));
+  });
+}
+
+export async function gitGetMetadataXmlChildDiff(
+  rootPath: string,
+  xmlAbsPath: string
+): Promise<MetadataXmlChildDiff> {
+  const empty: MetadataXmlChildDiff = {
+    attributes: {},
+    dimensions: {},
+    resources: {},
+    enumValues: {},
+    tabularSections: {},
+    tabularAttrs: {},
+  };
+  try {
+    const curXml = await fsp.readFile(xmlAbsPath, 'utf8').catch(() => '');
+    if (!curXml) return empty;
+    const repoRoot = await resolveGitRoot(rootPath);
+    const rel = path.relative(repoRoot, xmlAbsPath).replace(/\\/g, '/');
+    const headRes = await runGitShowFile(repoRoot, `HEAD:${rel}`);
+    const isUntracked = headRes.code !== 0;
+    const headXml = isUntracked ? '' : headRes.stdout;
+
+    const cur = parseMetadataXmlChildren(curXml);
+    const head = parseMetadataXmlChildren(headXml);
+    const newStatus: 'A' | 'U' = isUntracked ? 'U' : 'A';
+
+    const diffMaps = (
+      curMap: Map<string, string>,
+      headMap: Map<string, string>
+    ): Record<string, 'A' | 'M' | 'U'> => {
+      const out: Record<string, 'A' | 'M' | 'U'> = {};
+      for (const [k, v] of curMap.entries()) {
+        const hv = headMap.get(k);
+        if (hv === undefined) out[k] = newStatus;
+        else if (hv !== v) out[k] = 'M';
+      }
+      return out;
+    };
+
+    return {
+      attributes: diffMaps(cur.attributes, head.attributes),
+      dimensions: diffMaps(cur.dimensions, head.dimensions),
+      resources: diffMaps(cur.resources, head.resources),
+      enumValues: diffMaps(cur.enumValues, head.enumValues),
+      tabularSections: diffMaps(cur.tabularSections, head.tabularSections),
+      tabularAttrs: diffMaps(cur.tabularAttrs, head.tabularAttrs),
+    };
+  } catch {
+    return empty;
   }
 }

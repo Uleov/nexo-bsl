@@ -1,3 +1,5 @@
+/// <reference types="vite/client" />
+import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker&inline';
 import * as monaco from 'monaco-editor';
 import { loader } from '@monaco-editor/react';
 import { findExactSyntaxEntryByWord, SYNTAX_ENTRIES } from './syntaxHelperData';
@@ -24,6 +26,7 @@ import {
 import { formatBslCode } from './bslFormatter';
 
 // Use local bundled monaco-editor inside Electron (no CDN!)
+window.MonacoEnvironment = { getWorker: () => new EditorWorker() };
 loader.config({ monaco });
 
 let registered = false;

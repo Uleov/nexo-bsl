@@ -1493,6 +1493,7 @@ export const FormEditor: React.FC<FormEditorProps> = ({
       {subView === 'module' && (
         <div className="form-main-stage">
           <BslEditorPane
+            filePath={model.modulePath}
             value={moduleContent}
             language="bsl"
             themeMode={themeMode}
