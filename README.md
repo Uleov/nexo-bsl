@@ -30,6 +30,14 @@
   🙋 <strong>Группа в Телеграм:</strong> <a href="https://t.me/nexobsl">@nexobsl</a> — вопросы, новости, поддержка.
 </p>
 
+<p align="center">
+  <a href="https://infostart.ru/1c/articles/2894122/">
+    <img src="https://infostart.ru/bitrix/templates/sandbox_empty/assets/tpl/abo/img/logo.svg" alt="Инфостарт" height="28" />
+  </a>
+  <br />
+  <a href="https://infostart.ru/1c/articles/2894122/">Публикация Nexo BSL на Инфостарте</a>
+</p>
+
 ## Скриншоты
 
 ### Редактор BSL и структура модуля
